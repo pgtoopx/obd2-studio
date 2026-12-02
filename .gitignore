@@ -13,5 +13,6 @@ mobile/android/build/
 mobile/android/app/build/
 mobile/android/capacitor-cordova-android-plugins/build/
 mobile/android/local.properties
-mobile/dist/
 *.apk
+!mobile/dist/
+!mobile/dist/obd2-studio-debug.apk
