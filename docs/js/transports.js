@@ -1,10 +1,10 @@
 /**
  * OBD2 Studio — Multi-Transport Abstraction Layer.
  * Soporta:
- *  1) Web Bluetooth (BLE GATT) - Chrome Desktop & Android (cero backend)
- *  2) Web Serial (USB / Bluetooth Classic COM / /dev/ttyUSB0) - Chrome/Edge Windows & Linux (cero backend)
- *  3) Wi-Fi Bridge (server.py local en 127.0.0.1:8080 para adaptadores ELM327 Wi-Fi TCP)
- *  4) Simulador Demo Client-Side (cero backend, funcional en GitHub Pages)
+ *  1) Web Bluetooth (BLE GATT) con soporte de UUIDs personalizados
+ *  2) Web Serial (USB / Bluetooth Classic COM / /dev/ttyUSB0)
+ *  3) Wi-Fi Bridge (server.py local en 127.0.0.1:8080 con respaldo SQLite)
+ *  4) Simulador Demo Client-Side multi-vehículo y multi-módulo (UDS / OBD-II)
  */
 
 (function (global) {
@@ -19,7 +19,267 @@
     { service: "000018f0-0000-1000-8000-00805f9b34fb", notify: "00002af0-0000-1000-8000-00805f9b34fb", write: "00002af1-0000-1000-8000-00805f9b34fb" },
   ];
 
-  /** Clase base para drivers ELM327 directos en el navegador (BLE y Serial). */
+  /** Buffer circular client-side para auditoría del bus crudo y exportación offline. */
+  class RawBusBuffer {
+    constructor(maxEntries = 2000) {
+      this.maxEntries = maxEntries;
+      this.entries = [];
+    }
+
+    push(entry) {
+      const item = {
+        id: this.entries.length + 1,
+        ts: entry.ts || Date.now() / 1000,
+        iso_time: entry.iso_time || new Date().toISOString(),
+        module_code: entry.module_code || "ECM",
+        tx_id: entry.tx_id || "7DF",
+        rx_id: entry.rx_id || "--",
+        cmd: entry.cmd || "",
+        raw: entry.raw || "",
+        assembled_hex: entry.assembled_hex || "",
+        nrc: entry.nrc || null,
+        latency_ms: entry.latency_ms !== undefined ? entry.latency_ms : 0,
+      };
+      this.entries.push(item);
+      if (this.entries.length > this.maxEntries) {
+        this.entries.shift();
+      }
+      return item;
+    }
+
+    list() {
+      return this.entries.slice();
+    }
+
+    clear() {
+      this.entries = [];
+    }
+
+    exportJsonl() {
+      return this.entries.map((e) => JSON.stringify(e)).join("\n");
+    }
+
+    exportCsv(entries = this.entries) {
+      const esc = (v) => {
+        const s = String(v === null || v === undefined ? "" : v);
+        return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const headers = ["iso_time", "module_code", "tx_id", "rx_id", "cmd", "raw", "assembled_hex", "nrc", "latency_ms"];
+      const lines = [headers.join(",")];
+      for (const e of entries || []) {
+        const nrcStr = e.nrc ? (typeof e.nrc === "string" ? e.nrc : `${e.nrc.nrc || ""}:${e.nrc.description || ""}`) : "";
+        lines.push([
+          esc(e.iso_time),
+          esc(e.module_code),
+          esc(e.tx_id),
+          esc(e.rx_id),
+          esc(e.cmd),
+          esc(e.raw),
+          esc(e.assembled_hex),
+          esc(nrcStr),
+          esc(e.latency_ms),
+        ].join(","));
+      }
+      return lines.join("\n");
+    }
+  }
+
+  const sharedRawBusBuffer = new RawBusBuffer(2000);
+
+  function buildModuleSwitchCmds(moduleDef) {
+    return OBDCore.buildModuleSwitchCmds(moduleDef);
+  }
+
+  function _decodeScannerFrames(parsed, raw, signalsForCmd) {
+    const decoded = [];
+    for (const frame of parsed.frames) {
+      if (frame.is_negative) continue;
+      const p = frame.payload || [];
+      if (p.length >= 3 && p[0] === "59" && p[1] === "02") {
+        decoded.push({ type: "uds_dtcs", rx_id: frame.rx_id, data: OBDCore.decodeUdsDtcs(p) });
+      } else if (p.length >= 6 && p[0] === "59" && p[1] === "04") {
+        decoded.push({ type: "uds_snapshot", rx_id: frame.rx_id, data: OBDCore.decodeUdsSnapshot(p, OBDCore.ProfileStore?.getSignals() || []) });
+      } else if (p.length >= 6 && p[0] === "59" && p[1] === "06") {
+        decoded.push({ type: "uds_extended_data", rx_id: frame.rx_id, data: OBDCore.decodeUdsExtendedData(p) });
+      } else if (p.length >= 1 && p[0] === "54") {
+        decoded.push({ type: "uds_clear_dtcs", rx_id: frame.rx_id, data: { ok: true, message: "Memoria UDS borrada (54)" } });
+      } else if (p.length >= 6 && p[0] === "41" && (p[1] === "01" || p[1] === "41")) {
+        decoded.push({
+          type: "im_readiness",
+          rx_id: frame.rx_id,
+          pid: `01${p[1]}`,
+          data: OBDCore.decodeImReadiness(p.slice(2)),
+        });
+      } else if (p.length >= 2 && p[0] === "46") {
+        decoded.push({ type: "mode06", rx_id: frame.rx_id, data: OBDCore.decodeMode06Results(p) });
+      } else if (p.length >= 6 && p[0] === "49" && p[1] === "06") {
+        decoded.push({ type: "mode09_cvn", rx_id: frame.rx_id, data: OBDCore.decodeMode09Cvn(p) });
+      } else if (p.length >= 5 && p[0] === "49" && p[1] === "08") {
+        decoded.push({ type: "mode09_ipt", rx_id: frame.rx_id, data: OBDCore.decodeMode09Ipt(p) });
+      }
+    }
+
+    for (const sig of signalsForCmd || []) {
+      const { dataBytes } = OBDCore.extractResponsePayload(raw, sig.response_prefix);
+      if (dataBytes.length) {
+        const val = OBDCore.decodeSignal(sig, dataBytes, raw);
+        if (val !== null && val !== undefined) {
+          decoded.push({
+            type: "signal",
+            signal_key: sig.signal_key,
+            name: sig.name,
+            value: val,
+            unit: sig.unit || "",
+            validation_status: sig.validation_status || "unverified",
+          });
+        }
+      }
+    }
+    return decoded;
+  }
+
+  async function _runReadinessSequence(execCmdFn, opts = {}) {
+    const slug = opts.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug() || "generic_obd2";
+    const profileSignals = opts.signals || OBDCore.ProfileStore?.getSignals(slug) || [];
+    const sigMap = new Map(profileSignals.map((s) => [s.signal_key, s]));
+
+    for (const setup of ["ATH1", "ATCAF1", "ATSH 7DF", "ATCRA"]) {
+      await execCmdFn(setup);
+    }
+
+    const queryPid = async (cmd, pref) => {
+      const raw = await execCmdFn(cmd);
+      const parsed = OBDCore.parseElmFrames(raw);
+      const extracted = pref ? OBDCore.extractResponsePayload(raw, pref) : { dataBytes: [] };
+      return { raw, parsed, dataBytes: extracted.dataBytes || [] };
+    };
+
+    const r0101 = await queryPid("0101", "4101");
+    const r0141 = await queryPid("0141", "4141");
+    const readiness = OBDCore.decodeImReadiness(r0101.dataBytes, r0141.dataBytes.length ? r0141.dataBytes : null);
+
+    const r0151 = await queryPid("0151", "4151");
+    let fuelType = null;
+    let fuelTypeCode = null;
+    if (r0151.dataBytes.length) {
+      fuelTypeCode = parseInt(r0151.dataBytes[0], 16);
+      const sig51 = sigMap.get("0151") || { bix: 0, bit_len: 8, min_bytes: 1 };
+      fuelType = OBDCore.decodeSignal(sig51, r0151.dataBytes, r0151.raw);
+    }
+
+    const histSpecs = [
+      ["0121", "4121", "dist_mil_km"],
+      ["0130", "4130", "warmups_since_clear"],
+      ["0131", "4131", "dist_since_clear_km"],
+      ["014D", "414D", "time_mil_min"],
+      ["014E", "414E", "time_since_clear_min"],
+    ];
+    const postClearHistory = {};
+    for (const [cmd, pref, field] of histSpecs) {
+      const r = await queryPid(cmd, pref);
+      let val = null;
+      if (r.dataBytes.length) {
+        const sigDef = sigMap.get(cmd) || { bix: 0, bit_len: r.dataBytes.length >= 2 ? 16 : 8, min_bytes: 1 };
+        val = OBDCore.decodeSignal(sigDef, r.dataBytes, r.raw);
+      }
+      postClearHistory[cmd] = val;
+      postClearHistory[field] = val;
+    }
+
+    const mode06SupportedMids = [];
+    const mode06Results = [];
+    if (opts.includeMode06 !== false) {
+      const r0600 = await queryPid("0600");
+      for (const fr of r0600.parsed.frames) {
+        if (!fr.is_negative && fr.payload?.length && fr.payload[0] === "46") {
+          const d06 = OBDCore.decodeMode06Results(fr.payload);
+          mode06SupportedMids.push(...(d06.supported_mids || []));
+        }
+      }
+      const midCmds = mode06SupportedMids.length
+        ? mode06SupportedMids.slice(0, 6).map((m) => `06${m}`)
+        : ["0601", "0602"];
+      for (const mcmd of midCmds) {
+        const rm = await queryPid(mcmd);
+        for (const fr of rm.parsed.frames) {
+          if (!fr.is_negative && fr.payload?.length && fr.payload[0] === "46") {
+            const dm = OBDCore.decodeMode06Results(fr.payload);
+            mode06Results.push(...(dm.results || []));
+          }
+        }
+      }
+    }
+
+    const mode09Cvn = [];
+    let mode09Ipt = [];
+    if (opts.includeMode09 !== false) {
+      const r0906 = await queryPid("0906");
+      for (const fr of r0906.parsed.frames) {
+        if (!fr.is_negative && fr.payload?.length >= 6 && fr.payload[0] === "49" && fr.payload[1] === "06") {
+          const dCvn = OBDCore.decodeMode09Cvn(fr.payload);
+          mode09Cvn.push(...(dCvn.cvns || []));
+        }
+      }
+      const r0908 = await queryPid("0908");
+      for (const fr of r0908.parsed.frames) {
+        if (!fr.is_negative && fr.payload?.length >= 5 && fr.payload[0] === "49" && fr.payload[1] === "08") {
+          const dIpt = OBDCore.decodeMode09Ipt(fr.payload);
+          mode09Ipt = dIpt.counters || [];
+          break;
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      vehicle_slug: slug,
+      readiness,
+      mil_on: readiness.mil_on,
+      dtc_count: readiness.dtc_count,
+      ignition_type: readiness.ignition_type,
+      fuel_type: fuelType,
+      fuel_type_code: fuelTypeCode,
+      post_clear_history: postClearHistory,
+      mode06: {
+        supported_mids: mode06SupportedMids,
+        results: mode06Results,
+      },
+      mode09: {
+        cvns: mode09Cvn,
+        ipt_counters: mode09Ipt,
+      },
+    };
+  }
+
+  function decodeVinFromFrames(parsed) {
+    for (const frame of parsed?.frames || []) {
+      if (frame.is_negative) continue;
+      const p = frame.payload || [];
+      if (p.length > 3 && p[0] === "62" && p[1] === "F1" && p[2] === "90") {
+        const vin = p.slice(3).map((b) => parseInt(b, 16)).filter((c) => c >= 32 && c <= 126).map((c) => String.fromCharCode(c)).join("").trim();
+        if (vin) return vin;
+      }
+      if (p.length > 3 && p[0] === "49" && p[1] === "02") {
+        const vin = p.slice(3).map((b) => parseInt(b, 16)).filter((c) => c >= 32 && c <= 126).map((c) => String.fromCharCode(c)).join("").trim();
+        if (vin) return vin;
+      }
+    }
+    return null;
+  }
+
+  function decodeAsciiDid(parsed, hi, lo) {
+    for (const frame of parsed?.frames || []) {
+      if (frame.is_negative) continue;
+      const p = frame.payload || [];
+      if (p.length > 3 && p[0] === "62" && p[1] === hi.toUpperCase() && p[2] === lo.toUpperCase()) {
+        const txt = p.slice(3).map((b) => parseInt(b, 16)).filter((c) => c >= 32 && c <= 126).map((c) => String.fromCharCode(c)).join("").trim();
+        if (txt) return txt;
+      }
+    }
+    return null;
+  }
+
+  /** Clase base para drivers ELM327 directos en el navegador (BLE, Serial y Wi-Fi Bridge). */
   class DirectELMEngine {
     constructor() {
       this.mode = "disconnected";
@@ -33,6 +293,10 @@
       this.lastError = null;
       this._busy = false;
       this._queue = Promise.resolve();
+      this.activeModuleCode = "ECM";
+      this.activeTxId = "7DF";
+      this.activeRxId = "";
+      this.rawBusBuffer = sharedRawBusBuffer;
     }
 
     _enqueue(fn) {
@@ -41,13 +305,47 @@
       return p;
     }
 
+    _logBus(cmd, raw, latencyMs, ctx = {}) {
+      let rxId = ctx.rx_id || this.activeRxId || "--";
+      let assembledHex = "";
+      let nrc = null;
+      if (raw && OBDCore.parseElmFrames) {
+        const parsed = OBDCore.parseElmFrames(raw);
+        if (parsed.frames.length) {
+          const f0 = parsed.frames[0];
+          if (f0.rx_id && f0.rx_id !== "DEFAULT") rxId = f0.rx_id;
+          assembledHex = (f0.payload || []).join(" ");
+        }
+        if (parsed.negative_responses.length) {
+          nrc = parsed.negative_responses[0];
+        }
+      }
+      this.rawBusBuffer.push({
+        module_code: ctx.module_code || this.activeModuleCode || "ECM",
+        tx_id: ctx.tx_id || this.activeTxId || "7DF",
+        rx_id: rxId,
+        cmd,
+        raw,
+        assembled_hex: assembledHex,
+        nrc,
+        latency_ms: Math.round(latencyMs),
+      });
+    }
+
+    async _sendTracked(cmd, timeoutMs = 1500, ctx = {}) {
+      const t0 = performance.now();
+      const raw = await this.sendAT(cmd, timeoutMs);
+      this._logBus(cmd, raw, performance.now() - t0, ctx);
+      return raw;
+    }
+
     async initELM() {
-      const atz = await this.sendAT("ATZ", 600);
-      await this.sendAT("ATE0", 150);
-      await this.sendAT("ATL0", 150);
-      await this.sendAT("ATSP0", 200);
-      await this.sendAT("ATST32", 150);
-      const atrv = await this.sendAT("ATRV", 200);
+      const atz = await this._sendTracked("ATZ", 600);
+      await this._sendTracked("ATE0", 150);
+      await this._sendTracked("ATL0", 150);
+      await this._sendTracked("ATSP0", 200);
+      await this._sendTracked("ATST32", 150);
+      const atrv = await this._sendTracked("ATRV", 200);
       const parsedV = parseFloat(String(atrv).replace(/[^0-9.]/g, ""));
       if (!Number.isNaN(parsedV)) this.batteryVoltage = parsedV;
       this.adapterVersion = (atz || "ELM327").replace(/ATZ/gi, "").trim() || "ELM327 Browser";
@@ -59,7 +357,7 @@
       const found = new Set();
       const ranges = [["0100", 0x00], ["0120", 0x20], ["0140", 0x40], ["0160", 0x60], ["0180", 0x80]];
       for (const [cmd, base] of ranges) {
-        const raw = await this.sendAT(cmd, 250);
+        const raw = await this._sendTracked(cmd, 250);
         const bytes = OBDCore.extractDataBytes(raw, "41", cmd.slice(2));
         if (bytes.length >= 4) {
           OBDCore.parseBitmaskPids(base, bytes).forEach((p) => found.add(p));
@@ -73,6 +371,332 @@
       }
     }
 
+    async _switchModuleDirect(moduleDef) {
+      const cmds = buildModuleSwitchCmds(moduleDef);
+      const ctx = {
+        module_code: moduleDef?.code || "ECM",
+        tx_id: moduleDef?.tx_id || "7DF",
+        rx_id: moduleDef?.rx_id || "",
+      };
+      const logs = [];
+      for (const sc of cmds) {
+        const raw = await this._sendTracked(sc, 200, ctx);
+        logs.push({ cmd: sc, raw });
+      }
+      this.activeModuleCode = ctx.module_code;
+      this.activeTxId = ctx.tx_id;
+      this.activeRxId = ctx.rx_id;
+      return { ok: true, cmds, logs };
+    }
+
+    async switchModule(moduleDef) {
+      return this._enqueue(() => this._switchModuleDirect(moduleDef));
+    }
+
+    async discoverEcus(scanMode = "powertrain_11bit", busProtocol = null, timeoutMs = 400) {
+      return this._enqueue(async () => {
+        const effTimeout = typeof scanMode === "number" ? scanMode : (timeoutMs || 400);
+        const res = await OBDCore.discoverEcus(
+          (cmd, tMs, ctx) => this._sendTracked(cmd, Math.max(250, tMs || effTimeout), ctx || { module_code: "DISCOVERY" }),
+          scanMode,
+          busProtocol,
+          effTimeout
+        );
+        this.activeModuleCode = "ECM";
+        this.activeTxId = res.bus_protocol === "ATSP7" || res.bus_protocol === "ATSP9" ? "18DB33F1" : "7DF";
+        this.activeRxId = "";
+        return res;
+      });
+    }
+
+    async execScannerCommand(moduleDef, cmd, opts = {}) {
+      return this._enqueue(async () => {
+        const cmdList = Array.isArray(cmd) ? cmd : [cmd];
+        const cleanCmds = cmdList.map((c) => String(c || "").trim().toUpperCase()).filter(Boolean);
+        if (!cleanCmds.length) {
+          return { ok: false, error: "No se especificaron comandos a ejecutar", results: [] };
+        }
+
+        let switchRes = { logs: [] };
+        if (!opts.skipSwitch) {
+          switchRes = await this._switchModuleDirect(moduleDef);
+        }
+
+        const profileSignals = opts.signals || OBDCore.ProfileStore?.getSignals() || [];
+        const signalsByCmd = new Map();
+        for (const sig of profileSignals) {
+          const k = String(sig.command || "").trim().toUpperCase();
+          if (!signalsByCmd.has(k)) signalsByCmd.set(k, []);
+          signalsByCmd.get(k).push(sig);
+        }
+
+        const ctx = {
+          module_code: moduleDef?.code || this.activeModuleCode || "ECM",
+          tx_id: moduleDef?.tx_id || this.activeTxId || "7DF",
+          rx_id: moduleDef?.rx_id || this.activeRxId || "",
+        };
+
+        const results = [];
+        for (const cUp of cleanCmds) {
+          const raw = await this._sendTracked(cUp, opts.timeoutMs || 500, ctx);
+          const parsed = OBDCore.parseElmFrames(raw);
+          const decoded = _decodeScannerFrames(parsed, raw, signalsByCmd.get(cUp) || []);
+
+          results.push({
+            cmd: cUp,
+            raw,
+            frames: parsed.frames.map((f) => ({
+              rx_id: f.rx_id,
+              payload: f.payload,
+              is_negative: f.is_negative,
+              nrc: f.nrc,
+            })),
+            errors: parsed.errors,
+            decoded,
+          });
+        }
+
+        return {
+          ok: true,
+          module_code: ctx.module_code,
+          switch_logs: switchRes.logs,
+          results,
+        };
+      });
+    }
+
+    async readReadiness(opts = {}) {
+      return this._enqueue(async () => {
+        const ctx = { module_code: "ECM", tx_id: "7DF", rx_id: "" };
+        return _runReadinessSequence((c) => this._sendTracked(c, 350, ctx), opts);
+      });
+    }
+
+    async _restoreFunctionalBusDirect(moduleDef) {
+      const bp = String(moduleDef?.bus_protocol || "").toUpperCase();
+      const tx = String(moduleDef?.tx_id || "").toUpperCase();
+      const cmds = (bp === "ATSP7" || bp === "ATSP9" || tx.length === 8)
+        ? ["ATSP6", "ATSH 7DF", "ATAR"]
+        : ["ATSH 7DF", "ATAR"];
+      for (const sc of cmds) {
+        await this._sendTracked(sc, 150, { module_code: "ECM", tx_id: "7DF", rx_id: "" });
+      }
+      this.activeModuleCode = "ECM";
+      this.activeTxId = "7DF";
+      this.activeRxId = "";
+    }
+
+    async readEcuIdentSheet(moduleDef, opts = {}) {
+      return this._enqueue(async () => {
+        const ctx = {
+          module_code: moduleDef?.code || "ECM",
+          tx_id: moduleDef?.tx_id || "7DF",
+          rx_id: moduleDef?.rx_id || "",
+        };
+        try {
+          const res = await OBDCore.readEcuIdentSheet(
+            (cmd, tMs, c) => this._sendTracked(cmd, Math.max(250, tMs || 400), c || ctx),
+            moduleDef,
+            opts.didList || null,
+            opts.sessionCmd ?? null,
+            opts.timeoutMs || 400
+          );
+          res.module = moduleDef || null;
+          res.vehicle_slug = opts.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug();
+          return res;
+        } finally {
+          await this._restoreFunctionalBusDirect(moduleDef);
+        }
+      });
+    }
+
+    async readModuleDtcsDetailed(moduleDef, opts = {}) {
+      return this._enqueue(async () => {
+        const includeDetails = opts.includeDetails !== false;
+        const signals = opts.signals || OBDCore.ProfileStore?.getSignals() || [];
+        const proto = String(moduleDef?.protocol || "uds_iso14229").toLowerCase();
+        const ctx = {
+          module_code: moduleDef?.code || "ECM",
+          tx_id: moduleDef?.tx_id || "7DF",
+          rx_id: moduleDef?.rx_id || "",
+        };
+        const rawLogs = [];
+        try {
+          const sw = await this._switchModuleDirect(moduleDef);
+          if (proto === "obd2_j1979" || proto === "kwp2000_iso14230") {
+            const dtcs = [];
+            for (const [cmd, respMode] of [["03", "43"], ["07", "47"], ["0A", "4A"]]) {
+              const raw = await this._sendTracked(cmd, 450, ctx);
+              rawLogs.push({ cmd, raw });
+              const parsed = OBDCore.parseElmFrames(raw);
+              for (const fr of parsed.frames) {
+                if (fr.is_negative || !fr.payload.length || fr.payload[0] !== respMode) continue;
+                let p = fr.payload.slice(1);
+                if (p.length % 2 !== 0) p = p.slice(1);
+                for (let i = 0; i < p.length - 1; i += 2) {
+                  const code = OBDCore.decodeDtcPair(p[i], p[i + 1]);
+                  if (code) dtcs.push({ code, full_code: code, mode_cmd: cmd, description: OBDCore.describeDtc(code) });
+                }
+              }
+            }
+            return { ok: true, module: moduleDef, protocol: proto, availability_mask: null, dtcs, switch_logs: sw.logs, raw_logs: rawLogs };
+          }
+
+          const raw1902 = await this._sendTracked("1902AF", 600, ctx);
+          rawLogs.push({ cmd: "1902AF", raw: raw1902 });
+          const p1902 = OBDCore.parseElmFrames(raw1902);
+          const neg1902 = p1902.frames.find((f) => f.is_negative && f.nrc);
+          const pos1902 = p1902.frames.find((f) => !f.is_negative && f.payload.length >= 3 && f.payload[0] === "59" && f.payload[1] === "02");
+          if (!pos1902) {
+            return {
+              ok: false,
+              module: moduleDef,
+              protocol: proto,
+              error: neg1902 ? `NRC 0x${neg1902.nrc.nrc}: ${neg1902.nrc.description}` : `Sin respuesta 59 02 (${raw1902 || "NO DATA"})`,
+              nrc: neg1902?.nrc || null,
+              dtcs: [],
+              switch_logs: sw.logs,
+              raw_logs: rawLogs,
+            };
+          }
+
+          const decoded = OBDCore.decodeUdsDtcs(pos1902.payload);
+          const dtcs = decoded.dtcs || [];
+          if (includeDetails && dtcs.length) {
+            for (const dtc of dtcs.slice(0, 10)) {
+              const dtcHex = dtc.dtc_bytes_hex;
+              if (!dtcHex) continue;
+              const cmdSnap = `1904${dtcHex}FF`;
+              const rawSnap = await this._sendTracked(cmdSnap, 500, ctx);
+              rawLogs.push({ cmd: cmdSnap, raw: rawSnap });
+              const pSnap = OBDCore.parseElmFrames(rawSnap);
+              const posSnap = pSnap.frames.find((f) => !f.is_negative && f.payload.length >= 6 && f.payload[0] === "59" && f.payload[1] === "04");
+              const negSnap = pSnap.frames.find((f) => f.is_negative && f.nrc);
+              if (posSnap) dtc.snapshot = OBDCore.decodeUdsSnapshot(posSnap.payload, signals);
+              else if (negSnap) dtc.snapshot = { ok: false, nrc: negSnap.nrc, error: negSnap.nrc.description, records: [] };
+              else dtc.snapshot = { ok: false, error: rawSnap || "NO DATA", records: [] };
+
+              const cmdExt = `1906${dtcHex}FF`;
+              const rawExt = await this._sendTracked(cmdExt, 500, ctx);
+              rawLogs.push({ cmd: cmdExt, raw: rawExt });
+              const pExt = OBDCore.parseElmFrames(rawExt);
+              const posExt = pExt.frames.find((f) => !f.is_negative && f.payload.length >= 6 && f.payload[0] === "59" && f.payload[1] === "06");
+              const negExt = pExt.frames.find((f) => f.is_negative && f.nrc);
+              if (posExt) dtc.extended_data = OBDCore.decodeUdsExtendedData(posExt.payload);
+              else if (negExt) dtc.extended_data = { ok: false, nrc: negExt.nrc, error: negExt.nrc.description, records: [] };
+              else dtc.extended_data = { ok: false, error: rawExt || "NO DATA", records: [] };
+            }
+          }
+
+          return {
+            ok: true,
+            module: moduleDef,
+            protocol: proto,
+            availability_mask: decoded.availability_mask,
+            dtcs,
+            switch_logs: sw.logs,
+            raw_logs: rawLogs,
+          };
+        } finally {
+          await this._restoreFunctionalBusDirect(moduleDef);
+        }
+      });
+    }
+
+    async clearModuleDtcs(moduleDef, force = false) {
+      return this._enqueue(async () => {
+        const ctx = {
+          module_code: moduleDef?.code || "ECM",
+          tx_id: moduleDef?.tx_id || "7DF",
+          rx_id: moduleDef?.rx_id || "",
+        };
+        await this._restoreFunctionalBusDirect(moduleDef);
+        const rawRpm = await this._sendTracked("010C", 200, { module_code: "ECM", tx_id: "7DF", rx_id: "" });
+        const dRpm = OBDCore.extractDataBytes(rawRpm, "41", "0C");
+        const rpm = dRpm.length >= 2 ? Math.round((parseInt(dRpm[0], 16) * 256 + parseInt(dRpm[1], 16)) / 4) : 0;
+        if (rpm > 0 && !force) {
+          return {
+            ok: false,
+            koeo_warning: true,
+            rpm,
+            module: moduleDef,
+            module_code: ctx.module_code,
+            error: `El motor está en marcha (${rpm} RPM). El borrado UDS (14 FF FF FF) en ${ctx.module_code} exige contacto ON con motor APAGADO (0 RPM, KOEO).`,
+          };
+        }
+
+        try {
+          const sw = await this._switchModuleDirect(moduleDef);
+          const rawClr = await this._sendTracked("14FFFFFF", 700, ctx);
+          const pClr = OBDCore.parseElmFrames(rawClr);
+          const posClr = pClr.frames.find((f) => !f.is_negative && f.payload.length && f.payload[0] === "54");
+          const negClr = pClr.frames.find((f) => f.is_negative && f.nrc);
+          if (posClr) {
+            return {
+              ok: true,
+              module: moduleDef,
+              module_code: ctx.module_code,
+              rpm,
+              raw: rawClr,
+              switch_logs: sw.logs,
+              message: `Memoria de fallas borrada en ${ctx.module_code} (Respuesta 54).`,
+            };
+          }
+          if (negClr) {
+            return {
+              ok: false,
+              module: moduleDef,
+              module_code: ctx.module_code,
+              rpm,
+              raw: rawClr,
+              nrc: negClr.nrc,
+              error: `NRC 0x${negClr.nrc.nrc} en ${ctx.module_code}: ${negClr.nrc.description}`,
+            };
+          }
+          return {
+            ok: false,
+            module: moduleDef,
+            module_code: ctx.module_code,
+            rpm,
+            raw: rawClr,
+            error: `El módulo ${ctx.module_code} respondió '${rawClr || "sin datos"}' (se esperaba 54).`,
+          };
+        } finally {
+          await this._restoreFunctionalBusDirect(moduleDef);
+        }
+      });
+    }
+
+    async sweepUdsDids(moduleDef, opts = {}) {
+      return this._enqueue(async () => {
+        const ctx = {
+          module_code: moduleDef?.code || "ECM",
+          tx_id: moduleDef?.tx_id || "7DF",
+          rx_id: moduleDef?.rx_id || "",
+        };
+        try {
+          const res = await OBDCore.sweepUdsDids(
+            (cmd, tMs, c) => this._sendTracked(cmd, Math.max(250, tMs || 400), c || ctx),
+            moduleDef,
+            {
+              startDid: opts.startDid || opts.start_did || "F180",
+              endDid: opts.endDid || opts.end_did || "F19F",
+              delayMs: opts.delayMs ?? opts.delay_ms ?? 40,
+              maxCount: opts.maxCount ?? opts.max_count ?? 256,
+              sessionCmd: opts.sessionCmd ?? opts.session_cmd ?? null,
+              timeoutMs: opts.timeoutMs || 400,
+            }
+          );
+          res.module = moduleDef || null;
+          res.module_code = ctx.module_code;
+          res.vehicle_slug = opts.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug();
+          return res;
+        } finally {
+          await this._restoreFunctionalBusDirect(moduleDef);
+        }
+      });
+    }
+
     _record(id, val, rawHex = "") {
       const ts = Date.now() / 1000;
       const d = new Date();
@@ -83,35 +707,54 @@
       if (this.history[id].length > 180) this.history[id].shift();
     }
 
-    async pollIds(targetIds) {
+    async pollIds(targetIds, profileSignals = null) {
       return this._enqueue(async () => {
         const t0 = performance.now();
+        const sigMap = new Map();
+        const list = profileSignals || OBDCore.ProfileStore?.getSignals() || [];
+        for (const s of list) sigMap.set(s.signal_key, s);
+
         const groups = new Map();
         for (const id of targetIds) {
-          const meta = OBDCore.CATALOG_BY_ID[id];
-          if (!meta) continue;
-          if (!groups.has(meta.pid)) groups.set(meta.pid, []);
-          groups.get(meta.pid).push(meta);
+          const catMeta = OBDCore.CATALOG_BY_ID[id];
+          const profMeta = sigMap.get(id);
+          if (!catMeta && !profMeta) continue;
+          const cmd = (profMeta?.command || catMeta?.pid || id).toUpperCase();
+          const modCode = profMeta?.module_code || "ECM";
+          const groupKey = `${modCode}::${cmd}`;
+          if (!groups.has(groupKey)) groups.set(groupKey, { cmd, modCode, items: [] });
+          groups.get(groupKey).items.push({ id, catMeta, profMeta });
         }
-        for (const [pid, metas] of groups.entries()) {
+
+        for (const { cmd, items } of groups.values()) {
           if (this.mode === "disconnected") break;
-          if (pid === "ATRV") {
-            const raw = await this.sendAT("ATRV", 120);
+          if (cmd === "ATRV") {
+            const raw = await this._sendTracked("ATRV", 120);
             const v = parseFloat(String(raw).replace(/[^0-9.]/g, ""));
             if (!Number.isNaN(v)) {
               this.batteryVoltage = v;
-              metas.forEach((m) => this._record(m.id, v, raw));
+              items.forEach((it) => this._record(it.id, v, raw));
             }
             continue;
           }
-          const raw = await this.sendAT(pid, 140);
-          const data = OBDCore.extractDataBytes(raw, "41", pid.slice(2));
-          if (!data.length) continue;
-          for (const m of metas) {
-            if (data.length >= m.min_bytes && m.decoder) {
-              const val = m.decoder(data);
-              if (val !== null && val !== undefined && !Number.isNaN(val)) {
-                this._record(m.id, val, data.join(" "));
+
+          const raw = await this._sendTracked(cmd, 180);
+          for (const it of items) {
+            if (it.catMeta && it.catMeta.decoder) {
+              const data = OBDCore.extractDataBytes(raw, "41", cmd.slice(2));
+              if (data.length >= it.catMeta.min_bytes) {
+                const val = it.catMeta.decoder(data);
+                if (val !== null && val !== undefined && !Number.isNaN(val)) {
+                  this._record(it.id, val, data.join(" "));
+                }
+              }
+            } else if (it.profMeta) {
+              const { dataBytes } = OBDCore.extractResponsePayload(raw, it.profMeta.response_prefix);
+              if (dataBytes.length) {
+                const val = OBDCore.decodeSignal(it.profMeta, dataBytes, raw);
+                if (val !== null && val !== undefined) {
+                  this._record(it.id, val, dataBytes.join(" "));
+                }
               }
             }
           }
@@ -122,7 +765,7 @@
 
     async readDTCs() {
       return this._enqueue(async () => {
-        const raw0101 = await this.sendAT("0101", 200);
+        const raw0101 = await this._sendTracked("0101", 200);
         const b0101 = OBDCore.extractDataBytes(raw0101, "41", "01");
         let milOn = false;
         let dtcCount = 0;
@@ -141,7 +784,7 @@
         }
 
         const parseMode = async (cmdHex, respMode) => {
-          const raw = await this.sendAT(cmdHex, 250);
+          const raw = await this._sendTracked(cmdHex, 250);
           if (!raw || /NO DATA/i.test(raw)) return [];
           const tokens = raw.replace(/[:\r\n]/g, " ").trim().split(/\s+/).filter((t) => /^[0-9A-Fa-f]{2}$/.test(t)).map((t) => t.toUpperCase());
           const idx = tokens.indexOf(respMode);
@@ -161,23 +804,37 @@
         const permanent = await parseMode("0A", "4A");
 
         let ff = null;
-        const rawFf = await this.sendAT("020200", 200);
+        const rawFf = await this._sendTracked("020200", 200);
         const ffBytes = OBDCore.extractDataBytes(rawFf, "42", "02");
         if (ffBytes.length >= 3) {
           const ffCode = OBDCore.decodeDtcPair(ffBytes[1], ffBytes[2]);
           if (ffCode) {
-            ff = { dtc: ffCode, description: OBDCore.describeDtc(ffCode), params: {} };
+            ff = { dtc: ffCode, description: OBDCore.describeDtc(ffCode), params: {}, items: [] };
             const queries = [
-              ["020C00", "0C", "RPM", (d) => (d.length >= 3 ? `${Math.round((parseInt(d[1], 16) * 256 + parseInt(d[2], 16)) / 4)} RPM` : null)],
-              ["020D00", "0D", "Velocidad", (d) => (d.length >= 2 ? `${parseInt(d[1], 16)} km/h` : null)],
-              ["020500", "05", "Temp. Refrigerante", (d) => (d.length >= 2 ? `${parseInt(d[1], 16) - 40} °C` : null)],
-              ["020B00", "0B", "Presión MAP", (d) => (d.length >= 2 ? `${parseInt(d[1], 16)} kPa` : null)],
+              { qc: "020C00", qp: "0C", pid: "010C", name: "Revoluciones del Motor", short: "RPM", unit: "RPM", fn: (d) => (d.length >= 3 ? Math.round((parseInt(d[1], 16) * 256 + parseInt(d[2], 16)) / 4) : null) },
+              { qc: "020D00", qp: "0D", pid: "010D", name: "Velocidad del Vehículo", short: "Velocidad", unit: "km/h", fn: (d) => (d.length >= 2 ? parseInt(d[1], 16) : null) },
+              { qc: "020500", qp: "05", pid: "0105", name: "Temp. Refrigerante (ECT)", short: "Refrigerante", unit: "°C", fn: (d) => (d.length >= 2 ? parseInt(d[1], 16) - 40 : null) },
+              { qc: "020400", qp: "04", pid: "0104", name: "Carga Calculada del Motor", short: "Carga Motor", unit: "%", fn: (d) => (d.length >= 2 ? Math.round((parseInt(d[1], 16) * 1000) / 255) / 10 : null) },
+              { qc: "020B00", qp: "0B", pid: "010B", name: "Presión Múltiple (MAP)", short: "MAP Absoluta", unit: "kPa", fn: (d) => (d.length >= 2 ? parseInt(d[1], 16) : null) },
+              { qc: "020F00", qp: "0F", pid: "010F", name: "Temp. Aire Admisión (IAT)", short: "Aire Admisión", unit: "°C", fn: (d) => (d.length >= 2 ? parseInt(d[1], 16) - 40 : null) },
             ];
-            for (const [qc, qp, lbl, fn] of queries) {
-              const qr = await this.sendAT(qc, 150);
-              const qb = OBDCore.extractDataBytes(qr, "42", qp);
-              const val = qb.length ? fn(qb) : null;
-              if (val) ff.params[lbl] = val;
+            for (const q of queries) {
+              const qr = await this._sendTracked(q.qc, 150);
+              const qb = OBDCore.extractDataBytes(qr, "42", q.qp);
+              const val = qb.length ? q.fn(qb) : null;
+              if (val !== null) {
+                const formatted = `${val} ${q.unit}`;
+                ff.params[q.short] = formatted;
+                ff.params[q.name] = formatted;
+                ff.items.push({
+                  pid: q.pid,
+                  name: q.name,
+                  short: q.short,
+                  value: val,
+                  unit: q.unit,
+                  formatted,
+                });
+              }
             }
           }
         }
@@ -188,28 +845,28 @@
 
     async clearDTCs(force = false) {
       return this._enqueue(async () => {
-        const rawRpm = await this.sendAT("010C", 150);
+        const rawRpm = await this._sendTracked("010C", 150);
         const dRpm = OBDCore.extractDataBytes(rawRpm, "41", "0C");
         const rpm = dRpm.length >= 2 ? Math.round((parseInt(dRpm[0], 16) * 256 + parseInt(dRpm[1], 16)) / 4) : 0;
         if (rpm > 0 && !force) {
           return {
             ok: false,
             koeo_warning: true,
-            error: `Motor en marcha (${rpm} RPM). Poné contacto ON con motor APAGADO (0 RPM) para borrar fallas (KOEO).`,
+            error: `Motor en marcha (${rpm} RPM). Ponga contacto ON con motor APAGADO (0 RPM) para borrar fallas (KOEO).`,
           };
         }
-        const res = await this.sendAT("04", 600);
+        const res = await this._sendTracked("04", 600);
         if (/44|OK/i.test(res)) return { ok: true, message: "Memoria de fallas borrada correctamente." };
-        return { ok: false, error: `La ECU respondió '${res || "sin datos"}'. Verificá contacto ON sin marcha.` };
+        return { ok: false, error: `La ECU respondió '${res || "sin datos"}'. Verifique contacto ON sin marcha.` };
       });
     }
 
     async readVehicleInfo() {
       return this._enqueue(async () => {
-        const rawVin = await this.sendAT("0902", 300);
-        const rawCal = await this.sendAT("0904", 250);
-        const rawEcu = await this.sendAT("090A", 250);
-        const rawProto = await this.sendAT("ATDP", 150);
+        const rawVin = await this._sendTracked("0902", 300);
+        const rawCal = await this._sendTracked("0904", 250);
+        const rawEcu = await this._sendTracked("090A", 250);
+        const rawProto = await this._sendTracked("ATDP", 150);
         return {
           vin: OBDCore.parseMode09Ascii(rawVin, "02"),
           cal_id: OBDCore.parseMode09Ascii(rawCal, "04"),
@@ -221,8 +878,83 @@
 
     async sendRaw(cmd) {
       return this._enqueue(async () => {
-        const raw = await this.sendAT(cmd, 800);
+        const raw = await this._sendTracked(cmd, 800);
         return { ok: true, cmd, raw: raw || "(sin respuesta)" };
+      });
+    }
+
+    async detectVehicleSignature() {
+      return this._enqueue(async () => {
+        const ctx = { module_code: "ECM", tx_id: "7DF", rx_id: "" };
+        for (const rst of ["ATH1", "ATCAF1", "ATSH 7DF", "ATAR"]) {
+          await this._sendTracked(rst, 150, ctx);
+        }
+
+        const extractVinFromRaw = (rawText) => {
+          if (!rawText) return null;
+          const m09 = OBDCore.parseMode09Ascii(rawText, "02");
+          if (m09) return m09;
+          const parsed = OBDCore.parseElmFrames ? OBDCore.parseElmFrames(rawText) : { frames: [] };
+          for (const fr of parsed.frames || []) {
+            if (fr.is_negative) continue;
+            const p = fr.payload || [];
+            if (p.length > 3 && p[0] === "62" && p[1] === "F1" && p[2] === "90") {
+              const txt = p.slice(3).map((b) => parseInt(b, 16)).filter((n) => n >= 32 && n <= 126).map((n) => String.fromCharCode(n)).join("").trim();
+              if (txt) return txt;
+            }
+            if (p.length > 3 && p[0] === "49" && p[1] === "02") {
+              const txt = p.slice(3).map((b) => parseInt(b, 16)).filter((n) => n >= 32 && n <= 126).map((n) => String.fromCharCode(n)).join("").trim();
+              if (txt) return txt;
+            }
+            if (p.length > 2 && p[0] === "5A" && p[1] === "90") {
+              const txt = p.slice(2).map((b) => parseInt(b, 16)).filter((n) => n >= 32 && n <= 126).map((n) => String.fromCharCode(n)).join("").trim();
+              if (txt) return txt;
+            }
+          }
+          return null;
+        };
+
+        const rawVin09 = await this._sendTracked("0902", 350, ctx);
+        let vin = extractVinFromRaw(rawVin09);
+        if (!vin) {
+          await this._sendTracked("ATSH 7E0", 150, { module_code: "ECM", tx_id: "7E0", rx_id: "7E8" });
+          const rawF190 = await this._sendTracked("22F190", 350, { module_code: "ECM", tx_id: "7E0", rx_id: "7E8" });
+          vin = extractVinFromRaw(rawF190);
+          await this._sendTracked("ATSH 7DF", 150, ctx);
+          await this._sendTracked("ATAR", 150, ctx);
+        }
+
+        const raw51 = await this._sendTracked("0151", 250, ctx);
+        const { dataBytes: b51 } = OBDCore.extractResponsePayload(raw51, "4151");
+        const fuelTypeCode = b51.length ? parseInt(b51[0], 16) : null;
+
+        const raw01 = await this._sendTracked("0101", 250, ctx);
+        const { dataBytes: b01 } = OBDCore.extractResponsePayload(raw01, "4101");
+        let ignitionType = null;
+        if (b01.length >= 4 && OBDCore.decodeImReadiness) {
+          const rd = OBDCore.decodeImReadiness(b01);
+          if (rd?.ok) ignitionType = rd.ignition_type;
+        }
+
+        const match = OBDCore.matchVehicleProfile(OBDCore.ProfileStore?.vehicles || {}, {
+          vin,
+          fuelTypeCode,
+          ignitionType,
+          supportedPids: this.supportedIds,
+        });
+
+        return {
+          ok: true,
+          vin,
+          fuel_type_code: Number.isNaN(fuelTypeCode) ? null : fuelTypeCode,
+          ignition_type: ignitionType,
+          matched_slug: match.slug,
+          confidence: match.confidence,
+          reason: match.reason,
+          matched_pattern: match.matched_pattern || null,
+          vehicle: match.vehicle,
+          applied: false,
+        };
       });
     }
   }
@@ -238,28 +970,40 @@
       this._rxResolver = null;
     }
 
-    async connect() {
+    async connect(options = {}) {
       if (!navigator.bluetooth) {
-        return { ok: false, message: "Tu navegador no soporta Web Bluetooth. Usá Chrome o Edge en Android, Windows, macOS o Linux." };
+        return { ok: false, message: "Su navegador no soporta Web Bluetooth. Use Chrome o Edge en Android, Windows, macOS o Linux." };
       }
       try {
-        const optionalServices = BLE_PROFILES.map((p) => p.service);
-        this.device = await navigator.bluetooth.requestDevice({
-          acceptAllDevices: true,
-          optionalServices,
-        });
+        const customService = (options.serviceUuid || "").trim().toLowerCase();
+        const customNotify = (options.notifyUuid || "").trim().toLowerCase();
+        const customWrite = (options.writeUuid || "").trim().toLowerCase();
+        const deviceFilter = (options.deviceFilter || "").trim();
+
+        const candidateProfiles = customService
+          ? [{ service: customService, notify: customNotify || null, write: customWrite || null }, ...BLE_PROFILES]
+          : BLE_PROFILES;
+
+        const optionalServices = Array.from(new Set(candidateProfiles.map((p) => p.service)));
+        const reqOpts = deviceFilter
+          ? { filters: [{ namePrefix: deviceFilter }], optionalServices }
+          : { acceptAllDevices: true, optionalServices };
+
+        this.device = await navigator.bluetooth.requestDevice(reqOpts);
         this.device.addEventListener("gattserverdisconnected", () => {
           this.mode = "disconnected";
           this.lastError = "Adaptador Bluetooth BLE desconectado.";
         });
 
         const server = await this.device.gatt.connect();
-        for (const prof of BLE_PROFILES) {
+        for (const prof of candidateProfiles) {
           try {
             const svc = await server.getPrimaryService(prof.service);
             const chars = await svc.getCharacteristics();
-            this.notifyChar = chars.find((c) => c.uuid === prof.notify) || chars.find((c) => c.properties.notify || c.properties.indicate);
-            this.writeChar = chars.find((c) => c.uuid === prof.write) || chars.find((c) => c.properties.write || c.properties.writeWithoutResponse);
+            this.notifyChar = (prof.notify ? chars.find((c) => c.uuid.toLowerCase() === prof.notify) : null)
+              || chars.find((c) => c.properties.notify || c.properties.indicate);
+            this.writeChar = (prof.write ? chars.find((c) => c.uuid.toLowerCase() === prof.write) : null)
+              || chars.find((c) => c.properties.write || c.properties.writeWithoutResponse);
             if (this.notifyChar && this.writeChar) break;
           } catch (_) {}
         }
@@ -343,7 +1087,7 @@
 
     async connect(baudRate = 38400) {
       if (!navigator.serial) {
-        return { ok: false, message: "Tu navegador no soporta Web Serial. Usá Chrome o Edge en Windows, Linux o macOS." };
+        return { ok: false, message: "Su navegador no soporta Web Serial. Use Chrome o Edge en Windows, Linux o macOS." };
       }
       try {
         this.port = await navigator.serial.requestPort();
@@ -419,21 +1163,64 @@
     }
   }
 
-  /** Driver 3: Simulador Demo 100% client-side (funciona en GitHub Pages sin backend) */
+  /** Driver 3: Simulador Demo Multi-Vehículo y Multi-Módulo (100% client-side) */
   class DemoTransport {
-    constructor() {
+    constructor(vehicleSlug = null) {
       this.mode = "demo";
       this.startTs = Date.now();
       this.latest = {};
       this.history = {};
       this.supportedIds = OBDCore.SENSOR_CATALOG.map((s) => s.id);
-      this.adapterVersion = "Simulador Musso 2.2 (Browser)";
-      this.protocol = "ISO 15765-4 CAN (500 kbps)";
+      this.vehicleSlug = vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug() || "ssangyong_musso_2022_d22dtr";
+      this.adapterVersion = "Simulador Multi-Protocolo ELM327 v2.1";
+      this.protocol = "ISO 15765-4 CAN (11-bit 500 kbps)";
       this.batteryVoltage = 14.2;
       this.lastPollMs = 18;
+      this.demoDpfRegen = false;
+      this.demoDpfStartTime = null;
+      this.demoSootMass = 78.5;
+      this.demoDtcCleared = false;
+      this._demoAth1 = false;
+      this._demoTx = "7DF";
+      this._demoRx = "";
+      this._demoBusProtocol = "ATSP6";
+      this._demoCp = "18";
+      this._demoIia = "";
+      this._demoSession = "01";
+      this.activeModuleCode = "ECM";
+      this.activeTxId = "7DF";
+      this.activeRxId = "";
+      this.rawBusBuffer = sharedRawBusBuffer;
     }
 
-    async connect() {
+    setVehicleSlug(slug) {
+      this.vehicleSlug = slug || "generic_obd2";
+      const v = OBDCore.ProfileStore?.getVehicle(this.vehicleSlug);
+      this.adapterVersion = `Simulador: ${v ? v.name : this.vehicleSlug}`;
+    }
+
+    _isMusso() {
+      return String(this.vehicleSlug || "").includes("musso");
+    }
+
+    _isGasoline() {
+      const v = OBDCore.ProfileStore?.getVehicle(this.vehicleSlug);
+      return v?.fuel_type === "gasoline";
+    }
+
+    toggleDemoDpfRegen() {
+      this.demoDpfRegen = !this.demoDpfRegen;
+      if (this.demoDpfRegen) {
+        this.demoDpfStartTime = Date.now();
+      } else {
+        this.demoSootMass = 78.5;
+      }
+      return this.demoDpfRegen;
+    }
+
+    async connect(options = {}) {
+      if (options.vehicleSlug) this.setVehicleSlug(options.vehicleSlug);
+      else this.setVehicleSlug(this.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug() || "generic_obd2");
       this.mode = "demo";
       this.startTs = Date.now();
       return { ok: true, message: "Modo Simulador Demo iniciado (100% en navegador)" };
@@ -443,11 +1230,599 @@
       this.mode = "disconnected";
     }
 
+    _formatIsotpAth1(rxId, payloadHex) {
+      const n = payloadHex.length;
+      if (n <= 7) {
+        const padded = [...payloadHex, ...Array(7 - n).fill("00")];
+        return `${rxId} ${n.toString(16).toUpperCase().padStart(2, "0")} ${padded.slice(0, 7).join(" ")}`;
+      }
+      const lines = [];
+      const lenHi = (0x10 | ((n >> 8) & 0x0f)).toString(16).toUpperCase().padStart(2, "0");
+      const lenLo = (n & 0xff).toString(16).toUpperCase().padStart(2, "0");
+      lines.push(`${rxId} ${lenHi} ${lenLo} ${payloadHex.slice(0, 6).join(" ")}`);
+      let idx = 6;
+      let seq = 1;
+      while (idx < n) {
+        const chunk = payloadHex.slice(idx, idx + 7);
+        while (chunk.length < 7) chunk.push("00");
+        lines.push(`${rxId} 2${(seq & 0x0f).toString(16).toUpperCase()} ${chunk.join(" ")}`);
+        idx += 7;
+        seq += 1;
+      }
+      return lines.join("\n");
+    }
+
+    _formatKwpAth1(rxId, payloadHex) {
+      const n = payloadHex.length;
+      const fmt = 0x80 | (n & 0x3f);
+      const src = parseInt(String(rxId || "10"), 16) & 0xff;
+      const frame = [fmt, 0xf1, src, ...payloadHex.map((b) => parseInt(b, 16))];
+      const cs = frame.reduce((a, b) => a + b, 0) & 0xff;
+      frame.push(cs);
+      return frame.map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+    }
+
+    _simulateRaw(cmd) {
+      const c = String(cmd || "").trim().toUpperCase();
+      const cCompact = c.replace(/\s+/g, "");
+
+      if (cCompact === "ATZ") {
+        this._demoAth1 = false;
+        this._demoTx = "7DF";
+        this._demoRx = "";
+        this._demoBusProtocol = "ATSP6";
+        this._demoCp = "18";
+        this._demoIia = "";
+        this._demoSession = "01";
+        return "ELM327 v2.1 (Simulador OBD2 Studio)";
+      }
+      if (["ATE0", "ATL0", "ATCAF1", "ATAL"].includes(cCompact) || cCompact.startsWith("ATST") || cCompact.startsWith("ATSW")) return "OK";
+      if (["ATSP0", "ATSP3", "ATSP4", "ATSP5", "ATSP6", "ATSP7", "ATSP8", "ATSP9"].includes(cCompact)) {
+        this._demoBusProtocol = cCompact;
+        return "OK";
+      }
+      if (cCompact === "ATFI" || cCompact === "ATSI") return "BUS INIT: ...OK";
+      if (cCompact === "ATH1") { this._demoAth1 = true; return "OK"; }
+      if (cCompact === "ATH0") { this._demoAth1 = false; return "OK"; }
+      if (cCompact.startsWith("ATIIA")) { this._demoIia = cCompact.slice(5) || "10"; return "OK"; }
+      if (cCompact.startsWith("ATCP")) { this._demoCp = cCompact.slice(4) || "18"; return "OK"; }
+      if (cCompact.startsWith("ATSH")) { this._demoTx = cCompact.slice(4) || "7DF"; return "OK"; }
+      if (cCompact === "ATAR") { this._demoRx = ""; return "OK"; }
+      if (cCompact.startsWith("ATCRA")) { this._demoRx = cCompact.slice(5); return "OK"; }
+      if (cCompact === "ATRV") return `${this.batteryVoltage || 14.2}V`;
+      if (cCompact === "ATDP") return "AUTO, ISO 15765-4 (CAN 11/500)";
+      if (cCompact === "ATDPN") return "6";
+
+      const isMusso = this._isMusso();
+      const isDiesel = this._isMusso() || (OBDCore.ProfileStore?.getVehicle(this.vehicleSlug)?.fuel_type === "diesel");
+      const tx = this._demoTx || "7DF";
+      const bp = this._demoBusProtocol || "ATSP6";
+      const isKwp = ["ATSP3", "ATSP4", "ATSP5"].includes(bp) || (tx.length === 6 && tx.startsWith("81"));
+      const is29Bit = !isKwp && (["ATSP7", "ATSP9"].includes(bp) || tx.length === 6);
+
+      let rxId = null;
+      if (isKwp) {
+        const target = (tx.length === 6 && tx.startsWith("81")) ? tx.slice(2, 4) : (this._demoIia || tx);
+        if (target !== "10") return "NO DATA";
+        rxId = "10";
+      } else if (is29Bit) {
+        const fullTx = tx.length === 6 ? `${this._demoCp}${tx}` : tx;
+        if (fullTx === "18DB33F1" || fullTx === "18DA10F1") rxId = "18DAF110";
+        else if (fullTx === "18DA18F1" && isMusso) rxId = "18DAF118";
+        else return "NO DATA";
+      } else {
+        if (tx === "7E1") rxId = "7E9";
+        else if (tx === "7D0") rxId = "7D8";
+        else if (tx === "7E0" || tx === "7DF") rxId = "7E8";
+        else return "NO DATA";
+        if (tx === "7E1" && !isMusso) return "NO DATA";
+      }
+
+      if (!isKwp && this._demoRx && this._demoRx !== rxId) return "NO DATA";
+
+      const wrap = (payloadHex) => {
+        if (isKwp) {
+          if (this._demoAth1) return this._formatKwpAth1(rxId, payloadHex);
+          return payloadHex.join(" ");
+        }
+        if (this._demoAth1) return this._formatIsotpAth1(rxId, payloadHex);
+        if (payloadHex.length <= 7) return payloadHex.join(" ");
+        const lines = [payloadHex.length.toString(16).toUpperCase().padStart(3, "0")];
+        for (let i = 0; i < payloadHex.length; i += 7) {
+          lines.push(`${Math.floor(i / 7)}: ${payloadHex.slice(i, i + 7).join(" ")}`);
+        }
+        return lines.join("\n");
+      };
+
+      const asciiHex = (txt) => Array.from(txt).map((ch) => ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0"));
+
+      if (isKwp) {
+        if (cCompact === "1A80") return wrap(["5A", "80", ...asciiHex("KWP2000-ECM-01")]);
+        if (cCompact === "1A90") return wrap(["5A", "90", ...asciiHex("1HGCM82633A004352")]);
+        if (cCompact === "1081" || cCompact === "1001" || cCompact === "1003") return wrap(["50", cCompact.slice(2)]);
+      }
+
+      if (cCompact === "0902") {
+        const vin = isMusso ? "KPA2022MUSSOD2201" : "1HGCM82633A004352";
+        return wrap(["49", "02", "01", ...asciiHex(vin)]);
+      }
+      if (cCompact === "0904") {
+        const cal = isMusso ? "DCM62AP-SY22-CAL" : "GENERIC-CAL-01";
+        return wrap(["49", "04", "01", ...asciiHex(cal)]);
+      }
+      if (cCompact === "0906") {
+        const cvn = isMusso ? ["A3", "4F", "91", "C2"] : ["4B", "82", "19", "04"];
+        return wrap(["49", "06", "01", ...cvn]);
+      }
+      if (cCompact === "0908") {
+        return wrap([
+          "49", "08", "10",
+          "01", "20", "02", "45",
+          "00", "FA", "01", "10",
+          "00", "00", "00", "00",
+          "01", "04", "01", "18",
+          "00", "00", "00", "00",
+          "00", "E8", "01", "02",
+          "00", "00", "00", "00",
+          "00", "DC", "00", "F8",
+        ]);
+      }
+      if (cCompact === "090A") {
+        const ecuName = isMusso ? "ECM-DelphiDCM62AP" : "ECM-EngineControl";
+        return wrap(["49", "0A", "01", ...asciiHex(ecuName)]);
+      }
+
+      if (cCompact === "1001" || cCompact === "1003") {
+        this._demoSession = cCompact.slice(2);
+        return wrap(["50", cCompact.slice(2), "00", "32", "01", "F4"]);
+      }
+      if (cCompact === "3E00" || cCompact === "3E80") {
+        return wrap(["7E", "00"]);
+      }
+
+      if (cCompact.startsWith("22") && cCompact.length === 6) {
+        const did = cCompact.slice(2);
+        if (rxId === "7E8" || rxId === "18DAF110") {
+          if (did === "F186") return wrap(["62", "F1", "86", this._demoSession || "01"]);
+          if (did === "F18B") return wrap(["62", "F1", "8B", "20", "22", "04", "18"]);
+          const map = {
+            F180: isMusso ? "BOOT-DCM62-100" : "BOOT-GEN-01",
+            F181: isMusso ? "APP-D22DTR-2204" : "APP-GEN-01",
+            F187: (isMusso && rxId === "7E8") ? "DCM62AP-SY22" : (rxId === "18DAF110" ? "ECU-29BIT-01" : "GEN-ECU-001"),
+            F188: isMusso ? "SW-D22DTR-01" : "SW-GEN-01",
+            F189: isMusso ? "V2.4.18-R04" : "V1.0.0",
+            F18A: isMusso ? "DELPHI" : "OEM-SUPPLIER",
+            F18C: isMusso ? "SN202204881" : "SN0000001",
+            F190: isMusso ? "KPA2022MUSSOD2201" : "1HGCM82633A004352",
+            F191: isMusso ? "HW-DCM62AP-R2" : "HW-GEN-01",
+            F194: isMusso ? "DELPHI-DCM62" : "OEM-STD",
+            F195: isMusso ? "V2.4.18" : "V1.0.0",
+            F197: (isMusso && rxId === "7E8") ? "Delphi DCM6.2AP" : (rxId === "18DAF110" ? "ECM 29-bit Demo" : "Generic Engine ECM"),
+            F19E: isMusso ? "ODX_DCM62AP_Q200" : "ODX_GEN_ECM_01",
+          };
+          if (map[did]) return wrap(["62", did.slice(0, 2), did.slice(2), ...asciiHex(map[did])]);
+          return wrap(["7F", "22", "31"]);
+        }
+        if (rxId === "7E9" || rxId === "18DAF118") {
+          if (did === "F186") return wrap(["62", "F1", "86", this._demoSession || "01"]);
+          if (did === "F187") return wrap(["62", "F1", "87", ...asciiHex("TCM-6AT-MUSSO")]);
+          if (did === "F197") return wrap(["62", "F1", "97", ...asciiHex("6AT Transmission TCU")]);
+          if (did === "F190") return wrap(["62", "F1", "90", ...asciiHex("KPA2022MUSSOD2201")]);
+          return wrap(["7F", "22", "31"]);
+        }
+        if (rxId === "7D8") {
+          const absMap = {
+            F187: "ABS-ESP-MK100",
+            F197: "ABS/ESP Controller",
+            F190: isMusso ? "KPA2022MUSSOD2201" : "1HGCM82633A004352",
+          };
+          if (absMap[did]) return wrap(["62", did.slice(0, 2), did.slice(2), ...asciiHex(absMap[did])]);
+          return wrap(["7F", "22", "31"]);
+        }
+      }
+
+      if (cCompact.startsWith("1902")) {
+        if ((rxId === "7E8" || rxId === "18DAF110") && !this.demoDtcCleared) {
+          return wrap(["59", "02", "AF", "02", "99", "00", "2F"]);
+        }
+        return wrap(["59", "02", "AF"]);
+      }
+      if (cCompact.startsWith("1904")) {
+        if ((rxId === "7E8" || rxId === "18DAF110") && !this.demoDtcCleared) {
+          return wrap([
+            "59", "04", "02", "99", "00", "2F",
+            "01", "03",
+            "F4", "0C", "26", "48",
+            "F4", "0D", "52",
+            "F4", "05", "84",
+          ]);
+        }
+        const b1 = cCompact.length >= 10 ? cCompact.slice(4, 6) : "02";
+        const b2 = cCompact.length >= 10 ? cCompact.slice(6, 8) : "99";
+        const b3 = cCompact.length >= 10 ? cCompact.slice(8, 10) : "00";
+        return wrap(["59", "04", b1, b2, b3, "00"]);
+      }
+      if (cCompact.startsWith("1906")) {
+        if ((rxId === "7E8" || rxId === "18DAF110") && !this.demoDtcCleared) {
+          return wrap(["59", "06", "02", "99", "00", "2F", "01", "03", "0A", "01"]);
+        }
+        const b1 = cCompact.length >= 10 ? cCompact.slice(4, 6) : "02";
+        const b2 = cCompact.length >= 10 ? cCompact.slice(6, 8) : "99";
+        const b3 = cCompact.length >= 10 ? cCompact.slice(8, 10) : "00";
+        return wrap(["59", "06", b1, b2, b3, "00"]);
+      }
+      if (cCompact.startsWith("14")) {
+        this.demoDtcCleared = true;
+        return wrap(["54"]);
+      }
+
+      if (["0100", "0120", "0140", "0160", "0180"].includes(cCompact)) {
+        return wrap(["41", cCompact.slice(2), "BE", "3F", "A8", "13"]);
+      }
+      if (cCompact === "0101") {
+        const byteA = this.demoDtcCleared ? "00" : "81";
+        if (isDiesel) {
+          return wrap(["41", "01", byteA, "0F", "EB", this.demoDtcCleared ? "40" : "00"]);
+        }
+        return wrap(["41", "01", byteA, "07", "E5", this.demoDtcCleared ? "04" : "00"]);
+      }
+      if (cCompact === "0141") {
+        return wrap(isDiesel ? ["41", "41", "00", "0F", "EB", "20"] : ["41", "41", "00", "07", "E5", "04"]);
+      }
+      if (cCompact === "0103") return wrap(["41", "03", "02", "00"]);
+      if (cCompact === "0105") return wrap(["41", "05", "7C"]);
+      if (cCompact === "0106") return wrap(["41", "06", "83"]);
+      if (cCompact === "0107") return wrap(["41", "07", "7E"]);
+      if (cCompact === "0108") return wrap(["41", "08", "82"]);
+      if (cCompact === "0109") return wrap(["41", "09", "7F"]);
+      if (cCompact === "010C") return wrap(["41", "0C", "0C", "E4"]);
+      if (cCompact === "010D") return wrap(["41", "0D", "00"]);
+      if (cCompact === "010E") return wrap(["41", "0E", "9A"]);
+      if (cCompact === "0104") return wrap(["41", "04", "31"]);
+      if (cCompact === "010B") return wrap(["41", "0B", "65"]);
+      if (cCompact === "010F") return wrap(["41", "0F", "43"]);
+      if (cCompact === "0114") return wrap(["41", "14", "8C", "80"]);
+      if (cCompact === "0115") return wrap(["41", "15", "82", "FF"]);
+      if (cCompact === "0121") return wrap(this.demoDtcCleared ? ["41", "21", "00", "00"] : ["41", "21", "00", "2A"]);
+      if (cCompact === "0123") return wrap(["41", "23", "0A", "8C"]);
+      if (cCompact === "0124") return wrap(["41", "24", "80", "00", "80", "00"]);
+      if (cCompact === "0130") return wrap(["41", "30", this.demoDtcCleared ? "03" : "1E"]);
+      if (cCompact === "0131") return wrap(this.demoDtcCleared ? ["41", "31", "00", "0C"] : ["41", "31", "01", "F4"]);
+      if (cCompact === "0134") return wrap(["41", "34", "7F", "D0", "80", "00"]);
+      if (cCompact === "0146") return wrap(["41", "46", "3D"]);
+      if (cCompact === "014D") return wrap(this.demoDtcCleared ? ["41", "4D", "00", "00"] : ["41", "4D", "00", "55"]);
+      if (cCompact === "014E") return wrap(this.demoDtcCleared ? ["41", "4E", "00", "19"] : ["41", "4E", "03", "E8"]);
+      if (cCompact === "0151") return wrap(["41", "51", isDiesel ? "04" : "01"]);
+      if (cCompact === "0600") return wrap(["46", "00", "C0", "00", "00", "00"]);
+      if (cCompact === "0601") {
+        if (isDiesel) {
+          return wrap(["46", "01", "05", "10", "00", "28", "00", "00", "00", "78", "B2", "01", "2C", "00", "50", "00", "00", "01", "90"]);
+        }
+        return wrap(["46", "01", "05", "10", "00", "2D", "00", "00", "00", "78", "01", "07", "0B", "02", "BC", "00", "64", "03", "84"]);
+      }
+      if (cCompact === "0602") {
+        return wrap(["46", "02", "07", "0B", "02", "58", "00", "64", "03", "84"]);
+      }
+      if (cCompact === "020200") return wrap(["42", "02", "00", "02", "99"]);
+      if (cCompact === "03") return wrap(this.demoDtcCleared ? ["43", "00"] : ["43", "01", "02", "99"]);
+      if (cCompact === "07") return wrap(["47", "00"]);
+      if (cCompact === "0A") return wrap(["4A", "00"]);
+      if (cCompact === "04") {
+        this.demoDtcCleared = true;
+        return wrap(["44"]);
+      }
+      return "NO DATA";
+    }
+
+    _logBus(cmd, raw, latencyMs, ctx = {}) {
+      let rxId = ctx.rx_id || this.activeRxId || "--";
+      let assembledHex = "";
+      let nrc = null;
+      if (raw && OBDCore.parseElmFrames) {
+        const parsed = OBDCore.parseElmFrames(raw);
+        if (parsed.frames.length) {
+          const f0 = parsed.frames[0];
+          if (f0.rx_id && f0.rx_id !== "DEFAULT") rxId = f0.rx_id;
+          assembledHex = (f0.payload || []).join(" ");
+        }
+        if (parsed.negative_responses.length) nrc = parsed.negative_responses[0];
+      }
+      this.rawBusBuffer.push({
+        module_code: ctx.module_code || this.activeModuleCode || "ECM",
+        tx_id: ctx.tx_id || this.activeTxId || "7DF",
+        rx_id: rxId,
+        cmd,
+        raw,
+        assembled_hex: assembledHex,
+        nrc,
+        latency_ms: Math.round(latencyMs),
+      });
+    }
+
+    async switchModule(moduleDef) {
+      const cmds = buildModuleSwitchCmds(moduleDef);
+      const ctx = {
+        module_code: moduleDef?.code || "ECM",
+        tx_id: moduleDef?.tx_id || "7DF",
+        rx_id: moduleDef?.rx_id || "",
+      };
+      const logs = [];
+      for (const sc of cmds) {
+        const raw = this._simulateRaw(sc);
+        this._logBus(sc, raw, 8, ctx);
+        logs.push({ cmd: sc, raw });
+      }
+      this.activeModuleCode = ctx.module_code;
+      this.activeTxId = ctx.tx_id;
+      this.activeRxId = ctx.rx_id;
+      return { ok: true, cmds, logs };
+    }
+
+    async discoverEcus(scanMode = "powertrain_11bit", busProtocol = null, timeoutMs = 400) {
+      const effTimeout = typeof scanMode === "number" ? scanMode : (timeoutMs || 400);
+      const res = await OBDCore.discoverEcus(
+        (cmd, _tMs, ctx) => {
+          const raw = this._simulateRaw(cmd);
+          this._logBus(cmd, raw, 10, ctx || { module_code: "DISCOVERY" });
+          return raw;
+        },
+        scanMode,
+        busProtocol,
+        effTimeout
+      );
+      this._demoBusProtocol = "ATSP6";
+      this._demoTx = "7DF";
+      this._demoRx = "";
+      this._demoCp = "18";
+      this._demoIia = "";
+      await sleep(Math.min(180, Math.round(effTimeout / 4)));
+      return res;
+    }
+
+    async execScannerCommand(moduleDef, cmd, opts = {}) {
+      const cmdList = Array.isArray(cmd) ? cmd : [cmd];
+      const cleanCmds = cmdList.map((c) => String(c || "").trim().toUpperCase()).filter(Boolean);
+      if (!cleanCmds.length) return { ok: false, error: "No se especificaron comandos", results: [] };
+
+      const sw = opts.skipSwitch ? { logs: [] } : await this.switchModule(moduleDef);
+      const profileSignals = opts.signals || OBDCore.ProfileStore?.getSignals(this.vehicleSlug) || [];
+      const signalsByCmd = new Map();
+      for (const sig of profileSignals) {
+        const k = String(sig.command || "").trim().toUpperCase();
+        if (!signalsByCmd.has(k)) signalsByCmd.set(k, []);
+        signalsByCmd.get(k).push(sig);
+      }
+
+      const ctx = {
+        module_code: moduleDef?.code || this.activeModuleCode || "ECM",
+        tx_id: moduleDef?.tx_id || this.activeTxId || "7DF",
+        rx_id: moduleDef?.rx_id || this.activeRxId || "",
+      };
+
+      const results = [];
+      for (const cUp of cleanCmds) {
+        const raw = this._simulateRaw(cUp);
+        this._logBus(cUp, raw, 14, ctx);
+        const parsed = OBDCore.parseElmFrames(raw);
+        const decoded = _decodeScannerFrames(parsed, raw, signalsByCmd.get(cUp) || []);
+        results.push({
+          cmd: cUp,
+          raw,
+          frames: parsed.frames.map((f) => ({
+            rx_id: f.rx_id,
+            payload: f.payload,
+            is_negative: f.is_negative,
+            nrc: f.nrc,
+          })),
+          errors: parsed.errors,
+          decoded,
+        });
+      }
+
+      return { ok: true, module_code: ctx.module_code, switch_logs: sw.logs, results };
+    }
+
+    async readReadiness(opts = {}) {
+      const ctx = { module_code: "ECM", tx_id: "7DF", rx_id: "" };
+      return _runReadinessSequence(async (cmd) => {
+        const raw = this._simulateRaw(cmd);
+        this._logBus(cmd, raw, 12, ctx);
+        return raw;
+      }, { ...opts, vehicleSlug: opts.vehicleSlug || this.vehicleSlug });
+    }
+
+    _resetDemoBus() {
+      this._demoBusProtocol = "ATSP6";
+      this._demoTx = "7DF";
+      this._demoRx = "";
+      this._demoCp = "18";
+      this._demoIia = "";
+      this._demoSession = "01";
+      this.activeModuleCode = "ECM";
+      this.activeTxId = "7DF";
+      this.activeRxId = "";
+    }
+
+    async readEcuIdentSheet(moduleDef, opts = {}) {
+      const ctx = {
+        module_code: moduleDef?.code || "ECM",
+        tx_id: moduleDef?.tx_id || "7DF",
+        rx_id: moduleDef?.rx_id || "",
+      };
+      try {
+        const res = await OBDCore.readEcuIdentSheet(
+          (cmd, _tMs, c) => {
+            const raw = this._simulateRaw(cmd);
+            this._logBus(cmd, raw, 10, c || ctx);
+            return raw;
+          },
+          moduleDef,
+          opts.didList || null,
+          opts.sessionCmd ?? null,
+          opts.timeoutMs || 400
+        );
+        res.module = moduleDef || null;
+        res.vehicle_slug = opts.vehicleSlug || this.vehicleSlug;
+        return res;
+      } finally {
+        this._resetDemoBus();
+      }
+    }
+
+    async readModuleDtcsDetailed(moduleDef, opts = {}) {
+      const includeDetails = opts.includeDetails !== false;
+      const signals = opts.signals || OBDCore.ProfileStore?.getSignals(this.vehicleSlug) || [];
+      const proto = String(moduleDef?.protocol || "uds_iso14229").toLowerCase();
+      const ctx = {
+        module_code: moduleDef?.code || "ECM",
+        tx_id: moduleDef?.tx_id || "7DF",
+        rx_id: moduleDef?.rx_id || "",
+      };
+      const rawLogs = [];
+      try {
+        const sw = await this.switchModule(moduleDef);
+        if (proto === "obd2_j1979" || proto === "kwp2000_iso14230") {
+          const dtcs = [];
+          for (const [cmd, respMode] of [["03", "43"], ["07", "47"], ["0A", "4A"]]) {
+            const raw = this._simulateRaw(cmd);
+            this._logBus(cmd, raw, 12, ctx);
+            rawLogs.push({ cmd, raw });
+            const parsed = OBDCore.parseElmFrames(raw);
+            for (const fr of parsed.frames) {
+              if (fr.is_negative || !fr.payload.length || fr.payload[0] !== respMode) continue;
+              let p = fr.payload.slice(1);
+              if (p.length % 2 !== 0) p = p.slice(1);
+              for (let i = 0; i < p.length - 1; i += 2) {
+                const code = OBDCore.decodeDtcPair(p[i], p[i + 1]);
+                if (code) dtcs.push({ code, full_code: code, mode_cmd: cmd, description: OBDCore.describeDtc(code) });
+              }
+            }
+          }
+          return { ok: true, module: moduleDef, protocol: proto, availability_mask: null, dtcs, switch_logs: sw.logs, raw_logs: rawLogs };
+        }
+
+        const raw1902 = this._simulateRaw("1902AF");
+        this._logBus("1902AF", raw1902, 14, ctx);
+        rawLogs.push({ cmd: "1902AF", raw: raw1902 });
+        const p1902 = OBDCore.parseElmFrames(raw1902);
+        const pos1902 = p1902.frames.find((f) => !f.is_negative && f.payload.length >= 3 && f.payload[0] === "59" && f.payload[1] === "02");
+        if (!pos1902) {
+          return { ok: false, module: moduleDef, protocol: proto, error: "Sin respuesta 59 02", dtcs: [], switch_logs: sw.logs, raw_logs: rawLogs };
+        }
+        const decoded = OBDCore.decodeUdsDtcs(pos1902.payload);
+        const dtcs = decoded.dtcs || [];
+        if (includeDetails && dtcs.length) {
+          for (const dtc of dtcs.slice(0, 10)) {
+            const dtcHex = dtc.dtc_bytes_hex;
+            if (!dtcHex) continue;
+            const cmdSnap = `1904${dtcHex}FF`;
+            const rawSnap = this._simulateRaw(cmdSnap);
+            this._logBus(cmdSnap, rawSnap, 14, ctx);
+            rawLogs.push({ cmd: cmdSnap, raw: rawSnap });
+            const pSnap = OBDCore.parseElmFrames(rawSnap);
+            const posSnap = pSnap.frames.find((f) => !f.is_negative && f.payload.length >= 6 && f.payload[0] === "59" && f.payload[1] === "04");
+            dtc.snapshot = posSnap ? OBDCore.decodeUdsSnapshot(posSnap.payload, signals) : { ok: false, error: rawSnap, records: [] };
+
+            const cmdExt = `1906${dtcHex}FF`;
+            const rawExt = this._simulateRaw(cmdExt);
+            this._logBus(cmdExt, rawExt, 14, ctx);
+            rawLogs.push({ cmd: cmdExt, raw: rawExt });
+            const pExt = OBDCore.parseElmFrames(rawExt);
+            const posExt = pExt.frames.find((f) => !f.is_negative && f.payload.length >= 6 && f.payload[0] === "59" && f.payload[1] === "06");
+            dtc.extended_data = posExt ? OBDCore.decodeUdsExtendedData(posExt.payload) : { ok: false, error: rawExt, records: [] };
+          }
+        }
+        return {
+          ok: true,
+          module: moduleDef,
+          protocol: proto,
+          availability_mask: decoded.availability_mask,
+          dtcs,
+          switch_logs: sw.logs,
+          raw_logs: rawLogs,
+        };
+      } finally {
+        this._resetDemoBus();
+      }
+    }
+
+    async clearModuleDtcs(moduleDef, force = false) {
+      const ctx = {
+        module_code: moduleDef?.code || "ECM",
+        tx_id: moduleDef?.tx_id || "7DF",
+        rx_id: moduleDef?.rx_id || "",
+      };
+      this._resetDemoBus();
+      const rawRpm = this._simulateRaw("010C");
+      this._logBus("010C", rawRpm, 10, { module_code: "ECM", tx_id: "7DF", rx_id: "" });
+      const dRpm = OBDCore.extractDataBytes(rawRpm, "41", "0C");
+      const rpm = dRpm.length >= 2 ? Math.round((parseInt(dRpm[0], 16) * 256 + parseInt(dRpm[1], 16)) / 4) : 0;
+      if (rpm > 0 && !force) {
+        return {
+          ok: false,
+          koeo_warning: true,
+          rpm,
+          module: moduleDef,
+          module_code: ctx.module_code,
+          error: `Modo Demo simulando motor en marcha (${rpm} RPM). El borrado UDS (14 FF FF FF) exige contacto ON con motor APAGADO (0 RPM, KOEO).`,
+        };
+      }
+      try {
+        const sw = await this.switchModule(moduleDef);
+        const rawClr = this._simulateRaw("14FFFFFF");
+        this._logBus("14FFFFFF", rawClr, 18, ctx);
+        return {
+          ok: true,
+          module: moduleDef,
+          module_code: ctx.module_code,
+          rpm,
+          raw: rawClr,
+          switch_logs: sw.logs,
+          message: `Modo Demo: Memoria de fallas borrada en ${ctx.module_code} (Respuesta 54).`,
+        };
+      } finally {
+        this._resetDemoBus();
+      }
+    }
+
+    async sweepUdsDids(moduleDef, opts = {}) {
+      const ctx = {
+        module_code: moduleDef?.code || "ECM",
+        tx_id: moduleDef?.tx_id || "7DF",
+        rx_id: moduleDef?.rx_id || "",
+      };
+      try {
+        const res = await OBDCore.sweepUdsDids(
+          (cmd, _tMs, c) => {
+            const raw = this._simulateRaw(cmd);
+            this._logBus(cmd, raw, 8, c || ctx);
+            return raw;
+          },
+          moduleDef,
+          {
+            startDid: opts.startDid || opts.start_did || "F180",
+            endDid: opts.endDid || opts.end_did || "F19F",
+            delayMs: opts.delayMs ?? opts.delay_ms ?? 10,
+            maxCount: opts.maxCount ?? opts.max_count ?? 256,
+            sessionCmd: opts.sessionCmd ?? opts.session_cmd ?? null,
+            timeoutMs: opts.timeoutMs || 400,
+          }
+        );
+        res.module = moduleDef || null;
+        res.module_code = ctx.module_code;
+        res.vehicle_slug = opts.vehicleSlug || this.vehicleSlug;
+        return res;
+      } finally {
+        this._resetDemoBus();
+      }
+    }
+
     async pollIds(targetIds) {
       const elapsed = (Date.now() - this.startTs) / 1000;
       const coolant = Math.min(87.5, 42.0 + elapsed * 0.45) + Math.sin(elapsed * 0.2) * 0.4;
       const wave = Math.max(0, Math.sin(elapsed * 0.35));
       const rev = wave > 0.65 ? (wave - 0.65) / 0.35 : 0;
+      const isGas = this._isGasoline();
 
       const sim = {
         "0105": Math.round(coolant * 10) / 10,
@@ -459,36 +1834,60 @@
         "0177": Math.round((31 + rev * 9) * 10) / 10,
         "0175": Math.round((165 + rev * 120) * 10) / 10,
         "0146": 21,
-        "010B": Math.round(102 + rev * 42),
+        "010B": isGas ? Math.round(34 + rev * 62) : Math.round(102 + rev * 42),
         "0133": 100,
         "0170_CMD": Math.round((109 + rev * 48) * 10) / 10,
         "0170_ACT": Math.round((102 + rev * 42) * 10) / 10,
         "0171": Math.round((72 - rev * 35) * 10) / 10,
-        "0110": Math.round((8.5 + rev * 36) * 100) / 100,
+        "0110": Math.round((isGas ? 3.1 + rev * 28 : 8.5 + rev * 36) * 100) / 100,
         "012C": Math.round(35 * (1 - rev) * 10) / 10,
         "012D": Math.round(Math.sin(elapsed * 0.5) * 1.8 * 10) / 10,
-        "0111": Math.round((84 + rev * 15) * 10) / 10,
-        "014C": Math.round((84 + rev * 15) * 10) / 10,
+        "0111": Math.round((isGas ? 14 + rev * 60 : 84 + rev * 15) * 10) / 10,
+        "014C": Math.round((isGas ? 14 + rev * 60 : 84 + rev * 15) * 10) / 10,
         ATRV: 14.2,
         "0142": 14.15,
         "012F": 64.5,
         "011F": Math.round(elapsed + 120),
-        "0121": 0,
-        "0131": 12,
-        "010C": Math.round(780 + rev * 1750 + Math.sin(elapsed * 3) * 8),
+        "0121": this.demoDtcCleared ? 0 : 42,
+        "0130": this.demoDtcCleared ? 3 : 30,
+        "0131": this.demoDtcCleared ? 12 : 500,
+        "014D": this.demoDtcCleared ? 0 : 85,
+        "014E": this.demoDtcCleared ? 25 : 1000,
+        "0103": "Closed loop (O2 sensor feedback)",
+        "0151": isGas ? "Gasoline" : "Diesel",
+        "0106": Math.round(Math.sin(elapsed * 0.7) * 25) / 10,
+        "0107": -1.6,
+        "0108": Math.round(Math.sin(elapsed * 0.65) * 20) / 10,
+        "0109": -0.8,
+        "010E": Math.round((12.5 + rev * 14) * 10) / 10,
+        "0114": Math.round((0.45 + Math.sin(elapsed * 2.5) * 0.35) * 1000) / 1000,
+        "0115": 0.65,
+        "0124": Math.round((1 + Math.sin(elapsed * 0.5) * 0.015) * 1000) / 1000,
+        "0134": Math.round((1 + Math.cos(elapsed * 0.5) * 0.012) * 1000) / 1000,
+        "010C": Math.round((isGas ? 720 + rev * 2400 : 780 + rev * 1750) + Math.sin(elapsed * 3) * 8),
         "010D": 0,
         "0104": Math.round((17.5 + rev * 32) * 10) / 10,
         "0149": Math.round((18.8 + rev * 24) * 10) / 10,
-        "0123": Math.round((265 + rev * 490) * 10) / 10,
+        "0123": isGas ? 38.0 : Math.round((265 + rev * 490) * 10) / 10,
         "015E": Math.round((0.9 + rev * 4.2) * 100) / 100,
         "0162": Math.round(12 + rev * 35),
-        "0163": 420,
+        "0163": isGas ? 240 : 420,
         "017A": Math.round((10.8 + rev * 14) * 10) / 10,
         "017C_IN": Math.round((105 + rev * 90) * 10) / 10,
         "017C_OUT": Math.round((92 + rev * 72) * 10) / 10,
         "018C": 33.2,
         "0178": Math.round((140 + rev * 110) * 10) / 10,
       };
+
+      if (this.demoDpfRegen) {
+        const elapsedRegen = (Date.now() - (this.demoDpfStartTime || Date.now())) / 1000;
+        sim["017C_IN"] = Math.round((585 + Math.sin(elapsedRegen * 0.3) * 35) * 10) / 10;
+        sim["017C_OUT"] = Math.round((615 + Math.sin(elapsedRegen * 0.35) * 25) * 10) / 10;
+        sim["0178"] = Math.round((570 + Math.sin(elapsedRegen * 0.25) * 30) * 10) / 10;
+        sim["017A"] = Math.round((46 + rev * 22) * 10) / 10;
+        this.demoSootMass = Math.max(9.5, this.demoSootMass - 0.35);
+        sim["018C"] = Math.round(this.demoSootMass * 10) / 10;
+      }
 
       const timeStr = new Date().toTimeString().slice(0, 8);
       const ts = Date.now() / 1000;
@@ -504,44 +1903,79 @@
     }
 
     async readDTCs() {
+      if (this.demoDtcCleared) {
+        return {
+          ok: true,
+          mil_on: false,
+          dtc_count: 0,
+          confirmed: [],
+          pending: [],
+          permanent: [],
+          monitors: { misfire: "OK", fuel_system: "OK", components: "OK", egr_vvt: "OK", dpf_pm: "OK" },
+          freeze_frame: null,
+          note: "Modo Demo: Memoria de fallas borrada (sin códigos activos).",
+        };
+      }
       return {
         ok: true,
-        mil_on: false,
-        dtc_count: 0,
-        confirmed: [],
+        mil_on: true,
+        dtc_count: 1,
+        confirmed: [
+          {
+            code: "P0299",
+            description: "Turbo / Supercargador - Presión de Sobrealimentación Baja (Underboost)",
+          },
+        ],
         pending: [],
         permanent: [],
         monitors: { misfire: "OK", fuel_system: "OK", components: "OK", egr_vvt: "OK", dpf_pm: "OK" },
-        freeze_frame: null,
-        note: "Modo Demo: sin códigos de falla tras armado de admisión.",
+        freeze_frame: {
+          dtc: "P0299",
+          description: "Turbo / Supercargador - Presión de Sobrealimentación Baja (Underboost)",
+          params: {
+            "RPM": "2450 RPM",
+            "Velocidad": "82 km/h",
+            "Refrigerante": "92 °C",
+            "Carga Motor": "84.3%",
+            "MAP Absoluta": "138 kPa",
+            "Aire Admisión": "41 °C",
+          },
+          items: [
+            { pid: "010C", name: "Revoluciones del Motor", short: "RPM", value: 2450, unit: "RPM", formatted: "2450 RPM" },
+            { pid: "010D", name: "Velocidad del Vehículo", short: "Velocidad", value: 82, unit: "km/h", formatted: "82 km/h" },
+            { pid: "0105", name: "Temp. Refrigerante (ECT)", short: "Refrigerante", value: 92, unit: "°C", formatted: "92 °C" },
+            { pid: "0104", name: "Carga Calculada del Motor", short: "Carga Motor", value: 84.3, unit: "%", formatted: "84.3%" },
+            { pid: "010B", name: "Presión Múltiple (MAP)", short: "MAP Absoluta", value: 138, unit: "kPa", formatted: "138 kPa" },
+            { pid: "010F", name: "Temp. Aire Admisión (IAT)", short: "Aire Admisión", value: 41, unit: "°C", formatted: "41 °C" },
+          ],
+        },
+        note: "Modo Demo: Falla simulada P0299 con Freeze Frame activa para comparación en vivo.",
       };
     }
 
     async clearDTCs() {
+      this.demoDtcCleared = true;
       return { ok: true, message: "Modo Demo: Códigos limpiados correctamente." };
     }
 
     async readVehicleInfo() {
+      const isMusso = this._isMusso();
       return {
-        vin: "DEMO-MUSSO-2022-D22DTR",
-        cal_id: "DCM62AP-DEMO-CAL",
-        ecu_name: "ECM-Delphi-D22DTR",
+        vin: isMusso ? "KPA2022MUSSOD2201" : "1HGCM82633A004352",
+        cal_id: isMusso ? "DCM62AP-SY22-CAL" : "GENERIC-CAL-01",
+        ecu_name: isMusso ? "ECM-DelphiDCM62AP" : "ECM-EngineControl",
         protocol: "ISO 15765-4 CAN (500 kbps)",
       };
     }
 
     async sendRaw(cmd) {
-      const c = cmd.trim().toUpperCase();
-      if (c === "ATZ") return { ok: true, cmd, raw: "ELM327 v2.1 (Simulador)" };
-      if (c === "ATRV") return { ok: true, cmd, raw: "14.2V" };
-      if (c === "ATDP") return { ok: true, cmd, raw: "AUTO, ISO 15765-4 (CAN 11/500)" };
-      if (c === "0902") return { ok: true, cmd, raw: "49 02 01 44 45 4D 4F 2D 4D 55 53 53 4F" };
-      if (c === "0105") return { ok: true, cmd, raw: "41 05 7C" };
-      return { ok: true, cmd, raw: `SIM OK (${c})` };
+      const raw = this._simulateRaw(cmd);
+      this._logBus(cmd, raw, 10);
+      return { ok: true, cmd, raw: raw || "(sin respuesta)" };
     }
   }
 
-  /** Driver 4: Bridge Local Python (Windows / Linux) via /api/raw + /api/batch */
+  /** Driver 4: Bridge Local Python (Windows / Linux) con backend SQLite */
   class WiFiBridgeTransport extends DirectELMEngine {
     constructor(baseUrl = "http://127.0.0.1:8080") {
       super();
@@ -553,14 +1987,35 @@
         ? path
         : this.baseUrl + path;
       const res = await fetch(url, { headers: { "Content-Type": "application/json" }, ...opts });
-      return res.json();
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (_) {
+        data = null;
+      }
+      if (!res.ok) {
+        if (res.status === 404 || res.status === 405 || res.status === 501 || res.status >= 500 || !data) {
+          const err = new Error(data?.error || data?.message || `HTTP ${res.status}`);
+          err.status = res.status;
+          err.data = data;
+          err.unsupported = res.status === 404 || res.status === 405 || res.status === 501;
+          throw err;
+        }
+      }
+      return data;
     }
 
-    async connect(ip = "192.168.0.10", port = 35000) {
+    async connect(ip = "192.168.0.10", port = 35000, opts = {}) {
       try {
         const res = await this._api("/api/connect", {
           method: "POST",
-          body: JSON.stringify({ ip, port, mode: "relay" }),
+          body: JSON.stringify({
+            ip,
+            port,
+            mode: opts.mode || "relay",
+            vehicle_slug: opts.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug(),
+            connection_id: opts.connectionId || null,
+          }),
         });
         if (res.ok) {
           this.mode = "wifi";
@@ -573,7 +2028,7 @@
       } catch (e) {
         return {
           ok: false,
-          message: "No se detectó el Bridge local en 127.0.0.1:8080. Descargá y ejecutá obd2-wifi-bridge.py abajo.",
+          message: "No se detectó el Bridge local en 127.0.0.1:8080. Descargue y ejecute obd2-wifi-bridge.py.",
         };
       }
     }
@@ -594,15 +2049,191 @@
       }
     }
 
-    async pollIds(targetIds) {
+    async discoverEcus(scanMode = "powertrain_11bit", busProtocol = null, timeoutMs = 400) {
+      const effMode = typeof scanMode === "number" ? "powertrain_11bit" : (scanMode || "powertrain_11bit");
+      const effTimeout = typeof scanMode === "number" ? scanMode : (timeoutMs || 400);
+      try {
+        const res = await this._api("/api/scanner/discover-ecus", {
+          method: "POST",
+          body: JSON.stringify({
+            scan_mode: effMode,
+            bus_protocol: busProtocol,
+            timeout_ms: effTimeout,
+          }),
+        });
+        if (res && Array.isArray(res.raw_logs)) {
+          for (const entry of res.raw_logs) {
+            this._logBus(entry.cmd, entry.raw, 15, { module_code: "DISCOVERY" });
+          }
+        }
+        return res;
+      } catch (e) {
+        return super.discoverEcus(effMode, busProtocol, effTimeout);
+      }
+    }
+
+    async execScannerCommand(moduleDef, cmd, opts = {}) {
+      try {
+        const payload = {
+          module_code: moduleDef?.code || opts.moduleCode || "ECM",
+          vehicle_slug: opts.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug(),
+        };
+        if (opts.functionCode) payload.function_code = opts.functionCode;
+        if (cmd) payload.commands = Array.isArray(cmd) ? cmd : [cmd];
+
+        const res = await this._api("/api/scanner/exec", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        if (res && Array.isArray(res.results)) {
+          for (const r of res.results) {
+            this._logBus(r.cmd, r.raw, 20, {
+              module_code: payload.module_code,
+              tx_id: moduleDef?.tx_id || "7DF",
+              rx_id: moduleDef?.rx_id || "",
+            });
+          }
+        }
+        return res;
+      } catch (_) {
+        return super.execScannerCommand(moduleDef, cmd, opts);
+      }
+    }
+
+    async readReadiness(opts = {}) {
+      try {
+        const res = await this._api("/api/scanner/readiness", {
+          method: "POST",
+          body: JSON.stringify({
+            include_mode06: opts.includeMode06 !== false,
+            include_mode09: opts.includeMode09 !== false,
+            vehicle_slug: opts.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug(),
+          }),
+        });
+        if (res) return res;
+      } catch (_) {}
+      return super.readReadiness(opts);
+    }
+
+    _logBridgeRawLogs(res, fallbackCtx) {
+      if (res && Array.isArray(res.raw_logs)) {
+        for (const entry of res.raw_logs) {
+          this._logBus(entry.cmd, entry.raw, 15, fallbackCtx);
+        }
+      }
+    }
+
+    async readEcuIdentSheet(moduleDef, opts = {}) {
+      const ctx = {
+        module_code: moduleDef?.code || "ECM",
+        tx_id: moduleDef?.tx_id || "7DF",
+        rx_id: moduleDef?.rx_id || "",
+      };
+      try {
+        const res = await this._api("/api/scanner/ident-sheet", {
+          method: "POST",
+          body: JSON.stringify({
+            module_code: ctx.module_code,
+            did_list: opts.didList || null,
+            session_cmd: opts.sessionCmd ?? null,
+            vehicle_slug: opts.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug(),
+          }),
+        });
+        this._logBridgeRawLogs(res, ctx);
+        return res;
+      } catch (_) {
+        return super.readEcuIdentSheet(moduleDef, opts);
+      }
+    }
+
+    async readModuleDtcsDetailed(moduleDef, opts = {}) {
+      const ctx = {
+        module_code: moduleDef?.code || "ECM",
+        tx_id: moduleDef?.tx_id || "7DF",
+        rx_id: moduleDef?.rx_id || "",
+      };
+      try {
+        const res = await this._api("/api/scanner/module-dtcs", {
+          method: "POST",
+          body: JSON.stringify({
+            module_code: ctx.module_code,
+            include_details: opts.includeDetails !== false,
+            vehicle_slug: opts.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug(),
+          }),
+        });
+        this._logBridgeRawLogs(res, ctx);
+        return res;
+      } catch (_) {
+        return super.readModuleDtcsDetailed(moduleDef, opts);
+      }
+    }
+
+    async clearModuleDtcs(moduleDef, force = false, opts = {}) {
+      const ctx = {
+        module_code: moduleDef?.code || "ECM",
+        tx_id: moduleDef?.tx_id || "7DF",
+        rx_id: moduleDef?.rx_id || "",
+      };
+      try {
+        const res = await this._api("/api/scanner/module-clear-dtcs", {
+          method: "POST",
+          body: JSON.stringify({
+            module_code: ctx.module_code,
+            force: Boolean(force),
+            vehicle_slug: opts.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug(),
+          }),
+        });
+        if (res && res.raw) {
+          this._logBus("14FFFFFF", res.raw, 20, ctx);
+        }
+        return res;
+      } catch (_) {
+        return super.clearModuleDtcs(moduleDef, force);
+      }
+    }
+
+    async sweepUdsDids(moduleDef, opts = {}) {
+      const ctx = {
+        module_code: moduleDef?.code || "ECM",
+        tx_id: moduleDef?.tx_id || "7DF",
+        rx_id: moduleDef?.rx_id || "",
+      };
+      try {
+        const res = await this._api("/api/scanner/did-sweep", {
+          method: "POST",
+          body: JSON.stringify({
+            module_code: ctx.module_code,
+            start_did: opts.startDid || opts.start_did || "F180",
+            end_did: opts.endDid || opts.end_did || "F19F",
+            delay_ms: opts.delayMs ?? opts.delay_ms ?? 40,
+            max_count: opts.maxCount ?? opts.max_count ?? 256,
+            session_cmd: opts.sessionCmd ?? opts.session_cmd ?? null,
+            save_to_catalog: Boolean(opts.saveToCatalog ?? opts.save_to_catalog),
+            vehicle_slug: opts.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug(),
+          }),
+        });
+        this._logBridgeRawLogs(res, ctx);
+        return res;
+      } catch (_) {
+        return super.sweepUdsDids(moduleDef, opts);
+      }
+    }
+
+    async pollIds(targetIds, profileSignals = null) {
       return this._enqueue(async () => {
         const t0 = performance.now();
+        const sigMap = new Map();
+        const list = profileSignals || OBDCore.ProfileStore?.getSignals() || [];
+        for (const s of list) sigMap.set(s.signal_key, s);
+
         const groups = new Map();
         for (const id of targetIds) {
-          const meta = OBDCore.CATALOG_BY_ID[id];
-          if (!meta) continue;
-          if (!groups.has(meta.pid)) groups.set(meta.pid, []);
-          groups.get(meta.pid).push(meta);
+          const catMeta = OBDCore.CATALOG_BY_ID[id];
+          const profMeta = sigMap.get(id);
+          if (!catMeta && !profMeta) continue;
+          const pid = (profMeta?.command || catMeta?.pid || id).toUpperCase();
+          if (!groups.has(pid)) groups.set(pid, []);
+          groups.get(pid).push({ id, catMeta, profMeta });
         }
         const cmds = Array.from(groups.keys());
         if (!cmds.length) return;
@@ -616,23 +2247,32 @@
             return;
           }
           const results = res.results || {};
-          for (const [pid, metas] of groups.entries()) {
+          for (const [pid, items] of groups.entries()) {
             const raw = results[pid] || "";
             if (pid === "ATRV") {
               const v = parseFloat(String(raw).replace(/[^0-9.]/g, ""));
               if (!Number.isNaN(v)) {
                 this.batteryVoltage = v;
-                metas.forEach((m) => this._record(m.id, v, raw));
+                items.forEach((it) => this._record(it.id, v, raw));
               }
               continue;
             }
-            const data = OBDCore.extractDataBytes(raw, "41", pid.slice(2));
-            if (!data.length) continue;
-            for (const m of metas) {
-              if (data.length >= m.min_bytes && m.decoder) {
-                const val = m.decoder(data);
-                if (val !== null && val !== undefined && !Number.isNaN(val)) {
-                  this._record(m.id, val, data.join(" "));
+            for (const it of items) {
+              if (it.catMeta && it.catMeta.decoder) {
+                const data = OBDCore.extractDataBytes(raw, "41", pid.slice(2));
+                if (data.length >= it.catMeta.min_bytes) {
+                  const val = it.catMeta.decoder(data);
+                  if (val !== null && val !== undefined && !Number.isNaN(val)) {
+                    this._record(it.id, val, data.join(" "));
+                  }
+                }
+              } else if (it.profMeta) {
+                const { dataBytes } = OBDCore.extractResponsePayload(raw, it.profMeta.response_prefix);
+                if (dataBytes.length) {
+                  const val = OBDCore.decodeSignal(it.profMeta, dataBytes, raw);
+                  if (val !== null && val !== undefined) {
+                    this._record(it.id, val, dataBytes.join(" "));
+                  }
                 }
               }
             }
@@ -648,12 +2288,631 @@
       this.mode = "disconnected";
       try { await this._api("/api/disconnect", { method: "POST", body: "{}" }); } catch (_) {}
     }
+
+    async detectVehicleSignature(opts = {}) {
+      try {
+        const res = await this._api("/api/scanner/auto-detect", {
+          method: "POST",
+          body: JSON.stringify({ apply_profile: opts.applyProfile !== false }),
+        });
+        if (res) {
+          if (res.ok && res.vehicle && res.matched_slug && OBDCore.ProfileStore) {
+            OBDCore.ProfileStore.vehicles[res.matched_slug] = res.vehicle;
+          }
+          return res;
+        }
+      } catch (_) {}
+      return super.detectVehicleSignature(opts);
+    }
+  }
+
+  /** Driver 4B: Capacitor TCP Wi-Fi Nativo (Android directo via Plugin ElmTcp) */
+  function isCapacitorNative() {
+    return Boolean(
+      global.Capacitor &&
+        ((typeof global.Capacitor.isNativePlatform === "function" && global.Capacitor.isNativePlatform()) ||
+          global.Capacitor.Plugins?.ElmTcp)
+    );
+  }
+
+  async function saveOrShareNativeFile(filename, content, mimeType = "text/plain") {
+    const cleanName = String(filename || `obd2_export_${Date.now()}.txt`).replace(/[\\/:*?"<>|]/g, "_");
+    const textContent = typeof content === "string" ? content : String(content ?? "");
+    const fs = global.Capacitor?.Plugins?.Filesystem;
+    const share = global.Capacitor?.Plugins?.Share;
+
+    if (isCapacitorNative() && fs && typeof fs.writeFile === "function") {
+      try {
+        const targetDir = share && typeof share.share === "function" ? "CACHE" : "DOCUMENTS";
+        const writeRes = await fs.writeFile({
+          path: cleanName,
+          data: textContent,
+          directory: targetDir,
+          encoding: "utf8",
+        });
+        let fileUri = writeRes?.uri || null;
+        if (!fileUri && typeof fs.getUri === "function") {
+          try {
+            const uriRes = await fs.getUri({ path: cleanName, directory: targetDir });
+            fileUri = uriRes?.uri || null;
+          } catch (_) {}
+        }
+
+        if (share && typeof share.share === "function" && fileUri) {
+          await share.share({
+            title: cleanName,
+            text: `Archivo OBD2 Studio: ${cleanName}`,
+            url: fileUri,
+            dialogTitle: `Compartir ${cleanName}`,
+          });
+          return { ok: true, method: "capacitor-share", uri: fileUri, filename: cleanName };
+        }
+        return { ok: true, method: "capacitor-filesystem", uri: fileUri, filename: cleanName };
+      } catch (err) {
+        if (err && (err.name === "AbortError" || /cancel/i.test(String(err.message || "")))) {
+          return { ok: false, cancelled: true, method: "capacitor-share", filename: cleanName };
+        }
+      }
+    }
+
+    const blob = new Blob([textContent], { type: `${mimeType};charset=utf-8;` });
+    try {
+      if (global.navigator?.share) {
+        let canShareFiles = false;
+        let fileObj = null;
+        try {
+          fileObj = new File([blob], cleanName, { type: mimeType });
+          canShareFiles = Boolean(global.navigator.canShare && global.navigator.canShare({ files: [fileObj] }));
+        } catch (_) {}
+        if (canShareFiles && fileObj) {
+          await global.navigator.share({ title: cleanName, text: `Archivo OBD2 Studio: ${cleanName}`, files: [fileObj] });
+          return { ok: true, method: "web-share", filename: cleanName };
+        }
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        return { ok: false, cancelled: true, method: "web-share", filename: cleanName };
+      }
+    }
+
+    if (typeof document !== "undefined" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = cleanName;
+      a.click();
+      URL.revokeObjectURL(url);
+      return { ok: true, method: "download", filename: cleanName };
+    }
+
+    return { ok: false, error: "Entorno sin soporte de exportación de archivos.", filename: cleanName };
+  }
+
+  class CapacitorTcpTransport extends DirectELMEngine {
+    constructor() {
+      super();
+      this.host = "192.168.0.10";
+      this.port = 35000;
+      this.bindWifi = true;
+      this._plugin = null;
+    }
+
+    _getPlugin() {
+      return global.Capacitor?.Plugins?.ElmTcp || null;
+    }
+
+    async connect(hostOrOpts = "192.168.0.10", port = 35000, opts = {}) {
+      const cfg = (hostOrOpts && typeof hostOrOpts === "object") ? hostOrOpts : (opts || {});
+      const targetHost = (typeof hostOrOpts === "string" && hostOrOpts.trim())
+        ? hostOrOpts.trim()
+        : (String(cfg.host || "192.168.0.10").trim() || "192.168.0.10");
+      const targetPort = Number(
+        (hostOrOpts && typeof hostOrOpts === "object") ? (cfg.port ?? 35000) : (port ?? cfg.port ?? 35000)
+      ) || 35000;
+      const timeoutMs = Number(cfg.timeoutMs ?? 5000) || 5000;
+      const bindWifi = cfg.bindWifi !== undefined ? Boolean(cfg.bindWifi) : true;
+
+      const plugin = this._getPlugin();
+      if (!plugin) {
+        return { ok: false, message: "Plugin nativo Capacitor ElmTcp no disponible." };
+      }
+
+      try {
+        const res = await plugin.connect({
+          host: targetHost,
+          port: targetPort,
+          timeoutMs,
+          bindWifi,
+        });
+        if (res && (res.ok === false || res.connected === false)) {
+          this.mode = "disconnected";
+          return {
+            ok: false,
+            message: res.message || res.error || `No se pudo conectar a ${targetHost}:${targetPort} por TCP nativo.`,
+          };
+        }
+
+        this._plugin = plugin;
+        this.host = targetHost;
+        this.port = targetPort;
+        this.bindWifi = bindWifi;
+        this.mode = "wifi";
+        this.lastError = null;
+
+        await this._enqueue(() => this.initELM());
+        this.protocol = res?.protocol || `TCP Wi-Fi Nativo (${targetHost}:${targetPort})`;
+        return {
+          ok: true,
+          host: targetHost,
+          port: targetPort,
+          message: `Conectado por TCP Wi-Fi Nativo (${targetHost}:${targetPort})`,
+        };
+      } catch (e) {
+        this.mode = "disconnected";
+        this._plugin = null;
+        this.lastError = e?.message || String(e);
+        return { ok: false, message: `Error TCP Wi-Fi Nativo: ${this.lastError}` };
+      }
+    }
+
+    async _sendTcpCommand(cmd, timeoutMs = 1500, delayMs = 0) {
+      const plugin = this._plugin || this._getPlugin();
+      if (!plugin) return "";
+      try {
+        const res = await plugin.sendCommand({
+          cmd: String(cmd || ""),
+          timeoutMs: Number(timeoutMs) || 1500,
+          delayMs: Number(delayMs) || 0,
+        });
+        if (res && typeof res === "object" && res.ok === false && /no conectado|not connected|closed|broken/i.test(res.error || res.message || "")) {
+          this.mode = "disconnected";
+        }
+        const raw = typeof res === "string" ? res : (res?.raw ?? res?.response ?? res?.data ?? "");
+        return String(raw || "").replace(/>/g, "").trim();
+      } catch (e) {
+        this.lastError = e?.message || String(e);
+        if (/no conectado|not connected|closed|broken|socket/i.test(this.lastError)) {
+          this.mode = "disconnected";
+        }
+        return "";
+      }
+    }
+
+    async _sendTracked(cmd, timeoutMs = 1500, ctx = {}) {
+      const t0 = performance.now();
+      const raw = await this._sendTcpCommand(cmd, timeoutMs, ctx.delayMs || 0);
+      this._logBus(cmd, raw, performance.now() - t0, ctx);
+      return raw;
+    }
+
+    async sendAT(cmd, timeoutMs = 1500, delayMs = 0) {
+      return this._enqueue(async () => {
+        const t0 = performance.now();
+        const raw = await this._sendTcpCommand(cmd, timeoutMs, delayMs);
+        this._logBus(cmd, raw, performance.now() - t0);
+        return raw;
+      });
+    }
+
+    async disconnect() {
+      this.mode = "disconnected";
+      const plugin = this._plugin || this._getPlugin();
+      this._plugin = null;
+      if (plugin && typeof plugin.disconnect === "function") {
+        try {
+          await plugin.disconnect();
+        } catch (_) {}
+      }
+    }
+  }
+
+  /** Driver 5: Replay Offline de Sesiones SQLite (raw_bus_logs), JSONL o RawBusBuffer */
+  class ReplayTransport extends DirectELMEngine {
+    constructor(baseUrl = "http://127.0.0.1:8080") {
+      super();
+      this.baseUrl = baseUrl;
+      this.replaySessionId = null;
+      this.replayBadge = "REPLAY";
+      this.replaySourceType = "buffer";
+      this.replayPaused = false;
+      this._backendReplayActive = false;
+      this.vehicleSlug = null;
+      this.stepCount = 0;
+      this._logs = [];
+      this._samples = [];
+      this._byModCmd = new Map();
+      this._byCmd = new Map();
+      this._cursors = new Map();
+      this._samplesByKey = new Map();
+      this._sampleCursors = new Map();
+      this._replayTx = "7DF";
+      this._replayRx = "";
+    }
+
+    _logBus() {
+      // No re-escribir en sharedRawBusBuffer durante Replay para evitar bucles
+    }
+
+    async _sendTracked(cmd, timeoutMs = 1500, ctx = {}) {
+      return this.sendAT(cmd, timeoutMs, ctx);
+    }
+
+    _indexData(rawLogs = [], samples = []) {
+      this._logs = [];
+      this._samples = Array.isArray(samples) ? samples.slice() : [];
+      this._byModCmd.clear();
+      this._byCmd.clear();
+      this._cursors.clear();
+      this._samplesByKey.clear();
+      this._sampleCursors.clear();
+
+      for (const row of rawLogs || []) {
+        if (!row || typeof row !== "object") continue;
+        const cmdRaw = row.cmd !== undefined ? row.cmd : row.command;
+        const cmdCompact = String(cmdRaw || "").replace(/\s+/g, "").toUpperCase();
+        if (!cmdCompact) continue;
+        const mod = String(row.module_code || "ECM").trim().toUpperCase();
+        const rawResp = row.raw !== undefined ? row.raw : (row.raw_response !== undefined ? row.raw_response : "");
+        const entry = {
+          cmd: cmdCompact,
+          raw: String(rawResp || ""),
+          module_code: mod,
+          tx_id: row.tx_id || "7DF",
+          rx_id: row.rx_id || "",
+        };
+        this._logs.push(entry);
+
+        const modKey = `${mod}::${cmdCompact}`;
+        if (!this._byModCmd.has(modKey)) this._byModCmd.set(modKey, []);
+        this._byModCmd.get(modKey).push(entry);
+
+        if (!this._byCmd.has(cmdCompact)) this._byCmd.set(cmdCompact, []);
+        this._byCmd.get(cmdCompact).push(entry);
+      }
+
+      for (const smp of this._samples) {
+        const sk = smp?.signal_key;
+        if (!sk) continue;
+        if (!this._samplesByKey.has(sk)) this._samplesByKey.set(sk, []);
+        this._samplesByKey.get(sk).push(smp);
+      }
+    }
+
+    _parseJsonlOrExport(text) {
+      const trimmed = String(text || "").trim();
+      if (!trimmed) return { logs: [], samples: [], session: null };
+      if (trimmed.startsWith("{")) {
+        try {
+          const obj = JSON.parse(trimmed);
+          if (Array.isArray(obj.raw_logs)) {
+            return {
+              logs: obj.raw_logs,
+              samples: Array.isArray(obj.telemetry_samples) ? obj.telemetry_samples : [],
+              session: obj.session || null,
+            };
+          }
+        } catch (_) {}
+      }
+      const logs = [];
+      for (const line of trimmed.split(/\r?\n/)) {
+        const ln = line.trim();
+        if (!ln) continue;
+        try {
+          const parsed = JSON.parse(ln);
+          if (parsed && typeof parsed === "object") logs.push(parsed);
+        } catch (_) {}
+      }
+      return { logs, samples: [], session: null };
+    }
+
+    _getApiPrefix() {
+      const sameOriginApi = window.location.protocol !== "file:" && !window.location.hostname.endsWith("github.io");
+      return (this.baseUrl === "" && sameOriginApi) || window.location.origin.startsWith("http://127.0.0.1") || window.location.origin.startsWith("http://localhost")
+        ? (this.baseUrl || "")
+        : this.baseUrl;
+    }
+
+    async connect(opts = {}) {
+      let logs = [];
+      let samples = [];
+      let sessionMeta = null;
+      this._backendReplayActive = false;
+
+      if (opts.sessionId !== undefined && opts.sessionId !== null) {
+        const sid = Number(opts.sessionId);
+        const prefix = this._getApiPrefix();
+        const [sResp, rResp] = await Promise.all([
+          fetch(`${prefix}/api/sessions/${sid}`),
+          fetch(`${prefix}/api/sessions/${sid}/raw?limit=10000`),
+        ]);
+        const sData = sResp.ok ? await sResp.json() : null;
+        const rData = rResp.ok ? await rResp.json() : null;
+        if (!rData?.ok) {
+          return { ok: false, message: rData?.error || `No se pudieron cargar tramas de sesión #${sid}` };
+        }
+        sessionMeta = sData?.session || null;
+        logs = rData.logs || [];
+        try {
+          const smpResp = await fetch(`${prefix}/api/sessions/${sid}/samples?limit=50000`);
+          if (smpResp.ok) {
+            const smpData = await smpResp.json();
+            if (smpData?.ok) samples = smpData.samples || [];
+          }
+        } catch (_) {}
+        this.replaySessionId = sid;
+        this.replaySourceType = "sqlite";
+        this.replayBadge = `REPLAY #${sid}`;
+        this.vehicleSlug = opts.vehicleSlug || sessionMeta?.vehicle_slug || null;
+        this.adapterVersion = `Replay SQLite #${sid}`;
+        this.protocol = sessionMeta?.protocol || "SQLite raw_bus_logs";
+      } else if (typeof opts.jsonlText === "string") {
+        const parsed = this._parseJsonlOrExport(opts.jsonlText);
+        logs = parsed.logs;
+        samples = parsed.samples;
+        sessionMeta = parsed.session;
+        if (!logs.length && !samples.length) {
+          return { ok: false, message: "El archivo JSONL/JSON no contiene tramas válidas." };
+        }
+        this.replaySessionId = sessionMeta?.id || null;
+        this.replaySourceType = "jsonl";
+        this.replayBadge = opts.filename ? `REPLAY ${opts.filename.slice(0, 18)}` : "REPLAY JSONL";
+        this.vehicleSlug = opts.vehicleSlug || sessionMeta?.vehicle_slug || null;
+        this.adapterVersion = `Replay Archivo (${opts.filename || "JSONL"})`;
+        this.protocol = sessionMeta?.protocol || "JSONL Offline Replay";
+      } else if (opts.useBuffer || Array.isArray(opts.logs)) {
+        logs = Array.isArray(opts.logs) ? opts.logs : sharedRawBusBuffer.list();
+        samples = Array.isArray(opts.samples) ? opts.samples : [];
+        if (!logs.length && !samples.length) {
+          return { ok: false, message: "No hay tramas en el buffer para reproducir." };
+        }
+        this.replaySessionId = null;
+        this.replaySourceType = "buffer";
+        this.replayBadge = "REPLAY BUS";
+        this.vehicleSlug = opts.vehicleSlug || null;
+        this.adapterVersion = "Replay Bus Local (RawBusBuffer)";
+        this.protocol = "Buffer Offline Replay";
+      } else {
+        return { ok: false, message: "Fuente de Replay no especificada." };
+      }
+
+      this._indexData(logs, samples);
+      if (!this._logs.length && !this._samples.length) {
+        return { ok: false, message: "La sesión seleccionada no tiene tramas ni muestras grabadas." };
+      }
+
+      this.mode = "replay";
+      this.replayPaused = false;
+      this.stepCount = 0;
+      this.latest = {};
+      this.history = {};
+
+      const atrvStream = this._samplesByKey.get("ATRV");
+      if (atrvStream?.length && atrvStream[0].value_num !== null && atrvStream[0].value_num !== undefined) {
+        this.batteryVoltage = Number(atrvStream[0].value_num);
+      } else if (this._byCmd.has("ATRV")) {
+        const v = parseFloat(String(this._byCmd.get("ATRV")[0].raw).replace(/[^0-9.]/g, ""));
+        if (!Number.isNaN(v)) this.batteryVoltage = v;
+      }
+
+      await this.discoverPids();
+      await this.pollIds(this.supportedIds.slice(0, 24), OBDCore.ProfileStore?.getSignals() || []);
+
+      return {
+        ok: true,
+        message: `${this.replayBadge} cargado (${this._logs.length} tramas, ${this._samples.length} muestras).`,
+        session: sessionMeta,
+        rawCount: this._logs.length,
+        sampleCount: this._samples.length,
+      };
+    }
+
+    async disconnect() {
+      const shouldResetBackend = this._backendReplayActive || this.replaySourceType === "sqlite";
+      this.mode = "disconnected";
+      this.replayPaused = false;
+      this._backendReplayActive = false;
+      if (shouldResetBackend) {
+        try {
+          await fetch(`${this._getApiPrefix()}/api/disconnect`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: "{}",
+          });
+        } catch (_) {}
+      }
+    }
+
+    async discoverPids() {
+      const found = new Set(this._samplesByKey.keys());
+      for (const cmdKey of this._byCmd.keys()) {
+        if (/^01[0-9A-F]{2}$/.test(cmdKey)) found.add(cmdKey);
+      }
+      const ranges = [["0100", 0x00], ["0120", 0x20], ["0140", 0x40], ["0160", 0x60], ["0180", 0x80]];
+      for (const [cmd, base] of ranges) {
+        if (!this._byCmd.has(cmd)) continue;
+        const raw = await this.sendAT(cmd, 150, { module_code: "ECM" });
+        const bytes = OBDCore.extractDataBytes(raw, "41", cmd.slice(2));
+        if (bytes.length >= 4) {
+          OBDCore.parseBitmaskPids(base, bytes).forEach((p) => found.add(p));
+        }
+      }
+      const matched = OBDCore.SENSOR_CATALOG.filter((s) => s.pid === "ATRV" || found.has(s.pid) || found.has(s.id)).map((s) => s.id);
+      if (matched.length) this.supportedIds = matched;
+    }
+
+    async sendAT(cmd, _timeoutMs = 500, ctx = {}) {
+      const cCompact = String(cmd || "").replace(/\s+/g, "").toUpperCase();
+      const effMod = String(ctx?.module_code || this.activeModuleCode || "ECM").trim().toUpperCase();
+
+      if (cCompact === "ATZ") {
+        this._replayTx = "7DF";
+        this._replayRx = "";
+      } else if (cCompact.startsWith("ATSH")) {
+        this._replayTx = cCompact.slice(4) || "7DF";
+      } else if (cCompact === "ATAR") {
+        this._replayRx = "";
+      } else if (cCompact.startsWith("ATCRA")) {
+        this._replayRx = cCompact.slice(5);
+      }
+
+      const modKey = `${effMod}::${cCompact}`;
+      if (this._byModCmd.has(modKey)) {
+        const list = this._byModCmd.get(modKey);
+        const curKey = `mod:${modKey}`;
+        const idx = this._cursors.get(curKey) || 0;
+        this._cursors.set(curKey, (idx + 1) % list.length);
+        return list[idx].raw;
+      }
+
+      if (this._byCmd.has(cCompact)) {
+        const list = this._byCmd.get(cCompact);
+        const curKey = `cmd:${cCompact}`;
+        const idx = this._cursors.get(curKey) || 0;
+        this._cursors.set(curKey, (idx + 1) % list.length);
+        return list[idx].raw;
+      }
+
+      if (cCompact === "ATRV") {
+        const stream = this._samplesByKey.get("ATRV");
+        if (stream?.length) {
+          const idx = this._sampleCursors.get("ATRV") || 0;
+          this._sampleCursors.set("ATRV", (idx + 1) % stream.length);
+          const v = stream[idx].value_num;
+          if (v !== null && v !== undefined) return `${v}V`;
+        }
+        return `${this.batteryVoltage || 14.0}V`;
+      }
+
+      if (/^01[0-9A-F]{2}$/.test(cCompact) && this._samplesByKey.has(cCompact)) {
+        const stream = this._samplesByKey.get(cCompact);
+        const idx = this._sampleCursors.get(cCompact) || 0;
+        this._sampleCursors.set(cCompact, (idx + 1) % stream.length);
+        const rawHex = String(stream[idx].raw_hex || "").trim().toUpperCase();
+        const tokens = rawHex.split(/\s+/).filter((t) => /^[0-9A-F]{2}$/.test(t));
+        if (tokens.length) {
+          return `41 ${cCompact.slice(2)} ${tokens.join(" ")}`;
+        }
+      }
+
+      if (cCompact === "ATZ") return this.adapterVersion || "ELM327 Replay";
+      if (cCompact === "ATDP") return this.protocol || "Replay Offline";
+      if (["ATE0", "ATL0", "ATH1", "ATH0", "ATCAF1", "ATAL", "ATAR", "ATFI", "ATSI"].includes(cCompact) ||
+        ["ATSP", "ATST", "ATSH", "ATCRA", "ATCP", "ATIIA", "ATSW"].some((p) => cCompact.startsWith(p))) {
+        return "OK";
+      }
+
+      return "NO DATA";
+    }
+
+    async pollIds(targetIds, profileSignals = null, opts = {}) {
+      if (this.replayPaused && !opts.forceStep) return;
+      const t0 = performance.now();
+      const list = profileSignals || OBDCore.ProfileStore?.getSignals() || [];
+      const sigMap = new Map();
+      for (const s of list) sigMap.set(s.signal_key, s);
+
+      for (const id of targetIds) {
+        if (this.mode === "disconnected") break;
+        const catMeta = OBDCore.CATALOG_BY_ID[id];
+        const profMeta = sigMap.get(id);
+        const cmd = String(profMeta?.command || catMeta?.pid || id).replace(/\s+/g, "").toUpperCase();
+        const modCode = String(profMeta?.module_code || "ECM").trim().toUpperCase();
+
+        let recordedFromRaw = false;
+        if (this._byModCmd.has(`${modCode}::${cmd}`) || this._byCmd.has(cmd)) {
+          const raw = await this.sendAT(cmd, 150, { module_code: modCode });
+          if (cmd === "ATRV") {
+            const v = parseFloat(String(raw).replace(/[^0-9.]/g, ""));
+            if (!Number.isNaN(v)) {
+              this.batteryVoltage = v;
+              this._record(id, v, raw);
+              recordedFromRaw = true;
+            }
+          } else if (catMeta && catMeta.decoder) {
+            const data = OBDCore.extractDataBytes(raw, "41", cmd.slice(2));
+            if (data.length >= catMeta.min_bytes) {
+              const val = catMeta.decoder(data);
+              if (val !== null && val !== undefined && !Number.isNaN(val)) {
+                this._record(id, val, data.join(" "));
+                recordedFromRaw = true;
+              }
+            }
+          } else if (profMeta) {
+            const { dataBytes } = OBDCore.extractResponsePayload(raw, profMeta.response_prefix);
+            if (dataBytes.length) {
+              const val = OBDCore.decodeSignal(profMeta, dataBytes, raw);
+              if (val !== null && val !== undefined) {
+                this._record(id, val, dataBytes.join(" "));
+                recordedFromRaw = true;
+              }
+            }
+          }
+        }
+
+        if (!recordedFromRaw && this._samplesByKey.has(id)) {
+          const stream = this._samplesByKey.get(id);
+          const idx = this._sampleCursors.get(id) || 0;
+          const smp = stream[idx % stream.length];
+          this._sampleCursors.set(id, (idx + 1) % stream.length);
+          const val = (smp.value_num !== null && smp.value_num !== undefined) ? smp.value_num : smp.value_text;
+          if (val !== null && val !== undefined) {
+            this._record(id, val, smp.raw_hex || "");
+            if (cmd === "ATRV" && typeof val === "number") this.batteryVoltage = val;
+          }
+        }
+      }
+
+      this.stepCount += 1;
+      this.lastPollMs = Math.round(performance.now() - t0);
+    }
+
+    async stepOnce(targetIds, profileSignals = null) {
+      return this.pollIds(targetIds, profileSignals, { forceStep: true });
+    }
+
+    setPaused(paused) {
+      this.replayPaused = Boolean(paused);
+    }
+
+    resetCursors() {
+      this._cursors.clear();
+      this._sampleCursors.clear();
+      this.stepCount = 0;
+    }
+
+    getReplayStats() {
+      return {
+        badge: this.replayBadge,
+        sourceType: this.replaySourceType,
+        sessionId: this.replaySessionId,
+        rawCount: this._logs.length,
+        sampleCount: this._samples.length,
+        stepCount: this.stepCount,
+        paused: this.replayPaused,
+      };
+    }
+
+    async clearDTCs() {
+      return { ok: false, error: "Modo Replay (solo lectura): no se pueden borrar DTCs." };
+    }
+
+    async clearModuleDtcs() {
+      return { ok: false, error: "Modo Replay (solo lectura): no se pueden borrar DTCs UDS." };
+    }
   }
 
   global.OBDTransports = {
+    BLE_PROFILES,
+    RawBusBuffer,
+    rawBusBuffer: sharedRawBusBuffer,
+    DirectELMEngine,
     WebBluetoothTransport,
     WebSerialTransport,
     DemoTransport,
     WiFiBridgeTransport,
+    CapacitorTcpTransport,
+    ReplayTransport,
+    isCapacitorNative,
+    saveOrShareNativeFile,
   };
 })(window);

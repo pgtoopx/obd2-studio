@@ -33,7 +33,8 @@ The current connection UI suffers from:
 
 ## Verification Evidence
 - JavaScript syntax check: `node -c docs/js/app.js` passed with zero errors.
-- HTTP server verification: `http://127.0.0.1:8080` successfully serving `connectionModal` and updated header structure.
+- HTTP server verification: `http://127.0.0.1:8080` successfully serving `connectionModal` outside `<header>` and after `</main>`.
+- Root cause resolution: fixed CSS stacking context / containing block bug where `<header class="sticky backdrop-blur-md">` trapped `position: fixed` elements and pushed the modal header and tab selectors off-screen on desktop.
+- Responsive layout: modal is placed at root of `<body>` with `fixed inset-0 overflow-y-auto flex items-center justify-center p-3 sm:p-4`, guaranteed full visibility of title and selectors (BLE, Serial, Wi-Fi, Demo) on any viewport height.
+- Added ESC key listener for fast dismissal.
 - Backward compatibility: preserved all transport IDs (`btnConnBle`, `btnConnSerial`, `inpBaud`, `btnConnWifi`, `btnDemo`, `inpIp`, `inpPort`, `inpBridgeUrl`, etc.).
-- Responsive layout: mobile renders touch-friendly bottom sheet (min 44-48px touch targets), desktop renders centered floating modal.
-- Aesthetics: replaced chaotic multi-color button row with sleek Slate-900 / Slate-950 design system and focused accents.

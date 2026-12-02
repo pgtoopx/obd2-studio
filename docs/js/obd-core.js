@@ -1,6 +1,6 @@
 /**
- * OBD2 Studio — Client-side SAE J1979 PID Catalog, Decoders, DTC & Freeze Frame Engine.
- * Runs 100% in the browser for Web Bluetooth, Web Serial, and Demo modes.
+ * OBD2 Studio — Client-side Multi-Protocol Engine (SAE J1979 + ISO-TP + UDS ISO 14229).
+ * Runs 100% in the browser for Web Bluetooth, Web Serial, Wi-Fi Bridge, and Demo modes.
  */
 
 (function (global) {
@@ -134,6 +134,45 @@
     U0100: "Pérdida de Comunicación con ECM/PCM",
   };
 
+  // Códigos de respuesta negativa ISO 14229 (UDS NRC)
+  const NRC_DESCRIPTIONS = {
+    "10": "Rechazo general del servicio (General Reject)",
+    "11": "Servicio no soportado por el módulo (Service Not Supported)",
+    "12": "Subfunción no soportada (Sub-Function Not Supported)",
+    "13": "Longitud de mensaje incorrecta o formato inválido (Incorrect Message Length)",
+    "14": "Respuesta demasiado larga (Response Too Long)",
+    "21": "Módulo ocupado, reintentar solicitud (Busy Repeat Request)",
+    "22": "Condiciones no correctas para ejecutar el servicio (Conditions Not Correct)",
+    "24": "Error de secuencia de solicitud (Request Sequence Error)",
+    "25": "Sin respuesta de componente de subred (No Response From Subnet Component)",
+    "26": "Falla impide la ejecución de la acción solicitada",
+    "31": "Solicitud fuera de rango — DID o parámetro no soportado (Request Out Of Range)",
+    "33": "Acceso de seguridad denegado (Security Access Denied)",
+    "35": "Llave de seguridad inválida (Invalid Key)",
+    "36": "Cantidad máxima de intentos de seguridad excedida",
+    "37": "Tiempo de retardo de seguridad aún no expirado",
+    "70": "Carga o descarga no aceptada (Upload Download Not Accepted)",
+    "71": "Transferencia de datos suspendida (Transfer Data Suspended)",
+    "72": "Falla general de programación (General Programming Failure)",
+    "73": "Contador de secuencia de bloque incorrecto",
+    "78": "Solicitud recibida correctamente — respuesta pendiente (Response Pending)",
+    "7E": "Subfunción no soportada en la sesión de diagnóstico activa",
+    "7F": "Servicio no soportado en la sesión de diagnóstico activa",
+  };
+
+  function describeNrc(nrc) {
+    let nrcInt = 0;
+    if (typeof nrc === "number") {
+      nrcInt = nrc & 0xff;
+    } else {
+      const cleaned = String(nrc || "").replace(/^0x/i, "").trim();
+      nrcInt = parseInt(cleaned, 16);
+      if (Number.isNaN(nrcInt)) nrcInt = 0;
+    }
+    const hex = nrcInt.toString(16).toUpperCase().padStart(2, "0");
+    return NRC_DESCRIPTIONS[hex] || `Código de respuesta negativa UDS desconocido (0x${hex})`;
+  }
+
   function describeDtc(code) {
     if (DTC_DESCRIPTIONS[code]) return DTC_DESCRIPTIONS[code];
     const p = code[0];
@@ -152,6 +191,1287 @@
     const d1 = (b1 & 0x30) >> 4;
     const d2 = (b1 & 0x0f).toString(16).toUpperCase();
     return `${prefix}${d1}${d2}${b2.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+
+  const _ELM_IGNORE_LINES = new Set([
+    "OK",
+    "SEARCHING...",
+    "BUS INIT...",
+    "BUS INIT: ...OK",
+    "ACT ALERT",
+    "LV RESET",
+  ]);
+
+  const _ELM_ERROR_MARKERS = [
+    "NO DATA",
+    "UNABLE TO CONNECT",
+    "CAN ERROR",
+    "BUS INIT: ERROR",
+    "BUS ERROR",
+    "DATA ERROR",
+    "BUFFER FULL",
+    "STOPPED",
+    "?",
+  ];
+
+  const _HEX_PAIR_RE = /^[0-9A-Fa-f]{2}$/;
+  const _CAN_ID_RE = /^(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{8})$/;
+  const _INDEXED_LINE_RE = /^([0-9A-Fa-f]+):\s*(.*)$/;
+
+  const BUS_PROTOCOLS = {
+    ATSP0: {
+      code: "ATSP0",
+      name: "Auto (Detección Automática ELM327)",
+      family: "auto",
+      can_bits: null,
+      baud_kbps: null,
+      protocol: "obd2_j1979",
+    },
+    ATSP3: {
+      code: "ATSP3",
+      name: "ISO 9141-2 (5 baud init, 10.4 kbps)",
+      family: "iso9141",
+      can_bits: null,
+      baud_kbps: 10.4,
+      protocol: "kwp2000_iso14230",
+    },
+    ATSP4: {
+      code: "ATSP4",
+      name: "ISO 14230-4 KWP2000 (5 baud init, 10.4 kbps)",
+      family: "kwp2000",
+      can_bits: null,
+      baud_kbps: 10.4,
+      protocol: "kwp2000_iso14230",
+    },
+    ATSP5: {
+      code: "ATSP5",
+      name: "ISO 14230-4 KWP2000 (Fast init, 10.4 kbps)",
+      family: "kwp2000",
+      can_bits: null,
+      baud_kbps: 10.4,
+      protocol: "kwp2000_iso14230",
+    },
+    ATSP6: {
+      code: "ATSP6",
+      name: "ISO 15765-4 CAN (11-bit, 500 kbps)",
+      family: "can_11bit",
+      can_bits: 11,
+      baud_kbps: 500,
+      protocol: "uds_iso14229",
+    },
+    ATSP7: {
+      code: "ATSP7",
+      name: "ISO 15765-4 CAN (29-bit, 500 kbps)",
+      family: "can_29bit",
+      can_bits: 29,
+      baud_kbps: 500,
+      protocol: "uds_iso14229",
+    },
+    ATSP8: {
+      code: "ATSP8",
+      name: "ISO 15765-4 CAN (11-bit, 250 kbps)",
+      family: "can_11bit",
+      can_bits: 11,
+      baud_kbps: 250,
+      protocol: "uds_iso14229",
+    },
+    ATSP9: {
+      code: "ATSP9",
+      name: "ISO 15765-4 CAN (29-bit, 250 kbps)",
+      family: "can_29bit",
+      can_bits: 29,
+      baud_kbps: 250,
+      protocol: "uds_iso14229",
+    },
+  };
+
+  const _STANDARD_CAN_11BIT_EXTRA = [
+    "700", "710", "720", "726", "730", "740",
+    "750", "760", "780", "7A0", "7C0", "7D0",
+  ];
+  const _CAN_29BIT_ECU_IDS = ["00", "10", "11", "18", "28", "30", "40", "50", "60", "70", "F1"];
+  const _KWP2000_TARGET_ADDRS = ["10", "11", "28", "33", "40"];
+
+  function _isHexByte(token) {
+    return _HEX_PAIR_RE.test(token);
+  }
+
+  function _isCanId(token) {
+    return _CAN_ID_RE.test(token);
+  }
+
+  function _finalizePayload(rxId, payloadHex, isotpValid, frameCount, rawFrames) {
+    const payloadUpper = payloadHex.map((b) => String(b).toUpperCase());
+    const payloadBytes = payloadUpper.map((b) => parseInt(b, 16));
+    const sid = payloadUpper.length ? payloadUpper[0] : null;
+    const isNegative = payloadUpper.length >= 3 && payloadUpper[0] === "7F";
+    let nrc = null;
+    if (isNegative) {
+      const nrcHex = payloadUpper[2];
+      nrc = {
+        request_sid: payloadUpper[1],
+        nrc: nrcHex,
+        nrc_int: parseInt(nrcHex, 16),
+        description: describeNrc(nrcHex),
+      };
+    }
+    return {
+      rx_id: rxId,
+      payload: payloadUpper,
+      payload_bytes: payloadBytes,
+      sid,
+      is_negative: isNegative,
+      nrc,
+      isotp_valid: isotpValid,
+      frame_count: frameCount,
+      raw_frames: rawFrames,
+    };
+  }
+
+  function _splitLinesOrFlatFrames(rawText) {
+    const cleaned = String(rawText).replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/>/g, "");
+    const rawLines = cleaned.split("\n").map((ln) => ln.trim()).filter(Boolean);
+    const expanded = [];
+    for (const ln of rawLines) {
+      const upper = ln.toUpperCase();
+      if (_ELM_IGNORE_LINES.has(upper) || _ELM_ERROR_MARKERS.some((err) => upper === err || upper.includes(err))) {
+        expanded.push(ln);
+        continue;
+      }
+      if (ln.includes(":")) {
+        expanded.push(ln);
+        continue;
+      }
+      const tokens = ln.split(/\s+/);
+      const canPositions = [];
+      tokens.forEach((tok, idx) => {
+        if (_isCanId(tok)) canPositions.push(idx);
+      });
+      if (canPositions.length > 1 && canPositions[0] === 0) {
+        for (let i = 0; i < canPositions.length; i++) {
+          const start = canPositions[i];
+          const end = i + 1 < canPositions.length ? canPositions[i + 1] : tokens.length;
+          expanded.push(tokens.slice(start, end).join(" "));
+        }
+      } else {
+        expanded.push(ln);
+      }
+    }
+    return expanded;
+  }
+
+  /**
+   * Parsea respuestas ELM327 con encabezados CAN (ATH1: 11-bit y 29-bit) o sin ellos (ATH0 / líneas '0:').
+   * Agrupa por `rx_id`, reensambla tramas ISO-TP (SF/FF/CF) y extrae NRCs UDS (`7F <SID> <NRC>`).
+   */
+  function parseElmFrames(rawText) {
+    const result = {
+      frames: [],
+      by_rx_id: {},
+      negative_responses: [],
+      errors: [],
+    };
+    if (!rawText || typeof rawText !== "string") return result;
+
+    const lines = _splitLinesOrFlatFrames(rawText);
+    const isotpState = {};
+    let indexedChunks = [];
+    let indexedExpectedLen = null;
+
+    function flushIndexed() {
+      if (!indexedChunks.length) return;
+      let flat = [];
+      for (const chunk of indexedChunks) flat = flat.concat(chunk);
+      let valid = true;
+      if (indexedExpectedLen !== null) {
+        if (flat.length < indexedExpectedLen) valid = false;
+        else flat = flat.slice(0, indexedExpectedLen);
+      }
+      const frameObj = _finalizePayload("DEFAULT", flat, valid, indexedChunks.length, []);
+      result.frames.push(frameObj);
+      result.by_rx_id["DEFAULT"] = frameObj;
+      if (frameObj.is_negative) {
+        result.negative_responses.push({ rx_id: "DEFAULT", ...frameObj.nrc });
+      }
+      indexedChunks = [];
+      indexedExpectedLen = null;
+    }
+
+    function commitIsotp(rxId, state) {
+      const payload = state.buffer;
+      const expected = state.expected_len;
+      const valid = state.valid && payload.length >= expected;
+      const finalBytes = expected !== null && expected !== undefined ? payload.slice(0, expected) : payload;
+      const frameObj = _finalizePayload(rxId, finalBytes, valid, state.frame_count, state.raw_frames);
+      result.frames.push(frameObj);
+      result.by_rx_id[rxId] = frameObj;
+      if (frameObj.is_negative) {
+        result.negative_responses.push({ rx_id: rxId, ...frameObj.nrc });
+      }
+    }
+
+    for (const ln of lines) {
+      const upper = ln.trim().toUpperCase();
+      if (!upper || _ELM_IGNORE_LINES.has(upper)) continue;
+
+      const matchedErr = _ELM_ERROR_MARKERS.find((m) => upper === m || upper.startsWith(m));
+      if (matchedErr) {
+        result.errors.push(upper);
+        continue;
+      }
+
+      // Caso 1: Línea indexada ELM327 ("0: 62 F1 90 ...")
+      const mIdx = upper.match(_INDEXED_LINE_RE);
+      if (mIdx) {
+        const restTokens = mIdx[2].split(/\s+/).filter(_isHexByte);
+        if (restTokens.length) indexedChunks.push(restTokens);
+        continue;
+      }
+
+      const tokens = upper.split(/\s+/);
+      if (tokens.length === 1 && _isCanId(tokens[0]) && tokens[0].length === 3) {
+        const parsedLen = parseInt(tokens[0], 16);
+        if (!Number.isNaN(parsedLen)) {
+          indexedExpectedLen = parsedLen;
+          continue;
+        }
+      }
+
+      // Caso 2: Línea ATH1 con CAN ID al inicio (11-bit 3 chars o 29-bit 8 chars)
+      if (tokens.length >= 2 && _isCanId(tokens[0]) && tokens.slice(1).every(_isHexByte)) {
+        flushIndexed();
+        const rxId = tokens[0];
+        const frameBytes = tokens.slice(1);
+        const pci = parseInt(frameBytes[0], 16);
+        const pciType = (pci & 0xf0) >> 4;
+
+        if (pciType === 0) {
+          let sfLen = pci & 0x0f;
+          let dataSlice = frameBytes.slice(1);
+          if (sfLen === 0 && frameBytes.length >= 2) {
+            sfLen = parseInt(frameBytes[1], 16);
+            dataSlice = frameBytes.slice(2);
+          }
+          const valid = sfLen > 0 && dataSlice.length >= sfLen;
+          const payload = sfLen > 0 ? dataSlice.slice(0, sfLen) : dataSlice;
+          const frameObj = _finalizePayload(rxId, payload, valid, 1, [ln]);
+          result.frames.push(frameObj);
+          result.by_rx_id[rxId] = frameObj;
+          if (frameObj.is_negative) {
+            result.negative_responses.push({ rx_id: rxId, ...frameObj.nrc });
+          }
+        } else if (pciType === 1) {
+          if (frameBytes.length < 2) continue;
+          const totalLen = ((pci & 0x0f) << 8) | parseInt(frameBytes[1], 16);
+          if (isotpState[rxId]) {
+            commitIsotp(rxId, isotpState[rxId]);
+            delete isotpState[rxId];
+          }
+          const firstData = frameBytes.slice(2);
+          isotpState[rxId] = {
+            expected_len: totalLen,
+            buffer: firstData.slice(),
+            next_seq: 1,
+            valid: totalLen > 0,
+            frame_count: 1,
+            raw_frames: [ln],
+          };
+          if (isotpState[rxId].buffer.length >= totalLen) {
+            commitIsotp(rxId, isotpState[rxId]);
+            delete isotpState[rxId];
+          }
+        } else if (pciType === 2) {
+          const seq = pci & 0x0f;
+          const state = isotpState[rxId];
+          if (!state) {
+            const frameObj = _finalizePayload(rxId, frameBytes.slice(1), false, 1, [ln]);
+            result.frames.push(frameObj);
+            result.by_rx_id[rxId] = frameObj;
+            continue;
+          }
+          if (seq !== state.next_seq) state.valid = false;
+          state.next_seq = (seq + 1) & 0x0f;
+          state.buffer.push(...frameBytes.slice(1));
+          state.frame_count += 1;
+          state.raw_frames.push(ln);
+          if (state.buffer.length >= state.expected_len) {
+            commitIsotp(rxId, state);
+            delete isotpState[rxId];
+          }
+        } else if (pciType === 3) {
+          continue;
+        } else {
+          const frameObj = _finalizePayload(rxId, frameBytes, false, 1, [ln]);
+          result.frames.push(frameObj);
+          result.by_rx_id[rxId] = frameObj;
+        }
+        continue;
+      }
+
+      // Caso 3: Línea KWP2000/ISO-9141 con encabezado ATH1 o línea ATH0 plana con bytes hex
+      const hexOnly = tokens.filter(_isHexByte).map((t) => t.toUpperCase());
+      if (hexOnly.length) {
+        flushIndexed();
+        let frameRxId = "DEFAULT";
+        let framePayload = hexOnly;
+        if (hexOnly.length >= 5) {
+          const b0 = parseInt(hexOnly[0], 16);
+          const b1 = hexOnly[1];
+          const kwpLen = b0 & 0x3f;
+          if ((b0 & 0xc0) === 0x80 || (b0 & 0xc0) === 0xc0) {
+            if (b1 === "F1") {
+              if (kwpLen > 0 && hexOnly.length === kwpLen + 4) {
+                frameRxId = hexOnly[2];
+                framePayload = hexOnly.slice(3, -1);
+              } else if (kwpLen === 0 && hexOnly.length >= 6 && hexOnly.length === parseInt(hexOnly[3], 16) + 5) {
+                frameRxId = hexOnly[2];
+                framePayload = hexOnly.slice(4, -1);
+              }
+            }
+          } else if (b0 === 0x48 && b1 === "6B") {
+            frameRxId = hexOnly[2];
+            framePayload = hexOnly.slice(3, -1);
+          }
+        }
+        const frameObj = _finalizePayload(frameRxId, framePayload, true, 1, [ln]);
+        result.frames.push(frameObj);
+        result.by_rx_id[frameRxId] = frameObj;
+        if (frameObj.is_negative) {
+          result.negative_responses.push({ rx_id: frameRxId, ...frameObj.nrc });
+        }
+      }
+    }
+
+    flushIndexed();
+    for (const [rxId, state] of Object.entries(isotpState)) {
+      commitIsotp(rxId, state);
+    }
+
+    return result;
+  }
+
+  function extractResponsePayload(rawText, expectedPrefixHex = null) {
+    const parsed = parseElmFrames(rawText);
+    let prefixBytes = [];
+    if (expectedPrefixHex) {
+      const cleanP = String(expectedPrefixHex).replace(/\s+/g, "").toUpperCase();
+      for (let i = 0; i + 1 < cleanP.length; i += 2) {
+        prefixBytes.push(cleanP.slice(i, i + 2));
+      }
+    }
+
+    for (const frame of parsed.frames) {
+      if (frame.is_negative) continue;
+      const payload = frame.payload;
+      if (!prefixBytes.length) {
+        return { dataBytes: payload, frameOrNrc: frame, parsed };
+      }
+      if (payload.length >= prefixBytes.length && prefixBytes.every((b, idx) => payload[idx] === b)) {
+        return { dataBytes: payload.slice(prefixBytes.length), frameOrNrc: frame, parsed };
+      }
+    }
+
+    const firstNrc = parsed.negative_responses.length ? parsed.negative_responses[0] : null;
+    return { dataBytes: [], frameOrNrc: firstNrc, parsed };
+  }
+
+  function _normalizeDataBytes(dataBytes) {
+    if (dataBytes === null || dataBytes === undefined) return { ints: [], hexs: [] };
+    if (typeof dataBytes === "string") {
+      const tokens = dataBytes.replace(/:/g, " ").trim().split(/\s+/).filter(_isHexByte);
+      return {
+        ints: tokens.map((t) => parseInt(t, 16)),
+        hexs: tokens.map((t) => t.toUpperCase()),
+      };
+    }
+    if (dataBytes instanceof Uint8Array || Array.isArray(dataBytes)) {
+      const ints = [];
+      const hexs = [];
+      for (const item of dataBytes) {
+        if (typeof item === "number") {
+          const v = item & 0xff;
+          ints.push(v);
+          hexs.push(v.toString(16).toUpperCase().padStart(2, "0"));
+        } else if (typeof item === "string" && _isHexByte(item.trim())) {
+          const v = parseInt(item.trim(), 16) & 0xff;
+          ints.push(v);
+          hexs.push(v.toString(16).toUpperCase().padStart(2, "0"));
+        }
+      }
+      return { ints, hexs };
+    }
+    return { ints: [], hexs: [] };
+  }
+
+  function _extractBits(bytesInt, bix, bitLen, endian = "big", signed = false) {
+    if (bitLen <= 0 || bix < 0) return null;
+    const totalBits = bytesInt.length * 8;
+    if (bix + bitLen > totalBits) return null;
+
+    const isLittle = String(endian || "big").toLowerCase() === "little";
+    let rawVal = 0n;
+
+    if (bix % 8 === 0 && bitLen % 8 === 0) {
+      const byteStart = bix / 8;
+      const byteCount = bitLen / 8;
+      const chunk = bytesInt.slice(byteStart, byteStart + byteCount);
+      if (isLittle) {
+        for (let i = chunk.length - 1; i >= 0; i--) {
+          rawVal = (rawVal << 8n) | BigInt(chunk[i] & 0xff);
+        }
+      } else {
+        for (let i = 0; i < chunk.length; i++) {
+          rawVal = (rawVal << 8n) | BigInt(chunk[i] & 0xff);
+        }
+      }
+    } else if (isLittle) {
+      let total = 0n;
+      for (let i = bytesInt.length - 1; i >= 0; i--) {
+        total = (total << 8n) | BigInt(bytesInt[i] & 0xff);
+      }
+      const mask = (1n << BigInt(bitLen)) - 1n;
+      rawVal = (total >> BigInt(bix)) & mask;
+    } else {
+      let total = 0n;
+      for (let i = 0; i < bytesInt.length; i++) {
+        total = (total << 8n) | BigInt(bytesInt[i] & 0xff);
+      }
+      const shift = BigInt(totalBits - (bix + bitLen));
+      const mask = (1n << BigInt(bitLen)) - 1n;
+      rawVal = (total >> shift) & mask;
+    }
+
+    if (signed) {
+      const signBit = 1n << BigInt(bitLen - 1);
+      if (rawVal & signBit) {
+        rawVal -= 1n << BigInt(bitLen);
+      }
+    }
+    return Number(rawVal);
+  }
+
+  const FUEL_SYSTEM_STATUS_BITS = [
+    [0x01, "Open loop (insufficient engine temp)"],
+    [0x02, "Closed loop (O2 sensor feedback)"],
+    [0x04, "Open loop (engine load / decel fuel cut)"],
+    [0x08, "Open loop (system failure)"],
+    [0x10, "Closed loop (O2 feedback fault)"],
+  ];
+
+  function _decodeFuelSystemByte(byteVal) {
+    if (byteVal === 0) return "Off / Inactive";
+    const parts = FUEL_SYSTEM_STATUS_BITS.filter(([mask]) => Boolean(byteVal & mask)).map(([, label]) => label);
+    if (parts.length) return parts.join(" + ");
+    return `Unknown (0x${byteVal.toString(16).toUpperCase().padStart(2, "0")})`;
+  }
+
+  function _runSpecialDecoder(name, ints, hexs, rawText = null) {
+    if (name === "fuel_system_03") {
+      if (!ints.length) return null;
+      const s1 = _decodeFuelSystemByte(ints[0]);
+      if (ints.length >= 2 && ints[1] !== 0) {
+        return `S1: ${s1} | S2: ${_decodeFuelSystemByte(ints[1])}`;
+      }
+      return s1;
+    }
+    if (name === "egr_temp_6b" || name === "cac_temp_77" || name === "turbo_temp_75") {
+      return decTemp6x(hexs);
+    }
+    if (name === "vgt_pos") return decVgtPos(hexs);
+    if (name === "dpf_soot") return decDpfSoot(hexs);
+    if (name === "atrv") {
+      if (rawText !== null && rawText !== undefined) {
+        const m = String(rawText).match(/(\d+(?:\.\d+)?)/);
+        if (m) return Math.round(parseFloat(m[1]) * 100) / 100;
+      }
+      return null;
+    }
+    if (name === "ascii") {
+      if (!ints.length) return null;
+      const chars = ints.filter((b) => b >= 32 && b <= 126).map((b) => String.fromCharCode(b));
+      const text = chars.join("").trim();
+      return text || null;
+    }
+    if (name === "hex") {
+      return hexs.length ? hexs.join(" ") : null;
+    }
+    return null;
+  }
+
+  /**
+   * Decodifica una señal usando campos declarativos (`bix`, `bit_len`, `endian`,
+   * `signed`, `mul`, `div`, `add_offset`, `round_digits`, `enum_map`, `special_decoder`).
+   */
+  function decodeSignal(signalDef, dataBytes, rawText = null) {
+    if (!signalDef) return null;
+    const { ints, hexs } = _normalizeDataBytes(dataBytes);
+    const minBytes = Number(signalDef.min_bytes || 0);
+    const special = signalDef.special_decoder;
+
+    if (special) {
+      if (minBytes && ints.length < minBytes) return null;
+      return _runSpecialDecoder(special, ints, hexs, rawText);
+    }
+
+    if (minBytes && ints.length < minBytes) return null;
+
+    const bix = Number(signalDef.bix ?? 0);
+    const bitLen = Number(signalDef.bit_len ?? 8);
+    const endian = signalDef.endian || "big";
+    const signed = Boolean(signalDef.signed);
+
+    const rawVal = _extractBits(ints, bix, bitLen, endian, signed);
+    if (rawVal === null || Number.isNaN(rawVal)) return null;
+
+    let enumMap = signalDef.enum_map;
+    if (enumMap) {
+      if (typeof enumMap === "string") {
+        try {
+          enumMap = JSON.parse(enumMap);
+        } catch (_) {
+          enumMap = null;
+        }
+      }
+      if (enumMap && typeof enumMap === "object") {
+        const kStr = String(rawVal);
+        if (Object.prototype.hasOwnProperty.call(enumMap, kStr)) return enumMap[kStr];
+        if (Object.prototype.hasOwnProperty.call(enumMap, rawVal)) return enumMap[rawVal];
+      }
+    }
+
+    const mul = signalDef.mul !== undefined && signalDef.mul !== null ? Number(signalDef.mul) : 1.0;
+    let div = signalDef.div !== undefined && signalDef.div !== null ? Number(signalDef.div) : 1.0;
+    const addOffset = signalDef.add_offset !== undefined && signalDef.add_offset !== null ? Number(signalDef.add_offset) : 0.0;
+    if (!div) div = 1.0;
+
+    if (mul === 1.0 && div === 1.0 && Number.isInteger(addOffset)) {
+      return Math.trunc(rawVal + addOffset);
+    }
+
+    const val = (rawVal * mul) / div + addOffset;
+    const rd = signalDef.round_digits;
+    if (rd !== null && rd !== undefined && rd !== "") {
+      const digits = Number(rd);
+      if (!Number.isNaN(digits)) {
+        const factor = Math.pow(10, digits);
+        return digits === 0 ? Math.round(val) : Math.round(val * factor) / factor;
+      }
+    }
+    return val;
+  }
+
+  function _decodeUdsStatusFlags(status) {
+    return {
+      test_failed: Boolean(status & 0x01),
+      test_failed_this_cycle: Boolean(status & 0x02),
+      pending: Boolean(status & 0x04),
+      confirmed: Boolean(status & 0x08),
+      not_completed_since_clear: Boolean(status & 0x10),
+      failed_since_clear: Boolean(status & 0x20),
+      not_completed_this_cycle: Boolean(status & 0x40),
+      warning_indicator: Boolean(status & 0x80),
+    };
+  }
+
+  /**
+   * Decodifica respuesta UDS Service 0x19 subfunción 0x02:
+   * `59 02 <DTCStatusAvailabilityMask> [<B1> <B2> <B3> <STATUS>]*`
+   */
+  function decodeUdsDtcs(payloadBytes) {
+    const { ints, hexs } = _normalizeDataBytes(payloadBytes);
+    if (ints.length < 3) {
+      return { ok: false, error: "Payload UDS 0x59 demasiado corto", dtcs: [] };
+    }
+    if (ints[0] !== 0x59 || ints[1] !== 0x02) {
+      return {
+        ok: false,
+        error: `Se esperaba respuesta 59 02, se recibió ${hexs[0]} ${hexs[1]}`,
+        dtcs: [],
+      };
+    }
+
+    const availMask = ints[2];
+    const dtcs = [];
+    for (let i = 3; i <= ints.length - 4; i += 4) {
+      const b1 = ints[i];
+      const b2 = ints[i + 1];
+      const b3 = ints[i + 2];
+      const status = ints[i + 3];
+      const b1h = b1.toString(16).toUpperCase().padStart(2, "0");
+      const b2h = b2.toString(16).toUpperCase().padStart(2, "0");
+      const code = decodeDtcPair(b1h, b2h);
+      if (!code) continue;
+      const ftb = b3.toString(16).toUpperCase().padStart(2, "0");
+      dtcs.push({
+        code,
+        ftb,
+        full_code: b3 ? `${code}-${ftb}` : code,
+        dtc_bytes_hex: `${b1h}${b2h}${ftb}`,
+        status_hex: status.toString(16).toUpperCase().padStart(2, "0"),
+        status_flags: _decodeUdsStatusFlags(status),
+        description: describeDtc(code),
+      });
+    }
+
+    return {
+      ok: true,
+      availability_mask: availMask.toString(16).toUpperCase().padStart(2, "0"),
+      dtcs,
+    };
+  }
+
+  const ISO14229_IDENT_DIDS = {
+    F180: { did: "F180", label: "Boot Software Identification", mode: "ascii" },
+    F181: { did: "F181", label: "Application Software Identification", mode: "ascii" },
+    F182: { did: "F182", label: "Application Data Identification", mode: "hex_or_ascii" },
+    F186: { did: "F186", label: "Active Diagnostic Session", mode: "session" },
+    F187: { did: "F187", label: "Vehicle Manufacturer Spare Part Number", mode: "ascii" },
+    F188: { did: "F188", label: "Vehicle Manufacturer ECU Software Number", mode: "ascii" },
+    F189: { did: "F189", label: "Vehicle Manufacturer ECU Software Version", mode: "ascii" },
+    F18A: { did: "F18A", label: "System Supplier Identifier", mode: "ascii" },
+    F18B: { did: "F18B", label: "ECU Manufacturing Date", mode: "hex_or_ascii" },
+    F18C: { did: "F18C", label: "ECU Serial Number", mode: "ascii" },
+    F190: { did: "F190", label: "Vehicle Identification Number (VIN)", mode: "ascii" },
+    F191: { did: "F191", label: "Vehicle Manufacturer ECU Hardware Number", mode: "ascii" },
+    F192: { did: "F192", label: "System Supplier ECU Hardware Number", mode: "ascii" },
+    F194: { did: "F194", label: "System Supplier ECU Software Number", mode: "ascii" },
+    F195: { did: "F195", label: "System Supplier ECU Software Version", mode: "ascii" },
+    F197: { did: "F197", label: "System Name or Engine Type", mode: "ascii" },
+    F19D: { did: "F19D", label: "ECU Installation Date", mode: "hex_or_ascii" },
+    F19E: { did: "F19E", label: "ODX File Identifier", mode: "ascii" },
+  };
+
+  const _UDS_SESSION_NAMES = {
+    0x01: "Default Session",
+    0x02: "Programming Session",
+    0x03: "Extended Diagnostic Session",
+    0x04: "Safety System Diagnostic Session",
+  };
+
+  const _STANDARD_SNAPSHOT_DIDS = {
+    F404: { label: "Calculated Engine Load", unit: "%", byte_len: 1, bix: 0, bit_len: 8, mul: 100, div: 255, round_digits: 1 },
+    F405: { label: "Engine Coolant Temp (ECT)", unit: "°C", byte_len: 1, bix: 0, bit_len: 8, add_offset: -40 },
+    F40B: { label: "Intake Manifold Pressure (MAP)", unit: "kPa", byte_len: 1, bix: 0, bit_len: 8 },
+    F40C: { label: "Engine RPM", unit: "RPM", byte_len: 2, bix: 0, bit_len: 16, div: 4, round_digits: 0 },
+    F40D: { label: "Vehicle Speed", unit: "km/h", byte_len: 1, bix: 0, bit_len: 8 },
+    F40F: { label: "Intake Air Temp (IAT)", unit: "°C", byte_len: 1, bix: 0, bit_len: 8, add_offset: -40 },
+    F410: { label: "Mass Air Flow (MAF)", unit: "g/s", byte_len: 2, bix: 0, bit_len: 16, div: 100, round_digits: 2 },
+    F411: { label: "Throttle Position", unit: "%", byte_len: 1, bix: 0, bit_len: 8, mul: 100, div: 255, round_digits: 1 },
+    F423: { label: "Fuel Rail Pressure", unit: "kPa", byte_len: 2, bix: 0, bit_len: 16, mul: 10, round_digits: 0 },
+    F442: { label: "Control Module Voltage", unit: "V", byte_len: 2, bix: 0, bit_len: 16, div: 1000, round_digits: 2 },
+    F446: { label: "Ambient Air Temp", unit: "°C", byte_len: 1, bix: 0, bit_len: 8, add_offset: -40 },
+    F186: { label: "Active Diagnostic Session", unit: "", byte_len: 1 },
+    F190: { label: "VIN", unit: "", byte_len: 17, special_decoder: "ascii" },
+  };
+
+  function _decodeIdentDidValue(dataBytes, mode = "hex_or_ascii") {
+    const { ints, hexs } = _normalizeDataBytes(dataBytes);
+    if (!ints.length) return null;
+    if (mode === "session") {
+      const sid = ints[0];
+      const sname = _UDS_SESSION_NAMES[sid] || "Vendor/Custom Session";
+      return `${sname} (0x${sid.toString(16).toUpperCase().padStart(2, "0")})`;
+    }
+    const nonNull = ints.filter((b) => b !== 0);
+    const printable = nonNull.filter((b) => b >= 32 && b <= 126).map((b) => String.fromCharCode(b));
+    if (mode === "ascii") {
+      if (nonNull.length && printable.length === nonNull.length) {
+        const text = printable.join("").trim();
+        if (text) return text;
+      }
+      if (printable.length && printable.length >= Math.max(2, Math.floor(nonNull.length / 2))) {
+        const text = printable.join("").trim();
+        if (text) return text;
+      }
+      return hexs.join(" ");
+    }
+    if (nonNull.length && printable.length === nonNull.length && printable.length >= 3) {
+      if (printable.some((ch) => /[A-Za-z\-_./:]/.test(ch))) {
+        return printable.join("").trim();
+      }
+    }
+    return hexs.join(" ");
+  }
+
+  function _formatAsciiPreview(hexTokens) {
+    return (hexTokens || [])
+      .map((t) => parseInt(t, 16))
+      .filter((v) => !Number.isNaN(v) && v >= 32 && v <= 126)
+      .map((v) => String.fromCharCode(v))
+      .join("")
+      .trim();
+  }
+
+  function decodeUdsSnapshot(payloadBytes, signalCatalog = null) {
+    const { ints, hexs } = _normalizeDataBytes(payloadBytes);
+    if (ints.length < 6) {
+      return { ok: false, error: "Payload UDS 59 04 demasiado corto", records: [] };
+    }
+    if (ints[0] !== 0x59 || ints[1] !== 0x04) {
+      return {
+        ok: false,
+        error: `Se esperaba respuesta 59 04, se recibió ${hexs[0]} ${hexs[1]}`,
+        records: [],
+      };
+    }
+
+    const [b1, b2, b3, status] = [ints[2], ints[3], ints[4], ints[5]];
+    const b1h = hexs[2];
+    const b2h = hexs[3];
+    const ftb = hexs[4];
+    const code = decodeDtcPair(b1h, b2h) || `${b1h}${b2h}`;
+
+    const catalogByDid = {};
+    if (Array.isArray(signalCatalog)) {
+      for (const sig of signalCatalog) {
+        if (!sig || typeof sig !== "object") continue;
+        const cmd = String(sig.command || sig.signal_key || "").trim().toUpperCase();
+        if (cmd.startsWith("22") && cmd.length === 6 && !catalogByDid[cmd.slice(2)]) {
+          catalogByDid[cmd.slice(2)] = sig;
+        } else if (cmd.length === 4 && !catalogByDid[cmd]) {
+          catalogByDid[cmd] = sig;
+        }
+      }
+    } else if (signalCatalog && typeof signalCatalog === "object") {
+      for (const [k, sig] of Object.entries(signalCatalog)) {
+        const dk = String(k).trim().toUpperCase();
+        catalogByDid[dk.startsWith("22") && dk.length === 6 ? dk.slice(2) : dk] = sig;
+      }
+    }
+
+    const records = [];
+    let pos = 6;
+    while (pos + 1 < ints.length) {
+      const recNum = ints[pos];
+      const numDids = ints[pos + 1];
+      pos += 2;
+      const items = [];
+      let unparsedHex = null;
+
+      for (let didIdx = 0; didIdx < numDids; didIdx++) {
+        if (pos + 1 >= ints.length) break;
+        const didHex = `${hexs[pos]}${hexs[pos + 1]}`;
+        pos += 2;
+
+        const sigDef = catalogByDid[didHex];
+        const stdDef = _STANDARD_SNAPSHOT_DIDS[didHex];
+        let byteLen = null;
+
+        if (sigDef) {
+          if (sigDef.byte_len) byteLen = Number(sigDef.byte_len);
+          else if (sigDef.special_decoder === "ascii" && stdDef) byteLen = stdDef.byte_len;
+          else {
+            const bix = Number(sigDef.bix || 0);
+            const blen = Number(sigDef.bit_len || 8);
+            const minB = Number(sigDef.min_bytes || 1);
+            byteLen = blen > 0 ? Math.max(minB, Math.ceil((bix + blen) / 8)) : minB;
+          }
+        } else if (stdDef && stdDef.byte_len) {
+          byteLen = Number(stdDef.byte_len);
+        } else if (didIdx === numDids - 1) {
+          byteLen = ints.length - pos;
+        }
+
+        if (!byteLen || byteLen <= 0 || pos + byteLen > ints.length) {
+          const rem = hexs.slice(pos);
+          unparsedHex = rem.length ? rem.join(" ") : null;
+          items.push({
+            did: didHex,
+            label: sigDef?.name || stdDef?.label || `DID ${didHex}`,
+            data_hex: unparsedHex || "",
+            value: null,
+            unit: sigDef?.unit || stdDef?.unit || "",
+            unparsed: true,
+          });
+          pos = ints.length;
+          break;
+        }
+
+        const sliceHexs = hexs.slice(pos, pos + byteLen);
+        pos += byteLen;
+
+        let decodedVal = null;
+        let label = `DID ${didHex}`;
+        let unit = "";
+        if (sigDef) {
+          label = sigDef.name || label;
+          unit = sigDef.unit || "";
+          decodedVal = decodeSignal(sigDef, sliceHexs);
+        } else if (stdDef) {
+          label = stdDef.label || label;
+          unit = stdDef.unit || "";
+          if (didHex === "F186") {
+            decodedVal = _decodeIdentDidValue(sliceHexs, "session");
+          } else if ("bit_len" in stdDef || stdDef.special_decoder) {
+            decodedVal = decodeSignal(stdDef, sliceHexs);
+          }
+        }
+
+        if (decodedVal === null || decodedVal === undefined) {
+          const asciiP = _formatAsciiPreview(sliceHexs);
+          decodedVal = (asciiP && asciiP.length === sliceHexs.length) ? asciiP : sliceHexs.join(" ");
+        }
+
+        items.push({
+          did: didHex,
+          label,
+          data_hex: sliceHexs.join(" "),
+          byte_length: byteLen,
+          value: decodedVal,
+          unit,
+        });
+      }
+
+      records.push({
+        record_number: recNum.toString(16).toUpperCase().padStart(2, "0"),
+        num_dids: numDids,
+        items,
+        unparsed_hex: unparsedHex,
+      });
+    }
+
+    return {
+      ok: true,
+      code,
+      ftb,
+      full_code: b3 ? `${code}-${ftb}` : code,
+      dtc_bytes_hex: `${b1h}${b2h}${ftb}`,
+      status_hex: hexs[5],
+      status_flags: _decodeUdsStatusFlags(status),
+      description: describeDtc(code),
+      records,
+    };
+  }
+
+  function decodeUdsExtendedData(payloadBytes) {
+    const { ints, hexs } = _normalizeDataBytes(payloadBytes);
+    if (ints.length < 6) {
+      return { ok: false, error: "Payload UDS 59 06 demasiado corto", records: [] };
+    }
+    if (ints[0] !== 0x59 || ints[1] !== 0x06) {
+      return {
+        ok: false,
+        error: `Se esperaba respuesta 59 06, se recibió ${hexs[0]} ${hexs[1]}`,
+        records: [],
+      };
+    }
+
+    const [b1h, b2h, ftb, statusHex] = [hexs[2], hexs[3], hexs[4], hexs[5]];
+    const status = ints[5];
+    const code = decodeDtcPair(b1h, b2h) || `${b1h}${b2h}`;
+
+    const tailInts = ints.slice(6);
+    const tailHexs = hexs.slice(6);
+    const records = [];
+    if (tailInts.length) {
+      const recNum = tailHexs[0];
+      const dataInts = tailInts.slice(1);
+      const dataHexs = tailHexs.slice(1);
+      let uintBe = null;
+      if (dataInts.length) {
+        uintBe = dataInts.reduce((acc, b) => acc * 256 + b, 0);
+      }
+      records.push({
+        record_number: recNum,
+        data_hex: dataHexs.join(" "),
+        byte_length: dataInts.length,
+        bytes: dataInts,
+        uint_be: uintBe,
+      });
+    }
+
+    return {
+      ok: true,
+      code,
+      ftb,
+      full_code: ints[4] ? `${code}-${ftb}` : code,
+      dtc_bytes_hex: `${b1h}${b2h}${ftb}`,
+      status_hex: statusHex,
+      status_flags: _decodeUdsStatusFlags(status),
+      description: describeDtc(code),
+      raw_data_hex: tailHexs.join(" "),
+      records,
+    };
+  }
+
+  const READINESS_CONTINUOUS = [
+    ["misfire", "Misfire", 0x01, 0x10],
+    ["fuel_system", "Fuel System", 0x02, 0x20],
+    ["components", "Comprehensive Components", 0x04, 0x40],
+  ];
+
+  const READINESS_SPARK_NON_CONTINUOUS = [
+    [0, "catalyst", "Catalyst"],
+    [1, "heated_catalyst", "Heated Catalyst"],
+    [2, "evap_system", "Evaporative System"],
+    [3, "secondary_air", "Secondary Air System"],
+    [4, "ac_refrigerant", "A/C Refrigerant"],
+    [5, "o2_sensor", "Oxygen Sensor"],
+    [6, "o2_sensor_heater", "Oxygen Sensor Heater"],
+    [7, "egr_vvt", "EGR / VVT System"],
+  ];
+
+  const READINESS_COMPRESSION_NON_CONTINUOUS = [
+    [0, "nmhc_catalyst", "NMHC Catalyst"],
+    [1, "nox_scr_monitor", "NOx / SCR Aftertreatment"],
+    [3, "boost_pressure", "Boost Pressure System"],
+    [5, "exhaust_gas_sensor", "Exhaust Gas Sensor"],
+    [6, "pm_filter", "PM Filter (DPF)"],
+    [7, "egr_vvt", "EGR / VVT System"],
+  ];
+
+  function _stripMode01ReadinessHeader(ints) {
+    if (ints.length >= 6 && ints[0] === 0x41 && (ints[1] === 0x01 || ints[1] === 0x41)) {
+      return ints.slice(2);
+    }
+    return ints;
+  }
+
+  function _decodeReadinessBlock(dataInts, forcedIgnitionType = null) {
+    if (dataInts.length < 4) return null;
+    const b = dataInts[1];
+    const c = dataInts[2];
+    const d = dataInts[3];
+    const ignType = forcedIgnitionType || ((b & 0x08) ? "compression" : "spark");
+
+    const continuous = [];
+    const nonContinuous = [];
+    const monitors = {};
+
+    for (const [key, label, supMask, incMask] of READINESS_CONTINUOUS) {
+      const supported = Boolean(b & supMask);
+      const ready = Boolean(supported && !(b & incMask));
+      const status = !supported ? "na" : (ready ? "ready" : "not_ready");
+      const entry = { key, label, group: "continuous", supported, ready, status };
+      continuous.push(entry);
+      monitors[key] = entry;
+    }
+
+    const table = ignType === "compression" ? READINESS_COMPRESSION_NON_CONTINUOUS : READINESS_SPARK_NON_CONTINUOUS;
+    for (const [bitIdx, key, label] of table) {
+      const mask = 1 << bitIdx;
+      const supported = Boolean(c & mask);
+      const ready = Boolean(supported && !(d & mask));
+      const status = !supported ? "na" : (ready ? "ready" : "not_ready");
+      const entry = { key, label, group: "non_continuous", supported, ready, status };
+      nonContinuous.push(entry);
+      monitors[key] = entry;
+    }
+
+    const allMons = [...continuous, ...nonContinuous];
+    const supportedCount = allMons.filter((m) => m.supported).length;
+    const readyCount = allMons.filter((m) => m.supported && m.ready).length;
+    return {
+      ignition_type: ignType,
+      continuous,
+      non_continuous: nonContinuous,
+      monitors,
+      supported_count: supportedCount,
+      ready_count: readyCount,
+      pending_count: supportedCount - readyCount,
+    };
+  }
+
+  function decodeImReadiness(pid0101Bytes, pid0141Bytes = null) {
+    const ints01 = _stripMode01ReadinessHeader(_normalizeDataBytes(pid0101Bytes).ints);
+    if (ints01.length < 4) {
+      return {
+        ok: false,
+        error: "Payload PID 0101 requiere al menos 4 bytes",
+        mil_on: false,
+        dtc_count: 0,
+        ignition_type: "spark",
+        since_clear: null,
+        this_cycle: null,
+      };
+    }
+    const a = ints01[0];
+    const milOn = Boolean(a & 0x80);
+    const dtcCount = a & 0x7f;
+    const sinceClear = _decodeReadinessBlock(ints01);
+    const ignType = sinceClear.ignition_type;
+
+    let thisCycle = null;
+    if (pid0141Bytes !== null && pid0141Bytes !== undefined) {
+      const ints41 = _stripMode01ReadinessHeader(_normalizeDataBytes(pid0141Bytes).ints);
+      if (ints41.length >= 4) {
+        thisCycle = _decodeReadinessBlock(ints41, ignType);
+      }
+    }
+
+    return {
+      ok: true,
+      mil_on: milOn,
+      dtc_count: dtcCount,
+      ignition_type: ignType,
+      since_clear: sinceClear,
+      this_cycle: thisCycle,
+    };
+  }
+
+  const MODE06_UASID_TABLE = {
+    0x01: [1.0, 0.0, "count", 0],
+    0x02: [0.1, 0.0, "count", 1],
+    0x03: [0.01, 0.0, "count", 2],
+    0x04: [0.001, 0.0, "count", 3],
+    0x05: [0.0000305, 0.0, "count", 6],
+    0x06: [0.000305, 0.0, "count", 5],
+    0x07: [0.25, 0.0, "RPM", 2],
+    0x08: [0.01, 0.0, "km/h", 2],
+    0x09: [1.0, 0.0, "km/h", 0],
+    0x0A: [0.122, 0.0, "mV", 2],
+    0x0B: [0.001, 0.0, "V", 3],
+    0x0C: [0.01, 0.0, "V", 2],
+    0x0D: [0.00390625, 0.0, "mA", 4],
+    0x0E: [0.001, 0.0, "A", 3],
+    0x0F: [0.01, 0.0, "A", 2],
+    0x10: [1.0, 0.0, "ms", 0],
+    0x11: [100.0, 0.0, "ms", 0],
+    0x12: [1.0, 0.0, "s", 0],
+    0x13: [1.0, 0.0, "mΩ", 0],
+    0x14: [1.0, 0.0, "Ω", 0],
+    0x15: [1.0, 0.0, "kΩ", 0],
+    0x16: [0.1, -40.0, "°C", 1],
+    0x17: [0.01, 0.0, "kPa", 2],
+    0x18: [0.0117, 0.0, "kPa", 3],
+    0x19: [0.079, 0.0, "kPa", 3],
+    0x1A: [1.0, 0.0, "kPa", 0],
+    0x1B: [10.0, 0.0, "kPa", 0],
+    0x1C: [0.01, 0.0, "°", 2],
+    0x1D: [0.5, 0.0, "°", 1],
+    0x1E: [0.0000305, 0.0, "ratio", 6],
+    0x1F: [0.05, 0.0, "ratio", 2],
+    0x20: [0.00390625, 0.0, "ratio", 4],
+    0x21: [1.0, 0.0, "mHz", 0],
+    0x22: [1.0, 0.0, "Hz", 0],
+    0x23: [1.0, 0.0, "kHz", 0],
+    0x24: [1.0, 0.0, "counts", 0],
+    0x25: [1.0, 0.0, "km", 0],
+    0x26: [0.1, 0.0, "mV/ms", 1],
+    0x27: [0.01, 0.0, "g/s", 2],
+    0x28: [1.0, 0.0, "g/s", 0],
+    0x29: [0.25, 0.0, "Pa", 2],
+    0x2A: [0.001, 0.0, "kg/h", 3],
+    0x2B: [1.0, 0.0, "switches", 0],
+    0x2C: [0.01, 0.0, "g", 2],
+    0x2D: [0.01, 0.0, "mg/stroke", 2],
+    0x2E: [1.0, 0.0, "%", 0],
+    0x2F: [0.01, 0.0, "%", 2],
+    0x30: [0.001526, 0.0, "%", 4],
+    0x81: [1.0, 0.0, "count", 0],
+    0x82: [0.1, 0.0, "count", 1],
+    0x83: [0.01, 0.0, "count", 2],
+    0x84: [0.001, 0.0, "count", 3],
+    0x8A: [0.122, 0.0, "mV", 2],
+    0x8B: [0.001, 0.0, "V", 3],
+    0x8C: [0.01, 0.0, "V", 2],
+    0x8D: [0.00390625, 0.0, "mA", 4],
+    0x8E: [0.001, 0.0, "A", 3],
+    0x90: [1.0, 0.0, "ms", 0],
+    0x96: [0.1, 0.0, "°C", 1],
+    0x97: [0.01, 0.0, "kPa", 2],
+    0x98: [0.0117, 0.0, "kPa", 3],
+    0x99: [0.079, 0.0, "kPa", 3],
+    0x9C: [0.01, 0.0, "°", 2],
+    0x9D: [0.5, 0.0, "°", 1],
+    0xA7: [0.01, 0.0, "g/s", 2],
+    0xA9: [0.25, 0.0, "Pa", 2],
+    0xAD: [0.01, 0.0, "mg/stroke", 2],
+    0xAE: [0.01, 0.0, "%", 2],
+    0xAF: [0.01, 0.0, "%", 2],
+    0xB0: [0.003052, 0.0, "%", 4],
+    0xFC: [0.01, 0.0, "kPa", 2],
+    0xFD: [0.001, 0.0, "kPa", 3],
+    0xFE: [0.25, 0.0, "Pa", 2],
+  };
+
+  const MODE06_MID_LABELS = {
+    0x01: "O2 Sensor Monitor B1S1",
+    0x02: "O2 Sensor Monitor B1S2",
+    0x05: "O2 Sensor Monitor B2S1",
+    0x06: "O2 Sensor Monitor B2S2",
+    0x21: "Catalyst Monitor Bank 1",
+    0x22: "Catalyst Monitor Bank 2",
+    0x31: "EGR Monitor Bank 1",
+    0x35: "VVT Monitor Bank 1",
+    0x3A: 'EVAP Monitor (0.090")',
+    0x3B: 'EVAP Monitor (0.040")',
+    0x3C: 'EVAP Monitor (0.020")',
+    0x3D: "Purge Flow Monitor",
+    0x41: "O2 Sensor Heater B1S1",
+    0x42: "O2 Sensor Heater B1S2",
+    0x71: "Boost Pressure Control B1",
+    0x81: "Fuel System Monitor B1",
+    0xA1: "Misfire Monitor General",
+    0xA2: "Misfire Cylinder 1",
+    0xA3: "Misfire Cylinder 2",
+    0xA4: "Misfire Cylinder 3",
+    0xA5: "Misfire Cylinder 4",
+    0xB2: "PM Filter Monitor Bank 1",
+  };
+
+  const MODE06_TID_LABELS = {
+    0x01: "Rich to lean sensor threshold",
+    0x02: "Lean to rich sensor threshold",
+    0x03: "Low sensor voltage for switch time",
+    0x04: "High sensor voltage for switch time",
+    0x05: "Rich to lean sensor switch time",
+    0x06: "Lean to rich sensor switch time",
+    0x07: "Minimum sensor voltage",
+    0x08: "Maximum sensor voltage",
+    0x09: "Time between sensor transitions",
+    0x0A: "Sensor period",
+  };
+
+  function _scaleMode06Value(rawU16, uasid) {
+    const isSigned = Boolean(uasid & 0x80);
+    const raw = isSigned && rawU16 >= 32768 ? rawU16 - 65536 : rawU16;
+    const [scale, offset, unit, roundDigits] = MODE06_UASID_TABLE[uasid] || [1.0, 0.0, "", null];
+    if (scale === 1.0 && offset === 0.0) return { val: Math.trunc(raw), unit };
+    let val = raw * scale + offset;
+    if (roundDigits !== null && roundDigits !== undefined) {
+      const f = Math.pow(10, roundDigits);
+      val = roundDigits === 0 ? Math.round(val) : Math.round(val * f) / f;
+    }
+    return { val, unit };
+  }
+
+  function decodeMode06Results(payloadBytes) {
+    const { ints } = _normalizeDataBytes(payloadBytes);
+    if (ints.length < 2 || ints[0] !== 0x46) {
+      return {
+        ok: false,
+        error: "Payload Modo 06 inválido (se esperaba encabezado 0x46)",
+        results: [],
+        supported_mids: [],
+      };
+    }
+
+    if (ints.length === 6 && [0x00, 0x20, 0x40, 0x60, 0x80, 0xA0, 0xC0, 0xE0].includes(ints[1])) {
+      const baseMid = ints[1];
+      const supportedMids = [];
+      for (let byteIdx = 0; byteIdx < 4; byteIdx++) {
+        const val = ints[2 + byteIdx];
+        for (let bit = 0; bit < 8; bit++) {
+          if (val & (1 << (7 - bit))) {
+            supportedMids.push((baseMid + byteIdx * 8 + bit + 1).toString(16).toUpperCase().padStart(2, "0"));
+          }
+        }
+      }
+      return { ok: true, supported_mids: supportedMids, results: [] };
+    }
+
+    const results = [];
+    for (let i = 1; i <= ints.length - 9; i += 9) {
+      const mid = ints[i];
+      const tid = ints[i + 1];
+      const uasid = ints[i + 2];
+      const rawVal = (ints[i + 3] << 8) | ints[i + 4];
+      const rawMin = (ints[i + 5] << 8) | ints[i + 6];
+      const rawMax = (ints[i + 7] << 8) | ints[i + 8];
+
+      const { val, unit } = _scaleMode06Value(rawVal, uasid);
+      const { val: minVal } = _scaleMode06Value(rawMin, uasid);
+      const { val: maxVal } = _scaleMode06Value(rawMax, uasid);
+      const midHex = mid.toString(16).toUpperCase().padStart(2, "0");
+      const tidHex = tid.toString(16).toUpperCase().padStart(2, "0");
+      const uasHex = uasid.toString(16).toUpperCase().padStart(2, "0");
+
+      results.push({
+        mid: midHex,
+        mid_label: MODE06_MID_LABELS[mid] || `Monitor 0x${midHex}`,
+        tid: tidHex,
+        tid_label: MODE06_TID_LABELS[tid] || `Test 0x${tidHex}`,
+        uasid: uasHex,
+        unit,
+        value: val,
+        min: minVal,
+        max: maxVal,
+        passed: val >= minVal && val <= maxVal,
+        raw_value: rawVal,
+        raw_min: rawMin,
+        raw_max: rawMax,
+      });
+    }
+    return { ok: true, results, supported_mids: [] };
+  }
+
+  function decodeMode09Cvn(payloadBytes) {
+    const { ints, hexs } = _normalizeDataBytes(payloadBytes);
+    if (ints.length < 6 || ints[0] !== 0x49 || ints[1] !== 0x06) {
+      return {
+        ok: false,
+        error: "Payload Modo 0906 inválido (se esperaba encabezado 49 06)",
+        cvns: [],
+        count: 0,
+      };
+    }
+
+    const remWithNodi = ints.length - 3;
+    const remNoNodi = ints.length - 2;
+    let start = 3;
+    if (remWithNodi >= 4 && (remWithNodi % 4 === 0 || (ints[2] > 0 && ints[2] * 4 <= remWithNodi))) {
+      start = 3;
+    } else if (remNoNodi >= 4 && remNoNodi % 4 === 0) {
+      start = 2;
+    }
+
+    const cvns = [];
+    for (let i = start; i <= hexs.length - 4; i += 4) {
+      cvns.push(hexs.slice(i, i + 4).join(""));
+    }
+    return { ok: true, cvns, count: cvns.length };
+  }
+
+  const MODE09_IPT_LABELS = [
+    ["OBDCOND", "OBD Monitoring Conditions Encountered"],
+    ["IGNCNTR", "Ignition Cycle Counter"],
+    ["CATCOMP1", "Catalyst Monitor Completion Counts B1"],
+    ["CATCOND1", "Catalyst Monitor Conditions Encountered B1"],
+    ["CATCOMP2", "Catalyst Monitor Completion Counts B2"],
+    ["CATCOND2", "Catalyst Monitor Conditions Encountered B2"],
+    ["O2SCOMP1", "O2 Sensor Monitor Completion Counts B1"],
+    ["O2SCOND1", "O2 Sensor Monitor Conditions Encountered B1"],
+    ["O2SCOMP2", "O2 Sensor Monitor Completion Counts B2"],
+    ["O2SCOND2", "O2 Sensor Monitor Conditions Encountered B2"],
+    ["EGRCOMP", "EGR / VVT Monitor Completion Counts"],
+    ["EGRCOND", "EGR / VVT Monitor Conditions Encountered"],
+    ["AIRCOMP", "Secondary Air Monitor Completion Counts"],
+    ["AIRCOND", "Secondary Air Monitor Conditions Encountered"],
+    ["EVAPCOMP", "EVAP Monitor Completion Counts"],
+    ["EVAPCOND", "EVAP Monitor Conditions Encountered"],
+    ["SO2SCOMP1", "Secondary O2 Sensor Completion Counts B1"],
+    ["SO2SCOND1", "Secondary O2 Sensor Conditions Encountered B1"],
+    ["SO2SCOMP2", "Secondary O2 Sensor Completion Counts B2"],
+    ["SO2SCOND2", "Secondary O2 Sensor Conditions Encountered B2"],
+  ];
+
+  function decodeMode09Ipt(payloadBytes) {
+    const { ints } = _normalizeDataBytes(payloadBytes);
+    if (ints.length < 5 || ints[0] !== 0x49 || ints[1] !== 0x08) {
+      return {
+        ok: false,
+        error: "Payload Modo 0908 inválido (se esperaba encabezado 49 08)",
+        nodi: 0,
+        counters: [],
+      };
+    }
+
+    const nodi = ints[2];
+    let data = ints.slice(3);
+    if (nodi > 0 && data.length >= nodi * 2) {
+      data = data.slice(0, nodi * 2);
+    }
+
+    const counters = [];
+    for (let idx = 0, i = 0; i <= data.length - 2; i += 2, idx++) {
+      const val = (data[i] << 8) | data[i + 1];
+      const [code, label] = idx < MODE09_IPT_LABELS.length
+        ? MODE09_IPT_LABELS[idx]
+        : [`IPT_${idx + 1}`, `IPT Counter ${idx + 1}`];
+      counters.push({ index: idx, code, label, value: val });
+    }
+    return { ok: true, nodi, counters };
   }
 
   function extractDataBytes(rawStr, expectedMode, expectedPidHex) {
@@ -193,7 +1513,6 @@
     const tokens = rawStr.replace(/[\r\n:]/g, " ").trim().split(/\s+/).filter((t) => /^[0-9A-Fa-f]{2}$/.test(t)).map((t) => t.toUpperCase());
     const idx = tokens.indexOf("49");
     if (idx === -1 || tokens[idx + 1] !== pidHex.toUpperCase()) return null;
-    // En Mode 09 ISO-TP: 49 <PID> <NDI> <ASCII bytes...>
     const payload = tokens.slice(idx + 3);
     let text = "";
     for (const hx of payload) {
@@ -203,14 +1522,1237 @@
     return text.trim() || null;
   }
 
+  const VEHICLE_PROFILES = [
+    {
+      id: "generic_diesel",
+      name: "Diésel Universal (SAE J1979-DA)",
+      engine: "Euro 5 / Euro 6 Estándar",
+      description: "Modo 01 estándar con PIDs universales de temperatura EGT y presión diferencial.",
+      dpf: {
+        egt_sensor_ids: ["017C_IN", "017C_OUT", "0178"],
+        dp_sensor_id: "017A",
+        soot_sensor_id: "018C",
+        temp_preheat: 450,
+        temp_regen_active: 550,
+        temp_critical: 750,
+        dp_idle_warn: 20,
+        dp_load_warn: 80,
+      },
+    },
+    {
+      id: "ssangyong_d22dtr",
+      name: "SsangYong 2.2 e-XDi (D22DTR)",
+      engine: "Musso / Rexton 2.2 (Delphi DCM6.2AP)",
+      description: "Perfil optimizado para motor D22DTR. Calibrado para EGT pre-DOC y DPF Delta-P.",
+      dpf: {
+        egt_sensor_ids: ["017C_IN", "017C_OUT", "0178"],
+        dp_sensor_id: "017A",
+        soot_sensor_id: "018C",
+        temp_preheat: 480,
+        temp_regen_active: 570,
+        temp_critical: 780,
+        dp_idle_warn: 18,
+        dp_load_warn: 90,
+      },
+    },
+  ];
+
+  class DpfRegenMonitor {
+    constructor() {
+      this.state = "INACTIVE";
+      this.regenStartTs = null;
+      this.lastStateChangeTs = Date.now();
+      this.activeDurationSec = 0;
+    }
+
+    evaluate(profile, latestTelemetry = {}) {
+      const p = profile?.dpf || VEHICLE_PROFILES[0].dpf;
+
+      let egt = null;
+      let egtSensorName = "EGT";
+      for (const sid of p.egt_sensor_ids) {
+        if (latestTelemetry[sid] && typeof latestTelemetry[sid].value === "number") {
+          egt = latestTelemetry[sid].value;
+          const sMeta = SENSOR_CATALOG.find((x) => x.id === sid);
+          if (sMeta) egtSensorName = sMeta.short;
+          break;
+        }
+      }
+
+      const dpEntry = latestTelemetry[p.dp_sensor_id];
+      const dp = dpEntry && typeof dpEntry.value === "number" ? dpEntry.value : null;
+
+      const sootEntry = latestTelemetry[p.soot_sensor_id];
+      const soot = sootEntry && typeof sootEntry.value === "number" ? sootEntry.value : null;
+
+      if (egt === null) {
+        return {
+          state: "NO_DATA",
+          label: "Esperando sensores EGT...",
+          badgeCls: "bg-slate-800 text-slate-400 border-slate-700",
+          barColor: "bg-slate-600",
+          advice: "Conecte el vehículo para leer sensores térmicos de escape.",
+          egt: null,
+          dp,
+          soot,
+          egtSensorName,
+          activeDurationSec: 0,
+          egtProgress: 0,
+          tempRegenThreshold: p.temp_regen_active,
+          isRegenerating: false,
+        };
+      }
+
+      const now = Date.now();
+      let newState = this.state;
+
+      if (egt >= (p.temp_regen_active || 550)) {
+        newState = "REGENERATING";
+        if (this.state !== "REGENERATING") {
+          this.regenStartTs = now;
+        }
+      } else if (egt >= (p.temp_preheat || 450)) {
+        newState = this.state === "REGENERATING" ? "COOLING" : "PREHEATING";
+      } else {
+        newState = "INACTIVE";
+        this.regenStartTs = null;
+      }
+
+      if (newState !== this.state) {
+        this.state = newState;
+        this.lastStateChangeTs = now;
+      }
+
+      if (this.state === "REGENERATING" && this.regenStartTs) {
+        this.activeDurationSec = Math.round((now - this.regenStartTs) / 1000);
+      } else {
+        this.activeDurationSec = 0;
+      }
+
+      const egtProgress = Math.min(100, Math.max(0, Math.round(((egt - 150) / (p.temp_regen_active - 150)) * 100)));
+
+      const statesMeta = {
+        INACTIVE: {
+          label: "Inactivo (Régimen Estándar)",
+          icon: "⚪",
+          badgeCls: "bg-slate-900 border-slate-700 text-slate-300",
+          barColor: "bg-sky-400",
+          advice: "Temperaturas en rango estándar (<450°C). Sin post-inyección activa.",
+        },
+        PREHEATING: {
+          label: "Precalentamiento / Carga Alta",
+          icon: "🟡",
+          badgeCls: "bg-amber-950/60 border-amber-500/40 text-amber-300 animate-pulse",
+          barColor: "bg-amber-400",
+          advice: "Elevación de temperatura EGT (450-550°C). Posible ciclo en preparación.",
+        },
+        REGENERATING: {
+          label: "🔥 REGENERACIÓN ACTIVA EN PROGRESO",
+          icon: "🔴",
+          badgeCls: "bg-red-950/70 border-red-500 text-red-200 font-black animate-pulse",
+          barColor: "bg-red-500",
+          advice: "No apague el motor: la ECU está incinerando hollín a alta temperatura.",
+        },
+        COOLING: {
+          label: "Enfriamiento / Ciclo Concluido",
+          icon: "🟢",
+          badgeCls: "bg-emerald-950/60 border-emerald-500/40 text-emerald-300",
+          barColor: "bg-emerald-400",
+          advice: "Temperatura bajando post-regeneración. Monolito estabilizándose.",
+        },
+      };
+
+      const meta = statesMeta[this.state] || statesMeta.INACTIVE;
+
+      return {
+        state: this.state,
+        label: meta.label,
+        icon: meta.icon,
+        badgeCls: meta.badgeCls,
+        barColor: meta.barColor,
+        advice: meta.advice,
+        egt,
+        dp,
+        soot,
+        egtSensorName,
+        egtProgress,
+        activeDurationSec: this.activeDurationSec,
+        tempRegenThreshold: p.temp_regen_active,
+        isRegenerating: this.state === "REGENERATING",
+      };
+    }
+  }
+
+  // =========================================================================
+  // ProfileStore — Carga perfiles resueltos desde Backend SQLite o catalog.json
+  // =========================================================================
+  const LOCAL_CUSTOM_PROFILES_KEY = "obd2_local_custom_profiles";
+  const ACTIVE_VEHICLE_LS_KEY = "obd2_active_vehicle_slug";
+
+  const ProfileStore = {
+    vehicles: {},
+    categories: [...CATEGORIES],
+    activeSlug: "generic_obd2",
+    backendAvailable: false,
+    baseUrl: "",
+    initialized: false,
+
+    _readLocalOverrides() {
+      try {
+        return JSON.parse(localStorage.getItem(LOCAL_CUSTOM_PROFILES_KEY) || "{}");
+      } catch (_) {
+        return {};
+      }
+    },
+
+    _writeLocalOverrides(map) {
+      try {
+        localStorage.setItem(LOCAL_CUSTOM_PROFILES_KEY, JSON.stringify(map));
+      } catch (_) {}
+    },
+
+    async init(baseUrl = "") {
+      this.baseUrl = baseUrl || "";
+      let loadedFromBackend = false;
+
+      const sameOriginApi = typeof window !== "undefined" &&
+        window.location.protocol !== "file:" &&
+        !window.location.hostname.endsWith("github.io");
+      if (this.baseUrl || sameOriginApi) {
+        const prefix = this.baseUrl && !window.location.origin.startsWith(this.baseUrl) ? this.baseUrl : "";
+        try {
+          const listResp = await fetch(`${prefix}/api/vehicles`, { method: "GET" });
+          if (listResp.ok) {
+            const listData = await listResp.json();
+            if (listData && Array.isArray(listData.vehicles)) {
+              const resolvedMap = {};
+              await Promise.all(
+                listData.vehicles.map(async (v) => {
+                  try {
+                    const r = await fetch(`${prefix}/api/vehicles/${encodeURIComponent(v.slug)}`);
+                    if (r.ok) {
+                      const d = await r.json();
+                      if (d && d.vehicle) resolvedMap[v.slug] = d.vehicle;
+                    }
+                  } catch (_) {}
+                })
+              );
+              if (Object.keys(resolvedMap).length > 0) {
+                this.vehicles = resolvedMap;
+                this.activeSlug = listData.active_slug || Object.keys(resolvedMap)[0];
+                this.backendAvailable = true;
+                loadedFromBackend = true;
+              }
+            }
+          }
+        } catch (_) {
+          this.backendAvailable = false;
+        }
+      }
+
+      if (!loadedFromBackend) {
+        this.backendAvailable = false;
+        try {
+          const catResp = await fetch("./profiles/catalog.json");
+          if (catResp.ok) {
+            const cat = await catResp.json();
+            if (cat.categories && Array.isArray(cat.categories)) {
+              this.categories = cat.categories;
+            }
+            if (cat.nrc_descriptions) {
+              Object.assign(NRC_DESCRIPTIONS, cat.nrc_descriptions);
+            }
+            if (cat.dtc_descriptions) {
+              Object.assign(DTC_DESCRIPTIONS, cat.dtc_descriptions);
+            }
+            if (cat.vehicles) {
+              this.vehicles = { ...cat.vehicles };
+            }
+            const savedSlug = localStorage.getItem(ACTIVE_VEHICLE_LS_KEY);
+            this.activeSlug = (savedSlug && this.vehicles[savedSlug])
+              ? savedSlug
+              : (cat.active_vehicle_slug && this.vehicles[cat.active_vehicle_slug] ? cat.active_vehicle_slug : Object.keys(this.vehicles)[0]);
+          }
+        } catch (_) {}
+
+        // Combinar perfiles personalizados guardados offline
+        const localOverrides = this._readLocalOverrides();
+        for (const [slug, prof] of Object.entries(localOverrides)) {
+          this.vehicles[slug] = prof;
+        }
+        const savedSlug = localStorage.getItem(ACTIVE_VEHICLE_LS_KEY);
+        if (savedSlug && this.vehicles[savedSlug]) {
+          this.activeSlug = savedSlug;
+        }
+      }
+
+      this.initialized = true;
+      return this.getActiveVehicle();
+    },
+
+    listVehicles() {
+      return Object.values(this.vehicles).sort((a, b) => {
+        if (a.slug === this.activeSlug) return -1;
+        if (b.slug === this.activeSlug) return 1;
+        return (a.name || a.slug).localeCompare(b.name || b.slug);
+      });
+    },
+
+    getVehicle(slug) {
+      return this.vehicles[slug] || null;
+    },
+
+    getActiveVehicleSlug() {
+      return this.activeSlug;
+    },
+
+    getActiveVehicle() {
+      return this.vehicles[this.activeSlug] || Object.values(this.vehicles)[0] || null;
+    },
+
+    async setActiveVehicle(slug) {
+      if (!this.vehicles[slug]) return { ok: false, error: `Perfil '${slug}' no encontrado` };
+      this.activeSlug = slug;
+      try {
+        localStorage.setItem(ACTIVE_VEHICLE_LS_KEY, slug);
+      } catch (_) {}
+
+      if (this.backendAvailable) {
+        try {
+          const prefix = this.baseUrl && !window.location.origin.startsWith(this.baseUrl) ? this.baseUrl : "";
+          const resp = await fetch(`${prefix}/api/vehicles/select`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ slug }),
+          });
+          if (resp.ok) {
+            const detail = await fetch(`${prefix}/api/vehicles/${encodeURIComponent(slug)}`);
+            if (detail.ok) {
+              const d = await detail.json();
+              if (d?.vehicle) this.vehicles[slug] = d.vehicle;
+            }
+          }
+        } catch (_) {}
+      }
+      return { ok: true, vehicle: this.getActiveVehicle() };
+    },
+
+    getModules(slug = null) {
+      const v = this.getVehicle(slug || this.activeSlug);
+      return v?.modules || [];
+    },
+
+    getModule(code, slug = null) {
+      const target = String(code || "").toUpperCase();
+      return this.getModules(slug).find((m) => String(m.code).toUpperCase() === target) || null;
+    },
+
+    getSignals(slug = null) {
+      const v = this.getVehicle(slug || this.activeSlug);
+      return v?.signals || [];
+    },
+
+    getSignal(signalKey, slug = null) {
+      return this.getSignals(slug).find((s) => s.signal_key === signalKey) || null;
+    },
+
+    getFunctions(slug = null) {
+      const v = this.getVehicle(slug || this.activeSlug);
+      return v?.functions || [];
+    },
+
+    getFunction(code, slug = null) {
+      return this.getFunctions(slug).find((f) => f.code === code) || null;
+    },
+
+    vehicleHasDpf(vehicle = null) {
+      const v = vehicle || this.getActiveVehicle();
+      if (!v) return false;
+      if (v.fuel_type === "diesel") return true;
+      if (v.configs && v.configs.dpf) return true;
+      return (v.functions || []).some((f) => f.code && f.code.includes("aftertreatment"));
+    },
+
+    matchVehicleByVin(vin) {
+      const clean = String(vin || "").trim().toUpperCase();
+      if (!clean) return null;
+      const res = matchVehicleProfile(this.vehicles, { vin: clean });
+      if (res.confidence === "vin_pattern" && res.vehicle) return res.vehicle;
+      if (clean.includes("MUSSO")) return this.vehicles["ssangyong_musso_2022_d22dtr"] || null;
+      return null;
+    },
+
+    matchVehicleProfile(opts = {}) {
+      return matchVehicleProfile(this.vehicles, opts);
+    },
+
+    async refreshVehicle(slug) {
+      if (!this.backendAvailable) return this.getVehicle(slug);
+      try {
+        const prefix = this.baseUrl && !window.location.origin.startsWith(this.baseUrl) ? this.baseUrl : "";
+        const resp = await fetch(`${prefix}/api/vehicles/${encodeURIComponent(slug)}`);
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data?.vehicle) {
+            this.vehicles[slug] = data.vehicle;
+            return data.vehicle;
+          }
+        }
+      } catch (_) {}
+      return this.getVehicle(slug);
+    },
+
+    saveOfflineVehicle(vehicleObj) {
+      if (!vehicleObj || !vehicleObj.slug) return;
+      this.vehicles[vehicleObj.slug] = vehicleObj;
+      const overrides = this._readLocalOverrides();
+      overrides[vehicleObj.slug] = vehicleObj;
+      this._writeLocalOverrides(overrides);
+    },
+  };
+
+  function _resolveBusProtocol(moduleDef) {
+    if (!moduleDef) return "ATSP6";
+    const rawBp = String(moduleDef.bus_protocol || "").trim().toUpperCase();
+    if (BUS_PROTOCOLS[rawBp]) return rawBp;
+    const proto = String(moduleDef.protocol || "obd2_j1979").trim().toLowerCase();
+    const txId = String(moduleDef.tx_id || "").trim().toUpperCase();
+    const canBaud = Number(moduleDef.can_baud || 500);
+    if (["kwp2000_iso14230", "kwp2000", "iso9141", "iso9141_2"].includes(proto)) {
+      return ["iso9141", "iso9141_2"].includes(proto) ? "ATSP3" : "ATSP5";
+    }
+    if (txId.length === 8) {
+      return canBaud === 250 ? "ATSP9" : "ATSP7";
+    }
+    return canBaud === 250 ? "ATSP8" : "ATSP6";
+  }
+
+  function buildModuleSwitchCmds(moduleDef) {
+    if (!moduleDef) {
+      return ["ATSP6", "ATH1", "ATAL", "ATCAF1", "ATSH 7DF", "ATAR"];
+    }
+    const proto = String(moduleDef.protocol || "obd2_j1979").trim().toLowerCase();
+    let busProtocol = _resolveBusProtocol(moduleDef);
+    const isKwp = ["ATSP3", "ATSP4", "ATSP5"].includes(busProtocol) ||
+      ["kwp2000_iso14230", "kwp2000", "iso9141", "iso9141_2"].includes(proto);
+    const defaultTx = isKwp ? "10" : "7DF";
+    const txId = String(moduleDef.tx_id || defaultTx).trim().toUpperCase();
+    const rxId = String(moduleDef.rx_id || "").trim().toUpperCase();
+    const sessionCmd = String(moduleDef.session_cmd || "").trim().toUpperCase();
+
+    if (isKwp) {
+      const cmds = [busProtocol, "ATH1"];
+      if (txId.length === 2) {
+        cmds.push(`ATIIA ${txId}`);
+        if (busProtocol === "ATSP4" || busProtocol === "ATSP5") {
+          cmds.push(`ATSH 81${txId}F1`);
+        }
+      } else {
+        cmds.push(`ATSH ${txId}`);
+      }
+      cmds.push("ATSW 96");
+      if (busProtocol === "ATSP5") cmds.push("ATFI");
+      if (sessionCmd) cmds.push(sessionCmd);
+      return cmds;
+    }
+
+    if (txId.length === 8 || busProtocol === "ATSP7" || busProtocol === "ATSP9") {
+      if (busProtocol !== "ATSP7" && busProtocol !== "ATSP9") {
+        busProtocol = Number(moduleDef.can_baud || 500) === 250 ? "ATSP9" : "ATSP7";
+      }
+      const cmds = [busProtocol, "ATH1", "ATAL", "ATCAF1"];
+      if (txId.length === 8) {
+        cmds.push(`ATCP ${txId.slice(0, 2)}`);
+        cmds.push(`ATSH ${txId.slice(2)}`);
+      } else {
+        cmds.push(`ATSH ${txId}`);
+      }
+      if (rxId.length === 8 && txId !== "18DB33F1") {
+        cmds.push(`ATCRA ${rxId}`);
+      } else {
+        cmds.push("ATAR");
+      }
+      if (sessionCmd) cmds.push(sessionCmd);
+      return cmds;
+    }
+
+    const cmds = [busProtocol, "ATH1", "ATAL", "ATCAF1", `ATSH ${txId}`];
+    if (rxId && txId !== "7DF") {
+      cmds.push(`ATCRA ${rxId}`);
+    } else {
+      cmds.push("ATAR");
+    }
+    if (sessionCmd) cmds.push(sessionCmd);
+    return cmds;
+  }
+
+  function _decodeVinFromFrames(parsed) {
+    for (const frame of parsed?.frames || []) {
+      if (frame.is_negative) continue;
+      const p = frame.payload || [];
+      if (p.length > 3 && p[0] === "62" && p[1] === "F1" && p[2] === "90") {
+        const vin = p.slice(3).map((b) => parseInt(b, 16)).filter((c) => c >= 32 && c <= 126).map((c) => String.fromCharCode(c)).join("").trim();
+        if (vin) return vin;
+      }
+      if (p.length > 3 && p[0] === "49" && p[1] === "02") {
+        const vin = p.slice(3).map((b) => parseInt(b, 16)).filter((c) => c >= 32 && c <= 126).map((c) => String.fromCharCode(c)).join("").trim();
+        if (vin) return vin;
+      }
+      if (p.length > 2 && p[0] === "5A" && p[1] === "90") {
+        const vin = p.slice(2).map((b) => parseInt(b, 16)).filter((c) => c >= 32 && c <= 126).map((c) => String.fromCharCode(c)).join("").trim();
+        if (vin) return vin;
+      }
+    }
+    return null;
+  }
+
+  function _decodeAsciiDid(parsed, hi, lo) {
+    for (const frame of parsed?.frames || []) {
+      if (frame.is_negative) continue;
+      const p = frame.payload || [];
+      if (p.length > 3 && p[0] === "62" && p[1] === hi.toUpperCase() && p[2] === lo.toUpperCase()) {
+        const txt = p.slice(3).map((b) => parseInt(b, 16)).filter((c) => c >= 32 && c <= 126).map((c) => String.fromCharCode(c)).join("").trim();
+        if (txt) return txt;
+      }
+    }
+    return null;
+  }
+
+  function _decodeKwpIdent(parsed, optionHex) {
+    const opt = optionHex.toUpperCase();
+    for (const frame of parsed?.frames || []) {
+      if (frame.is_negative) continue;
+      const p = frame.payload || [];
+      if (p.length > 2 && p[0] === "5A" && p[1] === opt) {
+        const txt = p.slice(2).map((b) => parseInt(b, 16)).filter((c) => c >= 32 && c <= 126).map((c) => String.fromCharCode(c)).join("").trim();
+        if (txt) return txt;
+        return p.slice(2).join(" ");
+      }
+    }
+    return null;
+  }
+
+  function _suggestModuleCode(txId, rxId = null, systemName = null, partNumber = null) {
+    const tx = String(txId || "").trim().toUpperCase();
+    const combined = `${systemName || ""} ${partNumber || ""}`.toUpperCase();
+    if (["7E0", "7DF", "18DA00F1", "18DA10F1", "10"].includes(tx)) return "ECM";
+    if (["7E1", "18DA18F1", "11"].includes(tx)) return "TCM";
+    if (combined.includes("ABS") || combined.includes("ESP") || ["7D0", "760", "18DA28F1", "28"].includes(tx)) return "ABS";
+    if (combined.includes("BCM") || combined.includes("BODY") || ["726", "740", "18DA40F1", "40"].includes(tx)) return "BCM";
+    if (combined.includes("IPC") || combined.includes("CLUSTER") || ["720", "7C0"].includes(tx)) return "IPC";
+    if (combined.includes("EPS") || combined.includes("STEER") || ["730", "18DA30F1"].includes(tx)) return "EPS";
+    if (combined.includes("SRS") || combined.includes("AIRBAG") || ["750", "18DA50F1"].includes(tx)) return "SRS";
+    if (combined.includes("HVAC") || tx === "7A0") return "HVAC";
+    return tx ? `ECU_${tx}` : "ECU";
+  }
+
+  async function discoverEcus(transactFn, scanMode = "powertrain_11bit", busProtocol = null, timeoutMs = 400) {
+    let mode = String(scanMode || "powertrain_11bit").trim().toLowerCase();
+    let effTimeout = timeoutMs;
+    if (typeof scanMode === "number") {
+      effTimeout = scanMode;
+      mode = "powertrain_11bit";
+    }
+    const rawBp = String(busProtocol || "").trim().toUpperCase();
+    let effBp = BUS_PROTOCOLS[rawBp] ? rawBp : null;
+    if (!effBp) {
+      if (mode === "can_29bit") effBp = "ATSP7";
+      else if (mode === "kwp2000_legacy") effBp = "ATSP5";
+      else effBp = "ATSP6";
+    }
+
+    const rawLogs = [];
+    const atstUnits = Math.max(0x10, Math.min(0xff, Math.round(Number(effTimeout || 400) / 4)));
+    const atstCmd = mode === "full_11bit_700_7ff"
+      ? "ATST19"
+      : `ATST${atstUnits.toString(16).toUpperCase().padStart(2, "0")}`;
+
+    const runCmd = async (cmd, ctx = {}) => {
+      const raw = await transactFn(cmd, effTimeout, ctx);
+      const parsed = parseElmFrames(raw);
+      rawLogs.push({
+        cmd,
+        raw,
+        frames: parsed.frames.map((f) => ({
+          rx_id: f.rx_id,
+          payload: f.payload,
+          is_negative: f.is_negative,
+          nrc: f.nrc,
+        })),
+        errors: parsed.errors,
+      });
+      return { raw, parsed };
+    };
+
+    const ecusByKey = {};
+    let broadcastVin = null;
+
+    const upsertFound = ({ txId, rxId, frames, protoName, vin = null, partNum = null, sysName = null, obd0902 = false }) => {
+      if (vin && !broadcastVin) broadcastVin = vin;
+      const key = `${txId}->${rxId}`;
+      const existing = ecusByKey[key] || ecusByKey[`7DF->${rxId}`] || ecusByKey[`18DB33F1->${rxId}`] || {};
+      if (key !== `7DF->${rxId}`) delete ecusByKey[`7DF->${rxId}`];
+      if (key !== `18DB33F1->${rxId}`) delete ecusByKey[`18DB33F1->${rxId}`];
+
+      const supportsUds = Boolean(existing.supports_uds) || (protoName !== "kwp2000_iso14230" && frames.length > 0);
+      const nrcs = [...(existing.nrcs || []), ...frames.filter((f) => f.is_negative && f.nrc).map((f) => f.nrc)];
+      const effVin = vin || existing.vin || broadcastVin || null;
+      const effPart = partNum || existing.part_number || null;
+      const effSys = sysName || existing.system_name || null;
+      const code = _suggestModuleCode(txId, rxId, effSys, effPart);
+      const modName = effSys || (effPart ? `${code} (${effPart})` : `Módulo ${code}`);
+
+      ecusByKey[key] = {
+        bus_protocol: effBp,
+        protocol: protoName,
+        tx_id: txId,
+        rx_id: rxId,
+        suggested_code: code,
+        name: modName,
+        vin: effVin,
+        part_number: effPart,
+        system_name: effSys,
+        discovery_status: "discovered",
+        supports_obd2_0902: Boolean(existing.supports_obd2_0902 || obd0902),
+        supports_uds: protoName !== "kwp2000_iso14230" ? supportsUds : false,
+        nrcs,
+      };
+    };
+
+    try {
+      if (mode === "kwp2000_legacy") {
+        for (const sc of [effBp, "ATH1", atstCmd, "ATSW 96"]) {
+          await runCmd(sc, { module_code: "DISCOVERY", tx_id: "10", rx_id: "" });
+        }
+        for (const addr of _KWP2000_TARGET_ADDRS) {
+          const ctx = { module_code: `ECU_${addr}`, tx_id: addr, rx_id: addr };
+          await runCmd(`ATIIA ${addr}`, ctx);
+          if (effBp === "ATSP4" || effBp === "ATSP5") {
+            await runCmd(`ATSH 81${addr}F1`, ctx);
+          }
+          if (effBp === "ATSP5") {
+            await runCmd("ATFI", ctx);
+          }
+          const { parsed: pId } = await runCmd("1A80", ctx);
+          const { parsed: pVin } = await runCmd("1A90", ctx);
+          const allFrames = [...pId.frames, ...pVin.frames];
+          if (!allFrames.length) continue;
+
+          const respRx = (allFrames.find((f) => f.rx_id && f.rx_id !== "DEFAULT") || {}).rx_id || addr;
+          const vin = _decodeVinFromFrames(pVin);
+          const partNum = _decodeKwpIdent(pId, "80");
+          upsertFound({
+            txId: addr,
+            rxId: respRx,
+            frames: allFrames,
+            protoName: "kwp2000_iso14230",
+            vin,
+            partNum,
+            sysName: partNum,
+          });
+        }
+      } else if (mode === "can_29bit") {
+        for (const sc of [effBp, "ATH1", "ATAL", "ATCAF1", atstCmd, "ATCP 18", "ATSH DB33F1", "ATAR"]) {
+          await runCmd(sc, { module_code: "DISCOVERY", tx_id: "18DB33F1", rx_id: "" });
+        }
+        const { parsed: p0902 } = await runCmd("0902", { module_code: "DISCOVERY", tx_id: "18DB33F1", rx_id: "" });
+        broadcastVin = _decodeVinFromFrames(p0902);
+        for (const frame of p0902.frames) {
+          const rxId = frame.rx_id;
+          if (!rxId || rxId === "DEFAULT") continue;
+          const inferredTx = (rxId.length === 8 && rxId.startsWith("18DAF1")) ? `18DA${rxId.slice(6, 8)}F1` : "18DB33F1";
+          upsertFound({
+            txId: inferredTx,
+            rxId,
+            frames: [frame],
+            protoName: "obd2_j1979",
+            vin: broadcastVin,
+            obd0902: !frame.is_negative,
+          });
+        }
+
+        for (const ecuId of _CAN_29BIT_ECU_IDS) {
+          const txId = `18DA${ecuId}F1`;
+          const ctx = { module_code: `ECU_${txId}`, tx_id: txId, rx_id: "" };
+          await runCmd("ATCP 18", ctx);
+          await runCmd(`ATSH DA${ecuId}F1`, ctx);
+          await runCmd("ATAR", ctx);
+
+          const { parsed: pSess } = await runCmd("1001", ctx);
+          let pPart = { frames: [] };
+          if (!pSess.frames.length) {
+            pPart = (await runCmd("22F187", ctx)).parsed;
+            if (!pPart.frames.length) continue;
+          }
+          const { parsed: pVin } = await runCmd("22F190", ctx);
+          if (pSess.frames.length) pPart = (await runCmd("22F187", ctx)).parsed;
+          const { parsed: pSys } = await runCmd("22F197", ctx);
+
+          const allFrames = [...pSess.frames, ...pVin.frames, ...pPart.frames, ...pSys.frames];
+          const respRx = (allFrames.find((f) => f.rx_id && f.rx_id !== "DEFAULT") || {}).rx_id || `18DAF1${ecuId}`;
+          upsertFound({
+            txId,
+            rxId: respRx,
+            frames: allFrames,
+            protoName: "uds_iso14229",
+            vin: _decodeVinFromFrames(pVin) || broadcastVin,
+            partNum: _decodeAsciiDid(pPart, "F1", "87"),
+            sysName: _decodeAsciiDid(pSys, "F1", "97"),
+          });
+        }
+      } else {
+        for (const sc of [effBp, "ATH1", "ATAL", "ATCAF1", atstCmd, "ATSH 7DF", "ATAR"]) {
+          await runCmd(sc, { module_code: "DISCOVERY", tx_id: "7DF", rx_id: "" });
+        }
+        const { parsed: p0902 } = await runCmd("0902", { module_code: "DISCOVERY", tx_id: "7DF", rx_id: "" });
+        broadcastVin = _decodeVinFromFrames(p0902);
+        for (const frame of p0902.frames) {
+          const rxId = frame.rx_id;
+          if (!rxId || rxId === "DEFAULT") continue;
+          const inferredTx = (rxId.length === 3 && rxId.startsWith("7E"))
+            ? (parseInt(rxId, 16) - 8).toString(16).toUpperCase().padStart(3, "0")
+            : "7DF";
+          upsertFound({
+            txId: inferredTx,
+            rxId,
+            frames: [frame],
+            protoName: "obd2_j1979",
+            vin: broadcastVin,
+            obd0902: !frame.is_negative,
+          });
+        }
+
+        let probeTxIds;
+        if (mode === "full_11bit_700_7ff") {
+          probeTxIds = [];
+          for (let cid = 0x700; cid <= 0x7ff; cid++) {
+            if (cid !== 0x7df) probeTxIds.push(cid.toString(16).toUpperCase().padStart(3, "0"));
+          }
+        } else if (mode === "standard_can_11bit") {
+          probeTxIds = [
+            ...Array.from({ length: 8 }, (_, i) => `7E${i.toString(16).toUpperCase()}`),
+            ..._STANDARD_CAN_11BIT_EXTRA,
+          ];
+        } else {
+          probeTxIds = Array.from({ length: 8 }, (_, i) => `7E${i.toString(16).toUpperCase()}`);
+        }
+
+        for (const txId of probeTxIds) {
+          const ctx = { module_code: `ECU_${txId}`, tx_id: txId, rx_id: "" };
+          await runCmd(`ATSH ${txId}`, ctx);
+          await runCmd("ATAR", ctx);
+
+          const { parsed: pSess } = await runCmd("1001", ctx);
+          let pVin = { frames: [] };
+          let pPart = { frames: [] };
+          let pSys = { frames: [] };
+          if (mode === "full_11bit_700_7ff") {
+            if (!pSess.frames.length) continue;
+            pVin = (await runCmd("22F190", ctx)).parsed;
+            pPart = (await runCmd("22F187", ctx)).parsed;
+            pSys = (await runCmd("22F197", ctx)).parsed;
+          } else if (!pSess.frames.length) {
+            pPart = (await runCmd("22F187", ctx)).parsed;
+            if (!pPart.frames.length) continue;
+            pVin = (await runCmd("22F190", ctx)).parsed;
+            pSys = (await runCmd("22F197", ctx)).parsed;
+          } else {
+            pVin = (await runCmd("22F190", ctx)).parsed;
+            pPart = (await runCmd("22F187", ctx)).parsed;
+            pSys = (await runCmd("22F197", ctx)).parsed;
+          }
+
+          const allFrames = [...pSess.frames, ...pVin.frames, ...pPart.frames, ...pSys.frames];
+          if (!allFrames.length) continue;
+
+          const defaultRx = (parseInt(txId, 16) + 8).toString(16).toUpperCase().padStart(3, "0");
+          const respRx = (allFrames.find((f) => f.rx_id && f.rx_id !== "DEFAULT") || {}).rx_id || defaultRx;
+          upsertFound({
+            txId,
+            rxId: respRx,
+            frames: allFrames,
+            protoName: "uds_iso14229",
+            vin: _decodeVinFromFrames(pVin) || broadcastVin,
+            partNum: _decodeAsciiDid(pPart, "F1", "87"),
+            sysName: _decodeAsciiDid(pSys, "F1", "97"),
+          });
+        }
+      }
+    } finally {
+      if (mode === "full_11bit_700_7ff") {
+        await runCmd("ATST32", { module_code: "DISCOVERY", tx_id: "7DF", rx_id: "" });
+      }
+      if (mode === "can_29bit") {
+        await runCmd("ATCP 18", { module_code: "ECM", tx_id: "18DB33F1", rx_id: "" });
+        await runCmd("ATSH DB33F1", { module_code: "ECM", tx_id: "18DB33F1", rx_id: "" });
+        await runCmd("ATAR", { module_code: "ECM", tx_id: "18DB33F1", rx_id: "" });
+      } else if (mode !== "kwp2000_legacy") {
+        await runCmd("ATSH 7DF", { module_code: "ECM", tx_id: "7DF", rx_id: "" });
+        await runCmd("ATAR", { module_code: "ECM", tx_id: "7DF", rx_id: "" });
+      }
+    }
+
+    const ecus = Object.values(ecusByKey).sort((a, b) =>
+      a.rx_id.localeCompare(b.rx_id) || a.tx_id.localeCompare(b.tx_id)
+    );
+    const topVin = broadcastVin || (ecus.find((e) => e.vin)?.vin || null);
+
+    return {
+      ok: true,
+      scan_mode: mode,
+      bus_protocol: effBp,
+      ecus,
+      vin: topVin,
+      raw_logs: rawLogs,
+    };
+  }
+
+  function _parseDidHex(val) {
+    if (typeof val === "number" && Number.isInteger(val) && val >= 0 && val <= 0xffff) {
+      return val;
+    }
+    let s = String(val || "").trim().toUpperCase();
+    if (s.startsWith("0X")) s = s.slice(2);
+    if (s.startsWith("22") && s.length === 6) s = s.slice(2);
+    if (!/^[0-9A-F]{1,4}$/.test(s)) return null;
+    return parseInt(s, 16);
+  }
+
+  async function readEcuIdentSheet(transactFn, moduleDef = null, didList = null, sessionCmd = null, timeoutMs = 400) {
+    const effMod = moduleDef ? { ...moduleDef } : {};
+    if (sessionCmd !== null && sessionCmd !== undefined) {
+      const scClean = String(sessionCmd).trim().toUpperCase();
+      if (scClean) effMod.session_cmd = scClean;
+      else delete effMod.session_cmd;
+    }
+
+    const switchCmds = buildModuleSwitchCmds(Object.keys(effMod).length ? effMod : null);
+    const ctx = {
+      module_code: effMod.code || "ECM",
+      tx_id: effMod.tx_id || "7DF",
+      rx_id: effMod.rx_id || "",
+    };
+    const rawLogs = [];
+    const switchLogs = [];
+
+    const runLogged = async (cmd) => {
+      const raw = await transactFn(cmd, timeoutMs, ctx);
+      const parsed = parseElmFrames(raw);
+      rawLogs.push({
+        cmd,
+        raw,
+        frames: parsed.frames.map((f) => ({
+          rx_id: f.rx_id,
+          payload: f.payload,
+          is_negative: f.is_negative,
+          nrc: f.nrc,
+        })),
+        errors: parsed.errors,
+      });
+      return { raw, parsed };
+    };
+
+    for (const sc of switchCmds) {
+      const { raw } = await runLogged(sc);
+      switchLogs.push({ cmd: sc, raw });
+    }
+
+    const targetDids = (didList || Object.keys(ISO14229_IDENT_DIDS))
+      .map(_parseDidHex)
+      .filter((d) => d !== null)
+      .map((d) => d.toString(16).toUpperCase().padStart(4, "0"));
+
+    const dids = [];
+    const values = {};
+    let supportedCount = 0;
+    let unsupportedCount = 0;
+
+    for (const did of targetDids) {
+      const hi = did.slice(0, 2);
+      const lo = did.slice(2);
+      const meta = ISO14229_IDENT_DIDS[did] || { did, label: `DID ${did}`, mode: "hex_or_ascii" };
+      const cmd = `22${did}`;
+      const { parsed } = await runLogged(cmd);
+
+      const posFrame = parsed.frames.find(
+        (f) => !f.is_negative && f.payload.length > 3 && f.payload[0] === "62" && f.payload[1] === hi && f.payload[2] === lo
+      );
+      if (posFrame) {
+        const dataHex = posFrame.payload.slice(3);
+        const decodedVal = _decodeIdentDidValue(dataHex, meta.mode || "hex_or_ascii");
+        supportedCount++;
+        if (decodedVal !== null && decodedVal !== undefined) values[did] = decodedVal;
+        dids.push({
+          did,
+          command: cmd,
+          label: meta.label,
+          mode: meta.mode || "hex_or_ascii",
+          ok: true,
+          value: decodedVal,
+          raw_hex: dataHex.join(" "),
+          byte_length: dataHex.length,
+          rx_id: posFrame.rx_id,
+          nrc: null,
+          error: null,
+        });
+      } else {
+        unsupportedCount++;
+        const negFrame = parsed.frames.find((f) => f.is_negative && f.nrc);
+        const nrc = negFrame?.nrc || null;
+        const errMsg = nrc
+          ? `NRC 0x${nrc.nrc}: ${nrc.description}`
+          : (parsed.errors.length ? parsed.errors.join(", ") : "Sin respuesta");
+        dids.push({
+          did,
+          command: cmd,
+          label: meta.label,
+          mode: meta.mode || "hex_or_ascii",
+          ok: false,
+          value: null,
+          raw_hex: "",
+          byte_length: 0,
+          rx_id: negFrame?.rx_id || null,
+          nrc,
+          error: errMsg,
+        });
+      }
+    }
+
+    return {
+      ok: true,
+      module: Object.keys(effMod).length ? effMod : null,
+      dids,
+      values,
+      supported_count: supportedCount,
+      unsupported_count: unsupportedCount,
+      switch_logs: switchLogs,
+      raw_logs: rawLogs,
+    };
+  }
+
+  async function sweepUdsDids(
+    transactFn,
+    moduleDef = null,
+    startDidOrOpts = "F180",
+    endDid = "F19F",
+    delayMs = 40,
+    maxCount = 256,
+    sessionCmd = null,
+    timeoutMs = 400
+  ) {
+    let startDid = startDidOrOpts;
+    let effEndDid = endDid;
+    let effDelayMs = delayMs;
+    let effMaxCount = maxCount;
+    let effSessionCmd = sessionCmd;
+    let effTimeoutMs = timeoutMs;
+    if (startDidOrOpts && typeof startDidOrOpts === "object") {
+      startDid = startDidOrOpts.start_did ?? startDidOrOpts.startDid ?? "F180";
+      effEndDid = startDidOrOpts.end_did ?? startDidOrOpts.endDid ?? "F19F";
+      effDelayMs = startDidOrOpts.delay_ms ?? startDidOrOpts.delayMs ?? 40;
+      effMaxCount = startDidOrOpts.max_count ?? startDidOrOpts.maxCount ?? 256;
+      effSessionCmd = startDidOrOpts.session_cmd ?? startDidOrOpts.sessionCmd ?? null;
+      effTimeoutMs = startDidOrOpts.timeout_ms ?? startDidOrOpts.timeoutMs ?? 400;
+    }
+
+    const startInt = _parseDidHex(startDid);
+    const endInt = _parseDidHex(effEndDid);
+    if (startInt === null || endInt === null) {
+      return {
+        ok: false,
+        error: "Rango de DID inválido: use hexadecimal de 4 dígitos (0000..FFFF).",
+        hits: [],
+        nrc_responses: [],
+      };
+    }
+    if (startInt < 0 || endInt > 0xffff || startInt > endInt) {
+      return {
+        ok: false,
+        error: `Rango inválido: ${startInt.toString(16).toUpperCase().padStart(4, "0")}..${endInt.toString(16).toUpperCase().padStart(4, "0")} (debe cumplir 0000 <= start <= end <= FFFF).`,
+        hits: [],
+        nrc_responses: [],
+      };
+    }
+
+    const reqMax = parseInt(effMaxCount ?? 256, 10);
+    if (Number.isNaN(reqMax) || reqMax <= 0) {
+      return { ok: false, error: "max_count debe ser mayor que 0.", hits: [], nrc_responses: [] };
+    }
+    const cappedMax = Math.min(256, reqMax);
+    const cleanDelayMs = Math.max(0, Number(effDelayMs ?? 40));
+
+    const totalRequested = endInt - startInt + 1;
+    const truncated = totalRequested > cappedMax;
+    const cappedEndInt = Math.min(endInt, startInt + cappedMax - 1);
+
+    const effMod = moduleDef ? { ...moduleDef } : {};
+    if (effSessionCmd !== null && effSessionCmd !== undefined) {
+      const scClean = String(effSessionCmd).trim().toUpperCase();
+      if (scClean) effMod.session_cmd = scClean;
+      else delete effMod.session_cmd;
+    }
+
+    const switchCmds = buildModuleSwitchCmds(Object.keys(effMod).length ? effMod : null);
+    const ctx = {
+      module_code: effMod.code || "ECM",
+      tx_id: effMod.tx_id || "7DF",
+      rx_id: effMod.rx_id || "",
+    };
+    const rawLogs = [];
+    const switchLogs = [];
+
+    const runLogged = async (cmd) => {
+      const raw = await transactFn(cmd, effTimeoutMs, ctx);
+      const parsed = parseElmFrames(raw);
+      rawLogs.push({
+        cmd,
+        raw,
+        frames: parsed.frames.map((f) => ({
+          rx_id: f.rx_id,
+          payload: f.payload,
+          is_negative: f.is_negative,
+          nrc: f.nrc,
+        })),
+        errors: parsed.errors,
+      });
+      return { raw, parsed };
+    };
+
+    for (const sc of switchCmds) {
+      const { raw } = await runLogged(sc);
+      switchLogs.push({ cmd: sc, raw });
+    }
+
+    const hits = [];
+    const nrcResponses = [];
+    const nrcCounts = {};
+    let noDataCount = 0;
+
+    for (let didInt = startInt; didInt <= cappedEndInt; didInt++) {
+      if (didInt > startInt && cleanDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, cleanDelayMs));
+      }
+      const did = didInt.toString(16).toUpperCase().padStart(4, "0");
+      const hi = did.slice(0, 2);
+      const lo = did.slice(2);
+      const cmd = `22${did}`;
+      const { parsed } = await runLogged(cmd);
+
+      const posFrame = parsed.frames.find(
+        (f) => !f.is_negative && f.payload.length > 3 && f.payload[0] === "62" && f.payload[1] === hi && f.payload[2] === lo
+      );
+      if (posFrame) {
+        const dataHex = posFrame.payload.slice(3);
+        const meta = ISO14229_IDENT_DIDS[did];
+        hits.push({
+          did,
+          command: cmd,
+          rx_id: posFrame.rx_id,
+          payload_hex: dataHex.join(" "),
+          byte_length: dataHex.length,
+          ascii_preview: _formatAsciiPreview(dataHex),
+          known_label: meta ? meta.label : null,
+        });
+        continue;
+      }
+
+      const negFrame = parsed.frames.find((f) => f.is_negative && f.nrc);
+      if (negFrame) {
+        const nrcObj = negFrame.nrc;
+        nrcCounts[nrcObj.nrc] = (nrcCounts[nrcObj.nrc] || 0) + 1;
+        nrcResponses.push({
+          did,
+          command: cmd,
+          rx_id: negFrame.rx_id,
+          nrc: nrcObj.nrc,
+          description: nrcObj.description,
+        });
+      } else {
+        noDataCount++;
+      }
+    }
+
+    return {
+      ok: true,
+      start_did: startInt.toString(16).toUpperCase().padStart(4, "0"),
+      end_did: cappedEndInt.toString(16).toUpperCase().padStart(4, "0"),
+      requested_end_did: endInt.toString(16).toUpperCase().padStart(4, "0"),
+      truncated,
+      max_count: cappedMax,
+      delay_ms: cleanDelayMs,
+      scanned_count: cappedEndInt - startInt + 1,
+      hits,
+      hit_count: hits.length,
+      nrc_responses: nrcResponses,
+      nrc_count: nrcResponses.length,
+      nrc_counts: nrcCounts,
+      no_data_count: noDataCount,
+      switch_logs: switchLogs,
+      raw_logs: rawLogs,
+    };
+  }
+
+  const GASOLINE_FUEL_CODES = new Set([1, 2, 3, 5, 6, 7, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20, 21, 22, 23]);
+
+  function _parseFuelTypeCode(val) {
+    if (val === null || val === undefined || typeof val === "boolean") return null;
+    if (typeof val === "number") return Number.isFinite(val) ? val : null;
+    const s = String(val).trim();
+    if (!s) return null;
+    if (/^0x/i.test(s)) {
+      const n = parseInt(s, 16);
+      return Number.isNaN(n) ? null : n;
+    }
+    if (/^\d+$/.test(s)) return parseInt(s, 10);
+    if (/^[0-9A-Fa-f]{1,2}$/.test(s)) return parseInt(s, 16);
+    return null;
+  }
+
+  function _matchVinPattern(cleanVin, rawPattern) {
+    if (!cleanVin || !rawPattern) return null;
+    const tokens = Array.isArray(rawPattern) ? rawPattern : String(rawPattern).split(/[,;\s]+/);
+    let bestPat = null;
+    for (const tok of tokens) {
+      const pat = String(tok || "").trim().toUpperCase();
+      if (!pat) continue;
+      let matched = false;
+      if (pat.includes("*") || pat.includes("?")) {
+        const regexSrc = "^" + Array.from(pat).map((ch) => (ch === "*" ? ".*" : ch === "?" ? "." : ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join("");
+        matched = new RegExp(regexSrc).test(cleanVin);
+      } else {
+        matched = cleanVin.startsWith(pat);
+      }
+      if (matched && (!bestPat || pat.length > bestPat.length)) {
+        bestPat = pat;
+      }
+    }
+    return bestPat;
+  }
+
+  function matchVehicleProfile(profiles, optsOrVin = {}, fuelTypeCodeArg = null, ignitionTypeArg = null, supportedPidsArg = null) {
+    const opts = (optsOrVin && typeof optsOrVin === "object" && !Array.isArray(optsOrVin))
+      ? optsOrVin
+      : {
+          vin: optsOrVin,
+          fuelTypeCode: fuelTypeCodeArg,
+          ignitionType: ignitionTypeArg,
+          supportedPids: supportedPidsArg,
+        };
+    const vin = opts.vin ?? null;
+    const fuelTypeCode = opts.fuel_type_code ?? opts.fuelTypeCode ?? null;
+    const ignitionType = opts.ignition_type ?? opts.ignitionType ?? null;
+
+    const profileMap = {};
+    if (Array.isArray(profiles)) {
+      for (const p of profiles) {
+        if (p && typeof p === "object" && p.slug) profileMap[String(p.slug)] = p;
+      }
+    } else if (profiles && typeof profiles === "object") {
+      for (const [k, v] of Object.entries(profiles)) {
+        if (v && typeof v === "object") {
+          profileMap[String(k)] = v.slug ? v : { ...v, slug: String(k) };
+        }
+      }
+    }
+
+    const pickTarget = (preferredSlug, fallbackFuel = null) => {
+      if (profileMap[preferredSlug]) return [preferredSlug, profileMap[preferredSlug]];
+      if (fallbackFuel) {
+        for (const [s, p] of Object.entries(profileMap)) {
+          if (String(p.fuel_type || "").toLowerCase() === fallbackFuel) return [s, p];
+        }
+      }
+      if (profileMap["generic_obd2"]) return ["generic_obd2", profileMap["generic_obd2"]];
+      const firstSlug = Object.keys(profileMap)[0] || preferredSlug;
+      return [firstSlug, profileMap[firstSlug] || null];
+    };
+
+    const cleanVin = String(vin || "").trim().toUpperCase();
+    if (cleanVin) {
+      const candidates = [];
+      for (const [slug, prof] of Object.entries(profileMap)) {
+        const pat = _matchVinPattern(cleanVin, prof.vin_pattern);
+        if (pat) {
+          const isSpecific = slug.startsWith("generic_") ? 0 : 1;
+          candidates.push({ isSpecific, patLen: pat.length, slug, prof, pat });
+        }
+      }
+      if (candidates.length) {
+        candidates.sort((a, b) => (b.isSpecific - a.isSpecific) || (b.patLen - a.patLen) || a.slug.localeCompare(b.slug));
+        const best = candidates[0];
+        return {
+          slug: best.slug,
+          vehicle: best.prof,
+          confidence: "vin_pattern",
+          reason: `VIN '${cleanVin}' coincide con patrón '${best.pat}'`,
+          matched_pattern: best.pat,
+        };
+      }
+    }
+
+    const ftCode = _parseFuelTypeCode(fuelTypeCode);
+    if (ftCode !== null) {
+      if (ftCode === 4) {
+        const [slug, prof] = pickTarget("generic_diesel", "diesel");
+        return { slug, vehicle: prof, confidence: "fuel_type", reason: `PID 0151=${ftCode} (Diésel)`, matched_pattern: null };
+      }
+      if (GASOLINE_FUEL_CODES.has(ftCode)) {
+        const [slug, prof] = pickTarget("generic_gasoline", "gasoline");
+        return { slug, vehicle: prof, confidence: "fuel_type", reason: `PID 0151=${ftCode} (Gasolina/Spark)`, matched_pattern: null };
+      }
+    }
+
+    const ign = String(ignitionType || "").trim().toLowerCase();
+    if (["compression", "diesel", "ci"].includes(ign)) {
+      const [slug, prof] = pickTarget("generic_diesel", "diesel");
+      return { slug, vehicle: prof, confidence: "ignition_type", reason: "PID 0101 encendido por compresión (Diésel)", matched_pattern: null };
+    }
+    if (["spark", "gasoline", "si"].includes(ign)) {
+      const [slug, prof] = pickTarget("generic_gasoline", "gasoline");
+      return { slug, vehicle: prof, confidence: "ignition_type", reason: "PID 0101 encendido por chispa (Gasolina)", matched_pattern: null };
+    }
+
+    const [slug, prof] = pickTarget("generic_obd2");
+    return {
+      slug,
+      vehicle: prof,
+      confidence: "fallback",
+      reason: "Sin coincidencia de VIN, combustible o encendido; usando perfil universal OBD-II",
+      matched_pattern: null,
+    };
+  }
+
   global.OBDCore = {
     CATEGORIES,
     SENSOR_CATALOG,
     CATALOG_BY_ID: Object.fromEntries(SENSOR_CATALOG.map((s) => [s.id, s])),
+    VEHICLE_PROFILES,
+    DTC_DESCRIPTIONS,
+    NRC_DESCRIPTIONS,
+    BUS_PROTOCOLS,
+    ISO14229_IDENT_DIDS,
+    DpfRegenMonitor,
     describeDtc,
+    describeNrc,
     decodeDtcPair,
     extractDataBytes,
     parseBitmaskPids,
     parseMode09Ascii,
+    parseElmFrames,
+    extractResponsePayload,
+    buildModuleSwitchCmds,
+    discoverEcus,
+    readEcuIdentSheet,
+    sweepUdsDids,
+    decodeSignal,
+    decodeUdsDtcs,
+    decodeUdsSnapshot,
+    decodeUdsExtendedData,
+    decodeImReadiness,
+    decodeMode06Results,
+    decodeMode09Cvn,
+    decodeMode09Ipt,
+    matchVehicleProfile,
+    ProfileStore,
   };
 })(window);

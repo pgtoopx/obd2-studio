@@ -1,9 +1,10 @@
-const CACHE_NAME = "obd2-studio-v4";
+const CACHE_NAME = "obd2-studio-v10";
 const ASSETS = [
   "./",
   "./index.html",
   "./manifest.json",
   "./icon.svg",
+  "./profiles/catalog.json",
   "./downloads/obd2-wifi-bridge.py",
   "./js/obd-core.js",
   "./js/storage.js",
