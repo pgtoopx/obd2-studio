@@ -1,0 +1,14 @@
+{
+  "appId": "com.obd2studio.app",
+  "appName": "OBD2 Studio",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https",
+    "allowNavigation": [
+      "obd2.cognifycl.online"
+    ]
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}
