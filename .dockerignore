@@ -1,0 +1,6 @@
+.git
+data/
+logs/
+__pycache__/
+*.pyc
+odd/
