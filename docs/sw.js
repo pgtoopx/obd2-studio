@@ -1,5 +1,5 @@
-const CACHE_NAME = "obd2-studio-v10";
-const ASSETS = [
+const CACHE_NAME = "obd2-studio-v11";
+const LOCAL_ASSETS = [
   "./",
   "./index.html",
   "./manifest.json",
@@ -10,12 +10,24 @@ const ASSETS = [
   "./js/storage.js",
   "./js/transports.js",
   "./js/app.js",
-  "https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"
+];
+const EXTERNAL_ASSETS = [
+  "https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js",
 ];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)).catch(() => {})
+    (async () => {
+      const cache = await caches.open(CACHE_NAME);
+      await cache.addAll(LOCAL_ASSETS);
+      for (const url of EXTERNAL_ASSETS) {
+        try {
+          await cache.add(url);
+        } catch (_) {
+          // Optional CDN asset; do not block offline installation of local assets
+        }
+      }
+    })()
   );
   self.skipWaiting();
 });

@@ -277,12 +277,18 @@
           </select>
           <span id="activeVehicleMeta" class="hidden md:inline text-[11px] font-mono text-slate-400 truncate"></span>
         </div>
-        <div class="flex items-center gap-1.5 shrink-0">
+        <div class="flex flex-wrap items-center gap-1.5 shrink-0">
           <button onclick="autoMatchVehicleByVin()" id="btnMatchVin" class="min-h-[40px] sm:min-h-[32px] px-3 py-1.5 sm:py-1 rounded-lg text-xs sm:text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 transition" title="Detectar vehículo/combustible automáticamente (VIN + 0151 + 0101)">
             🔍 Auto-Detectar
           </button>
-          <button onclick="openVehicleModal()" class="min-h-[40px] sm:min-h-[32px] px-3 py-1.5 sm:py-1 rounded-lg text-xs sm:text-[11px] font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition" title="Crear nuevo perfil o clonar el actual">
+          <button onclick="openVehicleProfileModal()" class="min-h-[40px] sm:min-h-[32px] px-3 py-1.5 sm:py-1 rounded-lg text-xs sm:text-[11px] font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition" title="Crear nuevo perfil o clonar el actual">
             + Clonar / Perfil
+          </button>
+          <button type="button" id="btnEditVehicle" onclick="openVehicleProfileModal(OBDCore.ProfileStore.getActiveVehicleSlug())" aria-label="Editar perfil de vehículo activo" class="min-h-[40px] sm:min-h-[32px] px-2.5 py-1.5 sm:py-1 rounded-lg text-xs sm:text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition" title="Editar perfil de vehículo activo">
+            ✏️ Editar
+          </button>
+          <button type="button" id="btnDeleteVehicle" onclick="deleteActiveVehicleProfile()" aria-label="Eliminar perfil de vehículo activo" class="min-h-[40px] sm:min-h-[32px] px-2.5 py-1.5 sm:py-1 rounded-lg text-xs sm:text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 transition" title="Eliminar perfil de vehículo activo">
+            🗑️ Eliminar
           </button>
         </div>
       </div>
@@ -438,10 +444,10 @@
           <div id="coolantMainCard" class="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between">
             <div class="flex justify-between items-start">
               <div>
-                <div class="text-xs text-slate-400 font-semibold uppercase tracking-wider">Temp. Refrigerante (ECT)</div>
-                <div class="text-[11px] text-slate-500 font-mono">PID 0105 • Alerta &ge; 96°C</div>
+                <div class="text-xs text-slate-300 font-semibold uppercase tracking-wider">Temp. Refrigerante (ECT)</div>
+                <div class="text-[11px] text-slate-400 font-mono">PID 0105 • Alerta &ge; 96°C</div>
               </div>
-              <span id="coolantStatusTag" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-400">--</span>
+              <span id="coolantStatusTag" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-300">--</span>
             </div>
             <div class="my-3 flex items-baseline justify-between">
               <div class="flex items-baseline gap-2">
@@ -454,7 +460,7 @@
               <div class="w-full h-3 bg-slate-800 rounded-full overflow-hidden flex">
                 <div id="coolantBar" class="h-full bg-sky-400 transition-all duration-300" style="width: 0%"></div>
               </div>
-              <div class="flex justify-between text-[10px] font-mono text-slate-500">
+              <div class="flex justify-between text-[11px] font-mono text-slate-400">
                 <span>0°C</span>
                 <span class="text-emerald-400">85°C (Óptimo)</span>
                 <span class="text-amber-400">96°C</span>
@@ -482,19 +488,30 @@
       </div>
 
       <!-- Telemetría de Motor, Admisión y Niveles -->
-      <div class="glass-card rounded-2xl p-4 sm:p-6 shadow-xl">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+      <div id="intakeTelemetryCard" class="glass-card rounded-2xl p-4 sm:p-6 shadow-xl">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
           <div>
             <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
               <span>🌀</span> Telemetría en Vivo de Motor, Admisión y Eléctrica
             </h2>
             <p class="text-xs text-slate-400">Registro Mín/Máx en tiempo real del preset activo y variables clave del tren motriz.</p>
           </div>
-          <div id="boostDeltaPill" class="self-start sm:self-auto px-3 py-1 rounded-full text-xs font-mono font-bold bg-slate-800 text-slate-300 border border-slate-700">
-            Boost Neto: -- bar
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" id="btnToggleEmptySkeletons" onclick="toggleEmptySkeletons()" class="hidden min-h-[36px] px-3 py-1 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition" aria-expanded="false">
+              Ver tarjetas en espera ▾
+            </button>
+            <div id="boostDeltaPill" class="self-start sm:self-auto px-3 py-1 rounded-full text-xs font-mono font-bold bg-slate-800 text-slate-300 border border-slate-700">
+              Boost Neto: -- bar
+            </div>
           </div>
         </div>
-        <div id="intakeLevelsGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3"></div>
+        <div id="intakeLevelsEmptyNote" class="hidden text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
+          <span>Las tarjetas de telemetría en espera están ocultas mientras no hay conexión activa.</span>
+          <button type="button" onclick="toggleEmptySkeletons()" class="text-sky-300 hover:underline font-semibold shrink-0">Mostrar</button>
+        </div>
+        <div id="intakeLevelsCollapseWrap">
+          <div id="intakeLevelsGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3"></div>
+        </div>
       </div>
 
       <!-- DPF & Regeneración Térmica (Contextual: visible solo en perfiles diésel / con postratamiento DPF) -->
@@ -507,12 +524,12 @@
             <p class="text-xs text-slate-400">Detección de regeneración térmica (EGT &ge; 550°C), presión diferencial y acumulación de hollín.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <div class="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1">
-              <span class="text-[11px] text-slate-400 font-medium">Calibración DPF:</span>
-              <select id="selDpfProfile" onchange="onDpfProfileChange(this.value)" class="bg-transparent text-xs text-sky-300 font-bold focus:outline-none cursor-pointer">
+            <div class="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5">
+              <label for="selDpfProfile" class="text-[11px] text-slate-300 font-medium">Calibración DPF:</label>
+              <select id="selDpfProfile" aria-label="Seleccionar calibración de perfil DPF" onchange="onDpfProfileChange(this.value)" class="bg-transparent text-base sm:text-xs text-sky-300 font-bold focus:outline-none cursor-pointer">
               </select>
             </div>
-            <button id="btnDemoDpfTrigger" onclick="toggleDemoDpfRegen()" class="hidden px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 transition" title="Simular disparo térmico de regeneración en modo Demo">
+            <button id="btnDemoDpfTrigger" onclick="toggleDemoDpfRegen()" class="hidden px-2.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 transition" title="Simular disparo térmico de regeneración en modo Demo">
               🧪 Simular Regeneración
             </button>
             <div id="dpfStatusBadge" class="px-3 py-1 rounded-full text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700 flex items-center gap-1.5">
@@ -525,10 +542,10 @@
           <div class="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between">
             <div class="flex justify-between items-start">
               <div>
-                <div class="text-xs text-slate-400 font-semibold uppercase tracking-wider">Temperatura DPF / Escape</div>
-                <div id="dpfEgtSource" class="text-[11px] text-slate-500 font-mono">Sensor: EGT Entrada (017C)</div>
+                <div class="text-xs text-slate-300 font-semibold uppercase tracking-wider">Temperatura DPF / Escape</div>
+                <div id="dpfEgtSource" class="text-[11px] text-slate-400 font-mono">Sensor: EGT Entrada (017C)</div>
               </div>
-              <span id="dpfEgtTag" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-400">--</span>
+              <span id="dpfEgtTag" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-300">--</span>
             </div>
             <div class="my-3 flex items-baseline justify-between">
               <div class="flex items-baseline gap-2">
@@ -537,7 +554,7 @@
               </div>
               <div class="text-right text-[11px] font-mono text-slate-400">
                 <div>Umbral Quemado: <strong id="dpfThresholdVal" class="text-amber-400">550°C</strong></div>
-                <div>Límite Crítico: <strong class="text-red-400">750°C</strong></div>
+                <div>Límite Crítico: <strong id="dpfCriticalVal" class="text-red-400">750°C</strong></div>
               </div>
             </div>
             <div>
@@ -553,10 +570,10 @@
           <div class="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between">
             <div class="flex justify-between items-start">
               <div>
-                <div class="text-xs text-slate-400 font-semibold uppercase tracking-wider">Presión Diferencial</div>
-                <div class="text-[11px] text-slate-500 font-mono">PID 017A • Delta-P</div>
+                <div class="text-xs text-slate-300 font-semibold uppercase tracking-wider">Presión Diferencial</div>
+                <div class="text-[11px] text-slate-400 font-mono">PID 017A • Delta-P</div>
               </div>
-              <span id="dpfDpTag" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-400">--</span>
+              <span id="dpfDpTag" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-300">--</span>
             </div>
             <div class="my-3 flex items-baseline gap-2">
               <span id="dpfDpVal" class="text-3xl sm:text-4xl font-black font-mono text-white">--</span>
@@ -572,21 +589,21 @@
           <div class="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between">
             <div class="flex justify-between items-start">
               <div>
-                <div class="text-xs text-slate-400 font-semibold uppercase tracking-wider">Masa de Hollín & Tiempo</div>
-                <div class="text-[11px] text-slate-500 font-mono">PID 018C • Acumulación</div>
+                <div class="text-xs text-slate-300 font-semibold uppercase tracking-wider">Masa de Hollín & Tiempo</div>
+                <div class="text-[11px] text-slate-400 font-mono">PID 018C • Acumulación</div>
               </div>
-              <span id="dpfSootTag" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-400">--</span>
+              <span id="dpfSootTag" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-300">--</span>
             </div>
             <div class="my-3 flex items-baseline justify-between">
               <div>
-                <div class="text-[10px] text-slate-500 uppercase font-mono">Hollín Estimado</div>
+                <div class="text-[11px] text-slate-400 uppercase font-mono">Hollín Estimado</div>
                 <div class="flex items-baseline gap-1">
                   <span id="dpfSootVal" class="text-2xl sm:text-3xl font-black font-mono text-white">--</span>
                   <span class="text-xs font-semibold text-slate-400">%</span>
                 </div>
               </div>
               <div class="text-right">
-                <div class="text-[10px] text-slate-500 uppercase font-mono">Tiempo Regenerando</div>
+                <div class="text-[11px] text-slate-400 uppercase font-mono">Tiempo Regenerando</div>
                 <div class="flex items-baseline gap-1 justify-end">
                   <span id="dpfDurationVal" class="text-2xl sm:text-3xl font-black font-mono text-amber-300">00:00</span>
                 </div>
@@ -626,17 +643,17 @@
             <p class="text-xs text-slate-400">Módulos CAN configurados para el vehículo activo con direccionamiento físico TX/RX y sesión UDS.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <select id="ecuScanModeSelect" aria-label="Modo de escaneo de módulos ECU" class="px-3 py-2 rounded-xl text-xs bg-slate-950 border border-slate-700 text-slate-200 font-semibold">
+            <select id="ecuScanModeSelect" aria-label="Modo de escaneo de módulos ECU" class="px-3 py-2 rounded-xl text-base sm:text-xs bg-slate-950 border border-slate-700 text-slate-200 font-semibold">
               <option value="powertrain_11bit">Tren Motriz 11-bit (7E0..7E7)</option>
               <option value="standard_can_11bit">CAN 11-bit Ampliado</option>
               <option value="full_11bit_700_7ff">Barrido 700..7FF</option>
               <option value="can_29bit">CAN 29-bit (18DAxxF1)</option>
               <option value="kwp2000_legacy">KWP2000 Legacy (ATSP5)</option>
             </select>
-            <button onclick="runEcuDiscovery()" id="btnDiscoverEcus" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition shadow">
+            <button onclick="runEcuDiscovery()" id="btnDiscoverEcus" class="min-h-[40px] sm:min-h-0 px-3.5 py-2 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition shadow">
               📡 Escanear Módulos (Discovery)
             </button>
-            <button onclick="openModuleModal()" class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
+            <button onclick="openModuleModal()" class="min-h-[40px] sm:min-h-0 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
               + Agregar Módulo
             </button>
           </div>
@@ -646,12 +663,14 @@
 
         <!-- Resultados de Discovery -->
         <div id="ecuDiscoveryPanel" class="hidden mt-4 p-4 rounded-2xl bg-slate-950/90 border border-sky-500/40 space-y-3">
-          <div class="flex items-center justify-between">
+          <div class="flex items-center justify-between gap-2">
             <div>
               <h3 class="text-sm font-bold text-sky-300">Resultado de Descubrimiento de Módulos ECU</h3>
               <p id="ecuDiscoverySummary" class="text-xs text-slate-400 font-mono"></p>
             </div>
-            <button onclick="document.getElementById('ecuDiscoveryPanel').classList.add('hidden')" class="text-slate-400 hover:text-white text-lg">&times;</button>
+            <button type="button" onclick="document.getElementById('ecuDiscoveryPanel').classList.add('hidden')" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
+              <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
           </div>
           <div id="ecuDiscoveryList" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
         </div>
@@ -680,7 +699,7 @@
             <p class="text-xs text-slate-400">Monitores de emisiones (0101 / 0141), combustible (0151), historial post-borrado (0121 / 0130 / 0131 / 014D / 014E), pruebas Modo 06 y CVN/IPT (0906 / 0908).</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <button onclick="runReadinessScan()" id="btnRunReadiness" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow">
+            <button onclick="runReadinessScan()" id="btnRunReadiness" class="min-h-[40px] sm:min-h-0 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow">
               🔍 Escanear Readiness &amp; Modo 06
             </button>
           </div>
@@ -694,12 +713,14 @@
 
       <!-- Resultados de Ejecución UDS / Scanner -->
       <div id="functionExecPanel" class="hidden glass-card rounded-2xl p-4 sm:p-6 shadow-xl border-t-2 border-t-sky-500/60 space-y-3">
-        <div class="flex items-center justify-between">
+        <div class="flex items-center justify-between gap-2">
           <div>
             <h3 id="functionExecTitle" class="text-sm sm:text-base font-bold text-white">Resultado de Ejecución</h3>
             <p id="functionExecSubtitle" class="text-xs text-slate-400 font-mono"></p>
           </div>
-          <button onclick="document.getElementById('functionExecPanel').classList.add('hidden')" class="text-slate-400 hover:text-white text-lg">&times;</button>
+          <button type="button" onclick="document.getElementById('functionExecPanel').classList.add('hidden')" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
+            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
         </div>
         <div id="functionExecContent" class="space-y-3"></div>
       </div>
@@ -713,26 +734,26 @@
             </h2>
             <p class="text-xs text-slate-400">Exploración controlada y throttled de identificadores UDS de solo lectura (máx. 256 DIDs por corrida). Clasifica respuestas positivas <code class="text-emerald-300">62</code> vs NRC <code class="text-amber-300">7F 22</code>.</p>
           </div>
-          <button onclick="runDidSweep()" id="btnRunDidSweep" class="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-500 hover:bg-indigo-400 text-slate-950 transition shadow shrink-0">
+          <button onclick="runDidSweep()" id="btnRunDidSweep" class="min-h-[40px] sm:min-h-0 px-4 py-2 rounded-xl text-xs font-bold bg-indigo-500 hover:bg-indigo-400 text-slate-950 transition shadow shrink-0">
             🚀 Iniciar Barrido DIDs
           </button>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
           <div>
-            <label for="didSweepModuleSelect" class="block text-[11px] text-slate-400 mb-1">Módulo ECU</label>
-            <select id="didSweepModuleSelect" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-slate-200 font-mono"></select>
+            <label for="didSweepModuleSelect" class="block text-[11px] text-slate-300 mb-1">Módulo ECU</label>
+            <select id="didSweepModuleSelect" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-slate-200 font-mono"></select>
           </div>
           <div>
-            <label for="didSweepStart" class="block text-[11px] text-slate-400 mb-1">DID Inicio (hex)</label>
-            <input id="didSweepStart" type="text" value="F180" maxlength="4" placeholder="F180" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono uppercase focus:outline-none focus:border-indigo-500" />
+            <label for="didSweepStart" class="block text-[11px] text-slate-300 mb-1">DID Inicio (hex)</label>
+            <input id="didSweepStart" type="text" value="F180" maxlength="4" placeholder="F180" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono uppercase focus:outline-none focus:border-indigo-500" />
           </div>
           <div>
-            <label for="didSweepEnd" class="block text-[11px] text-slate-400 mb-1">DID Fin (hex)</label>
-            <input id="didSweepEnd" type="text" value="F19F" maxlength="4" placeholder="F19F" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono uppercase focus:outline-none focus:border-indigo-500" />
+            <label for="didSweepEnd" class="block text-[11px] text-slate-300 mb-1">DID Fin (hex)</label>
+            <input id="didSweepEnd" type="text" value="F19F" maxlength="4" placeholder="F19F" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono uppercase focus:outline-none focus:border-indigo-500" />
           </div>
           <div>
-            <label for="didSweepSession" class="block text-[11px] text-slate-400 mb-1">Sesión UDS</label>
-            <select id="didSweepSession" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-slate-200 font-mono">
+            <label for="didSweepSession" class="block text-[11px] text-slate-300 mb-1">Sesión UDS</label>
+            <select id="didSweepSession" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-slate-200 font-mono">
               <option value="">Según perfil del módulo</option>
               <option value="1001">1001 (Default Session)</option>
               <option value="1003">1003 (Extended Session)</option>
@@ -760,26 +781,26 @@
             <p class="text-xs text-slate-400">Filtre por módulo, protocolo o estado de validación, ejecute lecturas y cree señales personalizadas.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <button onclick="openSignalModal()" class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition">
+            <button onclick="openSignalModal()" class="min-h-[40px] sm:min-h-0 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition">
               + Nueva Señal / Test Decode
             </button>
-            <button onclick="scanAllSensors()" id="btnScanAll" class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition">
+            <button onclick="scanAllSensors()" id="btnScanAll" class="min-h-[40px] sm:min-h-0 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition">
               ⚡ Barrido Completo
             </button>
           </div>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
-          <input id="sensorSearch" oninput="renderAllSensors()" type="text" placeholder="Buscar por nombre, PID o DID..." class="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-sky-500" />
-          <select id="sigFilterModule" onchange="renderAllSensors()" class="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-slate-200 focus:outline-none focus:border-sky-500">
+          <input id="sensorSearch" aria-label="Buscar señales por nombre, PID o DID" oninput="renderAllSensors()" type="text" placeholder="Buscar por nombre, PID o DID..." class="px-3 py-2 sm:py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white focus:outline-none focus:border-sky-500" />
+          <select id="sigFilterModule" aria-label="Filtrar señales por módulo ECU" onchange="renderAllSensors()" class="px-3 py-2 sm:py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-sky-500">
             <option value="all">Todos los módulos</option>
           </select>
-          <select id="sigFilterProtocol" onchange="renderAllSensors()" class="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-slate-200 focus:outline-none focus:border-sky-500">
+          <select id="sigFilterProtocol" aria-label="Filtrar señales por protocolo" onchange="renderAllSensors()" class="px-3 py-2 sm:py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-sky-500">
             <option value="all">Todos los protocolos</option>
             <option value="obd2_j1979">OBD-II SAE J1979</option>
             <option value="uds_iso14229">UDS ISO 14229</option>
             <option value="kwp2000">KWP2000</option>
           </select>
-          <select id="sigFilterValidation" onchange="renderAllSensors()" class="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-slate-200 focus:outline-none focus:border-sky-500">
+          <select id="sigFilterValidation" aria-label="Filtrar señales por estado de validación" onchange="renderAllSensors()" class="px-3 py-2 sm:py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-sky-500">
             <option value="all">Toda validación</option>
             <option value="verified">verified (Verificada)</option>
             <option value="captured">captured (Capturada)</option>
@@ -799,14 +820,14 @@
           <p class="text-xs text-slate-400">Configure, exporte o importe tableros combinando tarjetas, barras y gráficas en vivo.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <button onclick="exportCustomViews()" class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
+          <button onclick="exportCustomViews()" class="min-h-[40px] sm:min-h-0 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
             ⬆️ Exportar JSON
           </button>
-          <label class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer">
+          <label class="min-h-[40px] sm:min-h-0 inline-flex items-center px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer">
             ⬇️ Importar JSON
             <input type="file" accept=".json" onchange="importCustomViews(event)" class="hidden" />
           </label>
-          <button onclick="openViewBuilder(null)" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow">
+          <button onclick="openViewBuilder(null)" class="min-h-[40px] sm:min-h-0 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow">
             + Nuevo Visor Custom
           </button>
         </div>
@@ -834,33 +855,33 @@
             <p class="text-xs text-slate-400">Envíe comandos crudos al adaptador o módulo ECU seleccionado con decodificación automática de tramas y NRC.</p>
           </div>
           <div class="flex items-center gap-2">
-            <select id="termModuleSelect" onchange="onTermModuleChange(this.value)" class="px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-700 text-sky-300 font-mono">
+            <select id="termModuleSelect" aria-label="Seleccionar módulo ECU destino para la terminal" onchange="onTermModuleChange(this.value)" class="px-2.5 py-1.5 rounded-lg text-base sm:text-xs bg-slate-950 border border-slate-700 text-sky-300 font-mono">
               <option value="">Módulo actual</option>
             </select>
-            <button onclick="clearTerminal()" class="px-3 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Limpiar Consola</button>
+            <button onclick="clearTerminal()" class="min-h-[36px] px-3 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Limpiar Consola</button>
           </div>
         </div>
 
         <div class="flex flex-wrap gap-1.5 text-xs font-mono">
-          <button onclick="sendQuickCmd('ATZ')" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-300">ATZ (Reset)</button>
-          <button onclick="sendQuickCmd('ATRV')" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-emerald-300">ATRV (Voltaje)</button>
-          <button onclick="sendQuickCmd('ATDP')" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-amber-300">ATDP (Protocolo)</button>
-          <button onclick="sendQuickCmd('0902')" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-purple-300">0902 (VIN)</button>
-          <button onclick="sendQuickCmd('0100')" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200">0100 (PIDs)</button>
-          <button onclick="sendQuickCmd('0105')" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200">0105 (Coolant)</button>
-          <button onclick="sendQuickCmd('03')" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-red-300">03 (DTCs)</button>
-          <button onclick="sendQuickCmd('22F190')" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300">22F190 (UDS VIN)</button>
-          <button onclick="sendQuickCmd('1902AF')" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-pink-300">1902AF (UDS DTCs)</button>
+          <button onclick="sendQuickCmd('ATZ')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-300">ATZ (Reset)</button>
+          <button onclick="sendQuickCmd('ATRV')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-emerald-300">ATRV (Voltaje)</button>
+          <button onclick="sendQuickCmd('ATDP')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-amber-300">ATDP (Protocolo)</button>
+          <button onclick="sendQuickCmd('0902')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-purple-300">0902 (VIN)</button>
+          <button onclick="sendQuickCmd('0100')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200">0100 (PIDs)</button>
+          <button onclick="sendQuickCmd('0105')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200">0105 (Coolant)</button>
+          <button onclick="sendQuickCmd('03')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-red-300">03 (DTCs)</button>
+          <button onclick="sendQuickCmd('22F190')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300">22F190 (UDS VIN)</button>
+          <button onclick="sendQuickCmd('1902AF')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-pink-300">1902AF (UDS DTCs)</button>
         </div>
 
         <div id="termOutput" class="h-72 overflow-y-auto bg-slate-950 border border-slate-800 rounded-xl p-3 font-mono text-xs space-y-1.5 break-all">
-          <div class="text-slate-500">// Terminal lista. Conecte un adaptador y envíe un comando (ej: ATRV, 0105, 22F190, 1902AF)...</div>
+          <div class="text-slate-400">// Terminal lista. Conecte un adaptador y envíe un comando (ej: ATRV, 0105, 22F190, 1902AF)...</div>
         </div>
 
         <div class="space-y-1.5">
           <div class="flex gap-2">
-            <input id="termInput" type="text" list="termSuggestions" placeholder="Comando AT / OBD / UDS (ej: 0105, 22F190, 1902AF)" onkeydown="onTermKey(event)" oninput="onTermInput(event)" class="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 font-mono text-xs text-white uppercase focus:outline-none focus:border-sky-500" autocomplete="off" />
-            <button onclick="sendTermCommand()" class="px-4 py-2.5 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition">Enviar</button>
+            <input id="termInput" aria-label="Comando AT, OBD o UDS para enviar en la terminal" type="text" list="termSuggestions" placeholder="Comando AT / OBD / UDS (ej: 0105, 22F190, 1902AF)" onkeydown="onTermKey(event)" oninput="onTermInput(event)" class="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 font-mono text-base sm:text-xs text-white uppercase focus:outline-none focus:border-sky-500" autocomplete="off" />
+            <button onclick="sendTermCommand()" class="min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition">Enviar</button>
           </div>
           <datalist id="termSuggestions"></datalist>
           <div id="termHint" class="text-[11px] font-mono text-slate-400 min-h-[16px] pl-1"></div>
@@ -872,35 +893,55 @@
     <section id="tab_recordings" class="hidden space-y-5">
       <!-- Sesiones SQLite & Bus Crudo -->
       <div class="glass-card rounded-2xl p-4 sm:p-6 space-y-4">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
           <div>
             <h2 class="text-base sm:text-lg font-bold text-white">🗄️ Sesiones de Diagnóstico & Bus Crudo (SQLite / Buffer)</h2>
             <p class="text-xs text-slate-400">Inspeccione tramas CAN TX/RX, códigos negativos UDS (NRC), latencias y exporte en JSONL o CSV.</p>
           </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <button onclick="loadClientRawBus()" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">
-              📡 Bus Local (<span id="clientRawCount">0</span>)
-            </button>
-            <button onclick="startClientBufferReplay()" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30">
-              ▶ Replay Bus Local
-            </button>
-            <input id="inpReplayJsonl" type="file" accept=".jsonl,.json,.txt" onchange="loadJsonlReplayFile(event)" class="hidden" />
-            <button type="button" onclick="document.getElementById('inpReplayJsonl').click()" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-purple-500 hover:bg-purple-400 text-slate-950">
-              📂 Cargar JSONL Replay
-            </button>
-            <input id="inpUploadJsonlSql" type="file" accept=".jsonl,.json,.txt" onchange="uploadJsonlFileToSql(event)" class="hidden" />
-            <button type="button" onclick="document.getElementById('inpUploadJsonlSql').click()" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950">
-              ☁️ Subir JSONL a SQLite
-            </button>
-            <button type="button" onclick="uploadLocalBusToSql()" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">
-              ☁️ Subir Bus Local a SQLite
-            </button>
-            <button type="button" onclick="syncProfilesFromCloud()" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30">
-              🔄 Sync Perfiles Nube
-            </button>
-            <button onclick="refreshSqliteSessions()" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
-              🔄 Actualizar SQLite
-            </button>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <!-- Grupo Local / Offline -->
+          <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-bold text-sky-300">📱 Buffer Local &amp; Archivos JSONL</span>
+              <span class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-sky-500/15 text-sky-300 border border-sky-500/30">Siempre disponible</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button onclick="loadClientRawBus()" class="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">
+                📡 Bus Local (<span id="clientRawCount">0</span>)
+              </button>
+              <button onclick="startClientBufferReplay()" class="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30">
+                ▶ Replay Bus Local
+              </button>
+              <input id="inpReplayJsonl" type="file" accept=".jsonl,.json,.txt" onchange="loadJsonlReplayFile(event)" class="hidden" />
+              <button type="button" onclick="document.getElementById('inpReplayJsonl').click()" class="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-purple-500 hover:bg-purple-400 text-slate-950">
+                📂 Cargar JSONL Replay
+              </button>
+            </div>
+          </div>
+
+          <!-- Grupo SQLite / Cloud Backend -->
+          <div id="sqliteActionsGroup" class="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-bold text-emerald-300">☁️ Servidor SQLite / Cloud Sync</span>
+              <span id="sqliteActionsBadge" class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-slate-800 text-slate-300 border border-slate-700">Requiere backend SQLite</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <input id="inpUploadJsonlSql" type="file" accept=".jsonl,.json,.txt" onchange="uploadJsonlFileToSql(event)" class="hidden" />
+              <button id="btnUploadJsonlSql" type="button" onclick="document.getElementById('inpUploadJsonlSql').click()" class="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 disabled:opacity-45 disabled:cursor-not-allowed">
+                ☁️ Subir JSONL a SQLite
+              </button>
+              <button id="btnUploadLocalBusSql" type="button" onclick="uploadLocalBusToSql()" class="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 disabled:opacity-45 disabled:cursor-not-allowed">
+                ☁️ Subir Bus Local a SQLite
+              </button>
+              <button id="btnSyncProfilesCloud" type="button" onclick="syncProfilesFromCloud()" class="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30">
+                🔄 Sync Perfiles Nube
+              </button>
+              <button id="btnRefreshSqlite" onclick="refreshSqliteSessions()" class="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-45 disabled:cursor-not-allowed">
+                🔄 Actualizar SQLite
+              </button>
+            </div>
           </div>
         </div>
 
@@ -916,12 +957,15 @@
             <div class="flex flex-wrap items-center gap-2">
               <button onclick="exportRawBusJsonl()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-slate-950">⬇️ Exportar JSONL</button>
               <button onclick="exportRawBusCsv()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950">⬇️ Exportar CSV</button>
-              <button onclick="document.getElementById('rawBusInspectorPanel').classList.add('hidden')" class="px-2.5 py-1.5 rounded-lg text-xs bg-slate-800 text-slate-400 hover:text-white">&times;</button>
+              <button type="button" onclick="document.getElementById('rawBusInspectorPanel').classList.add('hidden')" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center bg-slate-800 text-slate-300 hover:text-white transition" aria-label="Cerrar">
+                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+              </button>
             </div>
           </div>
+          <p class="text-[11px] text-slate-400 sm:hidden">Toque una fila para expandir la trama hexadecimal completa.</p>
           <div class="overflow-x-auto max-h-96 overflow-y-auto">
-            <table class="w-full text-left text-[11px] font-mono border-collapse">
-              <thead class="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-800">
+            <table class="w-full text-left text-xs sm:text-[11px] font-mono border-collapse">
+              <thead class="sticky top-0 bg-slate-900 text-slate-300 border-b border-slate-800">
                 <tr>
                   <th class="py-2 px-2">Hora</th>
                   <th class="py-2 px-2">Módulo</th>
@@ -945,7 +989,7 @@
           <p class="text-xs text-slate-400">Cada grabación de telemetría se persiste localmente en IndexedDB para uso sin conexión.</p>
         </div>
         <div class="flex items-center gap-2">
-          <button onclick="clearAllStoredRecordings()" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30">
+          <button onclick="clearAllStoredRecordings()" class="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30">
             🗑️ Borrar Todas
           </button>
         </div>
@@ -958,11 +1002,13 @@
             <h3 id="rvTitle" class="text-base font-bold text-white"></h3>
             <p id="rvMeta" class="text-xs text-slate-400 font-mono"></p>
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <button onclick="downloadActiveRecordingCsv()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950">⬇️ CSV</button>
             <button onclick="downloadActiveRecordingJson()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-200 border border-slate-700">⬇️ JSON</button>
             <button onclick="shareActiveRecording()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30" title="Compartir archivo CSV">📤 Compartir</button>
-            <button onclick="document.getElementById('recordingViewerPanel').classList.add('hidden')" class="px-2.5 py-1.5 rounded-lg text-xs bg-slate-800 text-slate-400 hover:text-white">&times;</button>
+            <button type="button" onclick="document.getElementById('recordingViewerPanel').classList.add('hidden')" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center bg-slate-800 text-slate-300 hover:text-white transition" aria-label="Cerrar">
+              <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
           </div>
         </div>
 
@@ -1000,14 +1046,16 @@
             <p class="text-[11px] sm:text-xs text-slate-400">Seleccione una conexión guardada o configure un adaptador</p>
           </div>
         </div>
-        <button onclick="closeConnectModal()" class="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 text-xl transition" aria-label="Cerrar modal">&times;</button>
+        <button type="button" onclick="closeConnectModal()" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
 
       <!-- Conexiones Guardadas (/api/connections) -->
       <div class="px-4 py-2.5 bg-slate-950/80 border-b border-slate-800 shrink-0 space-y-2">
         <div class="flex items-center justify-between text-[11px]">
           <span class="font-bold text-slate-300 uppercase tracking-wider">Conexiones Guardadas</span>
-          <button onclick="loadSavedConnections()" class="text-sky-400 hover:underline">Actualizar</button>
+          <button onclick="loadSavedConnections()" class="text-sky-400 hover:underline font-semibold">Actualizar</button>
         </div>
         <div id="savedConnectionsList" class="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto"></div>
       </div>
@@ -1015,16 +1063,16 @@
       <!-- Pestañas de transporte -->
       <div class="p-2.5 sm:p-3 bg-slate-950/60 border-b border-slate-800 shrink-0">
         <div class="grid grid-cols-4 gap-1 p-1 bg-slate-950 rounded-xl border border-slate-800">
-          <button type="button" onclick="switchConnTab('ble')" id="tabBtn_ble" class="py-2 px-1 text-center rounded-lg text-xs font-bold transition bg-sky-500 text-slate-950 shadow">
+          <button type="button" onclick="switchConnTab('ble')" id="tabBtn_ble" class="min-h-[44px] sm:min-h-0 py-2 px-1 text-center rounded-lg text-xs font-bold transition bg-sky-500 text-slate-950 shadow">
             <span class="block text-base sm:inline sm:mr-1">🔵</span><span class="truncate">BLE</span>
           </button>
-          <button type="button" onclick="switchConnTab('serial')" id="tabBtn_serial" class="py-2 px-1 text-center rounded-lg text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60">
+          <button type="button" onclick="switchConnTab('serial')" id="tabBtn_serial" class="min-h-[44px] sm:min-h-0 py-2 px-1 text-center rounded-lg text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60">
             <span class="block text-base sm:inline sm:mr-1">🔌</span><span class="truncate">Serial</span>
           </button>
-          <button type="button" onclick="switchConnTab('wifi')" id="tabBtn_wifi" class="py-2 px-1 text-center rounded-lg text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60">
+          <button type="button" onclick="switchConnTab('wifi')" id="tabBtn_wifi" class="min-h-[44px] sm:min-h-0 py-2 px-1 text-center rounded-lg text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60">
             <span class="block text-base sm:inline sm:mr-1">📡</span><span class="truncate">Wi-Fi</span>
           </button>
-          <button type="button" onclick="switchConnTab('demo')" id="tabBtn_demo" class="py-2 px-1 text-center rounded-lg text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60">
+          <button type="button" onclick="switchConnTab('demo')" id="tabBtn_demo" class="min-h-[44px] sm:min-h-0 py-2 px-1 text-center rounded-lg text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60">
             <span class="block text-base sm:inline sm:mr-1">🎮</span><span class="truncate">Demo</span>
           </button>
         </div>
@@ -1034,26 +1082,29 @@
         <!-- PESTAÑA 1: BLE -->
         <div id="connPanel_ble" class="space-y-3">
           <div class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-2">
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between gap-2">
               <span class="font-bold text-slate-200 text-xs sm:text-sm">Bluetooth Low Energy (BLE 4.0+)</span>
-              <span id="bleSupportPill" class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Navegador Compatible</span>
+              <span id="bleSupportPill" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Navegador Compatible</span>
             </div>
             <p class="text-slate-400 leading-relaxed">
               Conexión directa sin cables para Chrome/Edge en Android y escritorio. Compatible con vLinker, Veepeak, OBDLink y clones ELM327 BLE.
             </p>
           </div>
 
-          <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2">
-            <div class="font-semibold text-slate-300 text-[11px]">Opciones BLE / GATT Personalizados (Opcional)</div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <input id="inpBleDeviceFilter" type="text" placeholder="Filtro nombre (ej: V-LINK)" class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 font-mono text-[11px] text-white" />
-              <input id="inpBleServiceUuid" type="text" placeholder="Service UUID (opcional)" class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 font-mono text-[11px] text-white" />
-              <input id="inpBleNotifyUuid" type="text" placeholder="Notify Char UUID (opcional)" class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 font-mono text-[11px] text-white" />
-              <input id="inpBleWriteUuid" type="text" placeholder="Write Char UUID (opcional)" class="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 font-mono text-[11px] text-white" />
+          <details class="rounded-xl bg-slate-950/60 border border-slate-800">
+            <summary class="cursor-pointer select-none px-3.5 py-2.5 font-semibold text-slate-300 text-xs flex items-center justify-between hover:text-white">
+              <span>Opciones avanzadas BLE (UUIDs / Filtro)</span>
+              <span class="text-[11px] text-slate-400">Opcional</span>
+            </summary>
+            <div class="px-3.5 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-slate-800/80">
+              <input id="inpBleDeviceFilter" aria-label="Filtro de nombre de dispositivo BLE" type="text" placeholder="Filtro nombre (ej: V-LINK)" class="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-base sm:text-xs text-white" />
+              <input id="inpBleServiceUuid" aria-label="Service UUID personalizado BLE" type="text" placeholder="Service UUID (opcional)" class="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-base sm:text-xs text-white" />
+              <input id="inpBleNotifyUuid" aria-label="Notify Characteristic UUID BLE" type="text" placeholder="Notify Char UUID (opcional)" class="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-base sm:text-xs text-white" />
+              <input id="inpBleWriteUuid" aria-label="Write Characteristic UUID BLE" type="text" placeholder="Write Char UUID (opcional)" class="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-base sm:text-xs text-white" />
             </div>
-          </div>
+          </details>
 
-          <button onclick="connectMode('ble')" id="btnConnBle" class="w-full min-h-[48px] py-3 px-4 rounded-xl text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition shadow-lg shadow-sky-500/20 flex items-center justify-center gap-2">
+          <button onclick="connectMode('ble')" id="btnConnBle" class="w-full min-h-[48px] py-3 px-4 rounded-xl text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition shadow-lg shadow-sky-500/20 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-wait">
             <span>🔵</span> Buscar y Conectar Adaptador BLE
           </button>
         </div>
@@ -1061,9 +1112,9 @@
         <!-- PESTAÑA 2: SERIAL -->
         <div id="connPanel_serial" class="hidden space-y-4">
           <div class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-2">
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between gap-2">
               <span class="font-bold text-slate-200 text-xs sm:text-sm">Web Serial (Cables USB & COM)</span>
-              <span id="serialSupportPill" class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Navegador Compatible</span>
+              <span id="serialSupportPill" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Navegador Compatible</span>
             </div>
             <p class="text-slate-400 leading-relaxed">
               Para cables OBD2 USB (FTDI, CH340, Prolific, CP2102) o adaptadores Bluetooth clásico emparejados a puerto serie COM.
@@ -1072,7 +1123,7 @@
 
           <div class="space-y-1.5">
             <label for="inpBaud" class="block text-xs font-semibold text-slate-300">Velocidad del Puerto (Baudrate)</label>
-            <select id="inpBaud" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-sm font-mono text-slate-200 focus:border-sky-500 focus:outline-none">
+            <select id="inpBaud" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono text-slate-200 focus:border-sky-500 focus:outline-none">
               <option value="38400">38400 baud (Estándar ELM327 más común)</option>
               <option value="115200">115200 baud (Alta velocidad / vLinker / STN)</option>
               <option value="9600">9600 baud (Interfaces lentas o antiguas)</option>
@@ -1080,7 +1131,7 @@
             </select>
           </div>
 
-          <button onclick="connectMode('serial')" id="btnConnSerial" class="w-full min-h-[48px] py-3 px-4 rounded-xl text-sm font-bold bg-indigo-500 hover:bg-indigo-400 text-white transition shadow-lg shadow-indigo-500/20 flex items-center justify-center gap-2">
+          <button onclick="connectMode('serial')" id="btnConnSerial" class="w-full min-h-[48px] py-3 px-4 rounded-xl text-sm font-bold bg-indigo-500 hover:bg-indigo-400 text-white transition shadow-lg shadow-indigo-500/20 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-wait">
             <span>🔌</span> Abrir Selector de Puerto Serial / COM
           </button>
         </div>
@@ -1090,7 +1141,7 @@
           <div id="wifiTransportBanner" class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-1.5">
             <div class="flex items-center justify-between gap-2">
               <span id="wifiTransportTitle" class="font-bold text-slate-200 text-xs sm:text-sm">Wi-Fi Bridge (TCP Local via Python)</span>
-              <span id="wifiSupportPill" class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">Bridge Local</span>
+              <span id="wifiSupportPill" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700">Bridge Local</span>
             </div>
             <p id="wifiTransportHelp" class="text-slate-400 leading-relaxed">
               Conecta al adaptador ELM327 Wi-Fi (192.168.0.10:35000) usando el servicio Bridge Python local o socket TCP nativo en Android.
@@ -1108,21 +1159,21 @@
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div class="space-y-1">
               <label for="inpIp" class="block text-xs font-semibold text-slate-300">IP del Adaptador</label>
-              <input id="inpIp" type="text" value="192.168.0.10" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-sm font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
+              <input id="inpIp" type="text" value="192.168.0.10" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
             </div>
             <div class="space-y-1">
               <label for="inpPort" class="block text-xs font-semibold text-slate-300">Puerto TCP</label>
-              <input id="inpPort" type="number" value="35000" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-sm font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
+              <input id="inpPort" type="number" value="35000" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
             </div>
           </div>
 
           <div id="bridgeUrlGroup" class="space-y-1">
             <label for="inpBridgeUrl" class="block text-xs font-semibold text-slate-300">URL del Servicio Bridge</label>
-            <input id="inpBridgeUrl" type="text" value="http://127.0.0.1:8080" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-sm font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
+            <input id="inpBridgeUrl" type="text" value="http://127.0.0.1:8080" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
           </div>
 
           <div class="flex flex-col sm:flex-row gap-2 pt-1">
-            <button onclick="connectMode('wifi')" id="btnConnWifi" class="flex-1 min-h-[48px] py-3 px-4 rounded-xl text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2">
+            <button onclick="connectMode('wifi')" id="btnConnWifi" class="flex-1 min-h-[48px] py-3 px-4 rounded-xl text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-wait">
               <span>📡</span> Conectar por Wi-Fi
             </button>
             <button onclick="connectWifiVLink()" id="btnWifi" class="min-h-[48px] py-3 px-4 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition flex items-center justify-center gap-1.5">
@@ -1131,9 +1182,9 @@
           </div>
 
           <div id="bridgeHelpWrapper" class="border border-slate-800 rounded-xl overflow-hidden">
-            <button type="button" onclick="toggleBridgeInstructions()" id="btnBridgeHelp" class="w-full min-h-[44px] p-3 bg-slate-950/90 text-left text-xs font-semibold text-slate-300 hover:text-white flex items-center justify-between">
+            <button type="button" onclick="toggleBridgeInstructions()" id="btnBridgeHelp" aria-expanded="false" aria-controls="bridgeHelpBox" class="w-full min-h-[44px] p-3 bg-slate-950/90 text-left text-xs font-semibold text-slate-300 hover:text-white flex items-center justify-between">
               <span class="flex items-center gap-2"><span>💡</span> ¿Por qué hace falta el script Bridge en Wi-Fi?</span>
-              <span id="bridgeChevron" class="text-slate-500 text-xs">▾</span>
+              <span id="bridgeChevron" class="text-slate-400 text-xs">▾</span>
             </button>
             <div id="bridgeHelpBox" class="hidden p-3.5 bg-slate-950/70 border-t border-slate-800 text-xs space-y-3">
               <p class="text-slate-400 leading-relaxed">
@@ -1147,14 +1198,14 @@
               <div class="space-y-1">
                 <div class="flex justify-between items-center">
                   <span class="font-bold text-sky-300 text-[11px]">🪟 Windows (PowerShell):</span>
-                  <button onclick="copyCmd('cmdWin')" class="text-[11px] text-slate-400 hover:text-white underline">Copiar</button>
+                  <button onclick="copyCmd('cmdWin')" class="text-[11px] text-slate-300 hover:text-white underline">Copiar</button>
                 </div>
                 <code id="cmdWin" class="block p-2 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300 break-all select-all">irm https://pgtoopx.github.io/obd2-studio/downloads/obd2-wifi-bridge.py -OutFile obd2-wifi-bridge.py; python obd2-wifi-bridge.py</code>
               </div>
               <div class="space-y-1">
                 <div class="flex justify-between items-center">
                   <span class="font-bold text-amber-300 text-[11px]">🐧 Linux (Terminal):</span>
-                  <button onclick="copyCmd('cmdLin')" class="text-[11px] text-slate-400 hover:text-white underline">Copiar</button>
+                  <button onclick="copyCmd('cmdLin')" class="text-[11px] text-slate-300 hover:text-white underline">Copiar</button>
                 </div>
                 <code id="cmdLin" class="block p-2 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300 break-all select-all">curl -fsSL https://pgtoopx.github.io/obd2-studio/downloads/obd2-wifi-bridge.py -o obd2-wifi-bridge.py && python3 obd2-wifi-bridge.py</code>
               </div>
@@ -1170,7 +1221,7 @@
               Simula telemetría dinámica, discovery de ECUs (7E8/7E9), tramas ATH1 ISO-TP, DIDs UDS (`22F190`/`22F187`) y DTCs (`1902AF`/`03`) adaptado al perfil de vehículo activo.
             </p>
           </div>
-          <button onclick="connectMode('demo')" id="btnDemo" class="w-full min-h-[48px] py-3.5 px-4 rounded-xl text-sm font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2">
+          <button onclick="connectMode('demo')" id="btnDemo" class="w-full min-h-[48px] py-3.5 px-4 rounded-xl text-sm font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-wait">
             <span>🎮</span> Iniciar Simulación Demo
           </button>
         </div>
@@ -1183,23 +1234,23 @@
               🔄 Sync Perfiles Nube
             </button>
           </div>
-          <input id="inpCloudUrl" type="url" value="https://obd2.cognifycl.online" onchange="onCloudUrlChange(this.value)" placeholder="https://obd2.cognifycl.online" class="w-full min-h-[42px] py-1.5 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
+          <input id="inpCloudUrl" type="url" value="https://obd2.cognifycl.online" onchange="onCloudUrlChange(this.value)" placeholder="https://obd2.cognifycl.online" class="w-full min-h-[42px] py-1.5 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
         </div>
 
         <!-- Auto-Detección al conectar -->
         <div class="pt-2 border-t border-slate-800">
           <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-            <input id="chkAutoDetectOnConnect" type="checkbox" onchange="onAutoDetectPrefChange(this.checked)" class="accent-sky-400 rounded" />
+            <input id="chkAutoDetectOnConnect" type="checkbox" onchange="onAutoDetectPrefChange(this.checked)" class="accent-sky-400 rounded w-4 h-4" />
             <span>Auto-detectar vehículo/combustible al conectar (VIN + <code class="font-mono text-sky-300">0151</code> + <code class="font-mono text-sky-300">0101</code>)</span>
           </label>
         </div>
 
         <!-- Guardar conexión actual -->
         <div class="pt-3 border-t border-slate-800 space-y-2">
-          <div class="text-[11px] font-semibold text-slate-400">Guardar configuración actual como conexión</div>
+          <label for="inpSaveConnName" class="block text-[11px] font-semibold text-slate-300">Guardar configuración actual como conexión</label>
           <div class="flex gap-2">
-            <input id="inpSaveConnName" type="text" placeholder="Nombre (ej: Taller vLinker BLE)" class="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
-            <button onclick="saveCurrentConnectionProfile()" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700">💾 Guardar</button>
+            <input id="inpSaveConnName" type="text" placeholder="Nombre (ej: Taller vLinker BLE)" class="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white" />
+            <button onclick="saveCurrentConnectionProfile()" class="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700">💾 Guardar</button>
           </div>
         </div>
 
@@ -1213,42 +1264,44 @@
   </div>
 
   <!-- MODAL CLONAR / NUEVO PERFIL DE VEHÍCULO -->
-  <div id="vehicleProfileModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3" role="dialog" aria-modal="true">
+  <div id="vehicleProfileModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="vehicleModalTitle">
     <div class="fixed inset-0" onclick="closeVehicleModal()" aria-hidden="true"></div>
     <div class="relative bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl z-10">
-      <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
-        <h3 class="text-base font-bold text-white">Crear o Clonar Perfil de Vehículo</h3>
-        <button onclick="closeVehicleModal()" class="text-slate-400 hover:text-white text-xl">&times;</button>
+      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
+        <h3 id="vehicleModalTitle" class="text-base font-bold text-white">Crear o Clonar Perfil de Vehículo</h3>
+        <button type="button" onclick="closeVehicleModal()" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
       <div class="p-5 overflow-y-auto space-y-3 text-xs">
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label class="block text-slate-400 mb-1">Modo</label>
-            <select id="vpMode" onchange="onVehicleModalModeChange()" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
+          <div id="vpModeWrap">
+            <label for="vpMode" class="block text-slate-300 mb-1">Modo</label>
+            <select id="vpMode" onchange="onVehicleModalModeChange()" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white">
               <option value="clone">Clonar perfil actual</option>
               <option value="new">Crear perfil desde cero</option>
             </select>
           </div>
           <div>
-            <label class="block text-slate-400 mb-1">Hereda de (extends_slug)</label>
-            <select id="vpExtends" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white"></select>
+            <label for="vpExtends" class="block text-slate-300 mb-1">Hereda de (extends_slug)</label>
+            <select id="vpExtends" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white"></select>
           </div>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label class="block text-slate-400 mb-1">Slug único</label>
-            <input id="vpSlug" type="text" placeholder="ej: toyota_hilux_2021" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono" />
+            <label for="vpSlug" class="block text-slate-300 mb-1">Slug único</label>
+            <input id="vpSlug" type="text" placeholder="ej: toyota_hilux_2021" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono" />
           </div>
           <div>
-            <label class="block text-slate-400 mb-1">Nombre visible</label>
-            <input id="vpName" type="text" placeholder="ej: Toyota Hilux 2.8 GD" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+            <label for="vpName" class="block text-slate-300 mb-1">Nombre visible</label>
+            <input id="vpName" type="text" placeholder="ej: Toyota Hilux 2.8 GD" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white" />
           </div>
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          <input id="vpMake" type="text" placeholder="Marca" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
-          <input id="vpModel" type="text" placeholder="Modelo" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
-          <input id="vpYear" type="number" placeholder="Año" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
-          <select id="vpFuel" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
+          <input id="vpMake" aria-label="Marca del vehículo" type="text" placeholder="Marca" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white" />
+          <input id="vpModel" aria-label="Modelo del vehículo" type="text" placeholder="Modelo" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white" />
+          <input id="vpYear" aria-label="Año del vehículo" type="number" placeholder="Año" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white" />
+          <select id="vpFuel" aria-label="Tipo de combustible" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white">
             <option value="universal">Universal</option>
             <option value="gasoline">Gasolina / Nafta</option>
             <option value="diesel">Diésel</option>
@@ -1256,43 +1309,49 @@
           </select>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <input id="vpEngine" type="text" placeholder="Motor (ej: 1GD-FTV 2.8L)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
-          <select id="vpProtocol" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
+          <input id="vpEngine" aria-label="Motor del vehículo" type="text" placeholder="Motor (ej: 1GD-FTV 2.8L)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white" />
+          <select id="vpProtocol" aria-label="Protocolo predeterminado" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white">
             <option value="obd2_j1979">obd2_j1979</option>
             <option value="uds_iso14229">uds_iso14229</option>
           </select>
         </div>
-        <label class="flex items-center gap-2 text-slate-300">
-          <input id="vpCopyItems" type="checkbox" class="accent-sky-400" />
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <input id="vpVinPattern" aria-label="Patrón VIN (prefijos separados por coma)" type="text" placeholder="Prefijos VIN (ej: KPA,KPT)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono uppercase" />
+          <input id="vpDescription" aria-label="Descripción del perfil" type="text" placeholder="Descripción o notas del vehículo" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white" />
+        </div>
+        <label id="vpCopyItemsWrap" class="flex items-center gap-2 text-slate-300">
+          <input id="vpCopyItems" type="checkbox" class="accent-sky-400 w-4 h-4" />
           <span>Copiar módulos y señales propias al clonar</span>
         </label>
       </div>
       <div class="px-5 py-3.5 border-t border-slate-800 flex justify-end gap-2">
-        <button onclick="closeVehicleModal()" class="px-4 py-2 rounded-xl text-xs bg-slate-800 text-slate-300">Cancelar</button>
-        <button onclick="saveVehicleProfileModal()" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500 text-slate-950">Guardar Perfil</button>
+        <button onclick="closeVehicleModal()" class="min-h-[40px] px-4 py-2 rounded-xl text-xs bg-slate-800 text-slate-200">Cancelar</button>
+        <button onclick="saveVehicleProfileModal()" class="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500 text-slate-950">Guardar Perfil</button>
       </div>
     </div>
   </div>
 
   <!-- MODAL AGREGAR MÓDULO ECU -->
-  <div id="moduleModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3" role="dialog" aria-modal="true">
+  <div id="moduleModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="moduleModalTitle">
     <div class="fixed inset-0" onclick="closeModuleModal()" aria-hidden="true"></div>
     <div class="relative bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-5 space-y-3 shadow-2xl z-10 text-xs">
-      <div class="flex justify-between items-center">
-        <h3 class="text-sm font-bold text-white">Agregar / Editar Módulo ECU</h3>
-        <button onclick="closeModuleModal()" class="text-slate-400 hover:text-white text-lg">&times;</button>
+      <div class="flex justify-between items-center gap-2">
+        <h3 id="moduleModalTitle" class="text-sm font-bold text-white">Agregar / Editar Módulo ECU</h3>
+        <button type="button" onclick="closeModuleModal()" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <input id="modCode" type="text" placeholder="Código (ej: TCM, ABS)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white uppercase font-mono" />
-        <select id="modProtocol" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
+        <input id="modCode" aria-label="Código de módulo ECU" type="text" placeholder="Código (ej: TCM, ABS)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white uppercase font-mono" />
+        <select id="modProtocol" aria-label="Protocolo del módulo" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white">
           <option value="uds_iso14229">uds_iso14229</option>
           <option value="obd2_j1979">obd2_j1979</option>
           <option value="kwp2000_iso14230">kwp2000_iso14230</option>
         </select>
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <input id="modName" type="text" placeholder="Nombre (ej: Módulo Transmisión)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
-        <select id="modBusProtocol" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono">
+        <input id="modName" aria-label="Nombre del módulo" type="text" placeholder="Nombre (ej: Módulo Transmisión)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white" />
+        <select id="modBusProtocol" aria-label="Protocolo de bus ELM327" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono">
           <option value="ATSP6">ATSP6 (CAN 11b 500k)</option>
           <option value="ATSP8">ATSP8 (CAN 11b 250k)</option>
           <option value="ATSP7">ATSP7 (CAN 29b 500k)</option>
@@ -1304,91 +1363,94 @@
         </select>
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <input id="modTx" type="text" value="7E1" placeholder="TX ID (ej: 7E1)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono uppercase" />
-        <input id="modRx" type="text" value="7E9" placeholder="RX ID (ej: 7E9)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono uppercase" />
+        <input id="modTx" aria-label="Identificador TX" type="text" value="7E1" placeholder="TX ID (ej: 7E1)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono uppercase" />
+        <input id="modRx" aria-label="Identificador RX" type="text" value="7E9" placeholder="RX ID (ej: 7E9)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono uppercase" />
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <input id="modSessionCmd" type="text" value="1003" placeholder="Session CMD (ej: 1003)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono uppercase" />
-        <select id="modDiscoveryStatus" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
+        <input id="modSessionCmd" aria-label="Comando de sesión UDS" type="text" value="1003" placeholder="Session CMD (ej: 1003)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono uppercase" />
+        <select id="modDiscoveryStatus" aria-label="Estado de descubrimiento" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white">
           <option value="assumed">assumed</option>
           <option value="discovered">discovered</option>
           <option value="verified">verified</option>
         </select>
       </div>
+      <input id="modNotes" aria-label="Notas del módulo ECU" type="text" placeholder="Notas / DIDs de descubrimiento (opcional)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white" />
       <div class="flex justify-end gap-2 pt-2">
-        <button onclick="closeModuleModal()" class="px-3 py-2 rounded-xl bg-slate-800 text-slate-300">Cancelar</button>
-        <button onclick="saveModuleFromModal()" class="px-4 py-2 rounded-xl font-bold bg-emerald-500 text-slate-950">Guardar Módulo</button>
+        <button onclick="closeModuleModal()" class="min-h-[40px] px-3 py-2 rounded-xl bg-slate-800 text-slate-200">Cancelar</button>
+        <button onclick="saveModuleFromModal()" class="min-h-[40px] px-4 py-2 rounded-xl font-bold bg-emerald-500 text-slate-950">Guardar Módulo</button>
       </div>
     </div>
   </div>
 
   <!-- MODAL NUEVA SEÑAL & TEST DECODE -->
-  <div id="signalModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3" role="dialog" aria-modal="true">
+  <div id="signalModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="signalModalTitle">
     <div class="fixed inset-0" onclick="closeSignalModal()" aria-hidden="true"></div>
     <div class="relative bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl z-10">
-      <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
-        <h3 class="text-base font-bold text-white">Definir Señal & Probar Decodificador</h3>
-        <button onclick="closeSignalModal()" class="text-slate-400 hover:text-white text-xl">&times;</button>
+      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
+        <h3 id="signalModalTitle" class="text-base font-bold text-white">Definir Señal & Probar Decodificador</h3>
+        <button type="button" onclick="closeSignalModal()" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
       <div class="p-5 overflow-y-auto space-y-3 text-xs">
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          <input id="sigKey" type="text" placeholder="signal_key (ej: 221234)" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono" />
-          <input id="sigModule" type="text" value="ECM" placeholder="Módulo (ECM)" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono uppercase" />
-          <input id="sigCmd" type="text" placeholder="Comando (ej: 221234)" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono uppercase" />
-          <input id="sigPrefix" type="text" placeholder="Prefijo resp (ej: 621234)" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono uppercase" />
+          <input id="sigKey" aria-label="Clave de señal" type="text" placeholder="signal_key (ej: 221234)" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono" />
+          <input id="sigModule" aria-label="Módulo ECU de la señal" type="text" value="ECM" placeholder="Módulo (ECM)" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono uppercase" />
+          <input id="sigCmd" aria-label="Comando hexadecimal" type="text" placeholder="Comando (ej: 221234)" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono uppercase" />
+          <input id="sigPrefix" aria-label="Prefijo de respuesta" type="text" placeholder="Prefijo resp (ej: 621234)" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono uppercase" />
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <input id="sigName" type="text" placeholder="Nombre completo" class="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
-          <input id="sigUnit" type="text" placeholder="Unidad (°C, bar, %)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+          <input id="sigName" aria-label="Nombre completo de la señal" type="text" placeholder="Nombre completo" class="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white" />
+          <input id="sigUnit" aria-label="Unidad de medida" type="text" placeholder="Unidad (°C, bar, %)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white" />
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
           <div>
-            <label class="text-[10px] text-slate-400">bix (bit inicio)</label>
-            <input id="sigBix" type="number" value="0" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono" />
+            <label for="sigBix" class="text-[11px] text-slate-300">bix (bit inicio)</label>
+            <input id="sigBix" type="number" value="0" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono" />
           </div>
           <div>
-            <label class="text-[10px] text-slate-400">bit_len</label>
-            <input id="sigBitLen" type="number" value="8" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono" />
+            <label for="sigBitLen" class="text-[11px] text-slate-300">bit_len</label>
+            <input id="sigBitLen" type="number" value="8" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono" />
           </div>
           <div>
-            <label class="text-[10px] text-slate-400">endian</label>
-            <select id="sigEndian" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white">
+            <label for="sigEndian" class="text-[11px] text-slate-300">endian</label>
+            <select id="sigEndian" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-base sm:text-xs text-white">
               <option value="big">big</option>
               <option value="little">little</option>
             </select>
           </div>
           <div>
-            <label class="text-[10px] text-slate-400">signed</label>
-            <select id="sigSigned" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white">
+            <label for="sigSigned" class="text-[11px] text-slate-300">signed</label>
+            <select id="sigSigned" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-base sm:text-xs text-white">
               <option value="false">false</option>
               <option value="true">true</option>
             </select>
           </div>
           <div>
-            <label class="text-[10px] text-slate-400">min_bytes</label>
-            <input id="sigMinBytes" type="number" value="1" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono" />
+            <label for="sigMinBytes" class="text-[11px] text-slate-300">min_bytes</label>
+            <input id="sigMinBytes" type="number" value="1" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono" />
           </div>
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
           <div>
-            <label class="text-[10px] text-slate-400">mul</label>
-            <input id="sigMul" type="number" step="any" value="1" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono" />
+            <label for="sigMul" class="text-[11px] text-slate-300">mul</label>
+            <input id="sigMul" type="number" step="any" value="1" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono" />
           </div>
           <div>
-            <label class="text-[10px] text-slate-400">div</label>
-            <input id="sigDiv" type="number" step="any" value="1" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono" />
+            <label for="sigDiv" class="text-[11px] text-slate-300">div</label>
+            <input id="sigDiv" type="number" step="any" value="1" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono" />
           </div>
           <div>
-            <label class="text-[10px] text-slate-400">add_offset</label>
-            <input id="sigOffset" type="number" step="any" value="0" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono" />
+            <label for="sigOffset" class="text-[11px] text-slate-300">add_offset</label>
+            <input id="sigOffset" type="number" step="any" value="0" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono" />
           </div>
           <div>
-            <label class="text-[10px] text-slate-400">round_digits</label>
-            <input id="sigRound" type="number" placeholder="auto" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono" />
+            <label for="sigRound" class="text-[11px] text-slate-300">round_digits</label>
+            <input id="sigRound" type="number" placeholder="auto" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono" />
           </div>
           <div>
-            <label class="text-[10px] text-slate-400">validación</label>
-            <select id="sigValidation" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white">
+            <label for="sigValidation" class="text-[11px] text-slate-300">validación</label>
+            <select id="sigValidation" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-base sm:text-xs text-white">
               <option value="unverified">unverified</option>
               <option value="captured">captured</option>
               <option value="verified">verified</option>
@@ -1396,35 +1458,50 @@
           </div>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <select id="sigCategory" class="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white">
+          <select id="sigCategory" aria-label="Categoría de la señal" class="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-base sm:text-xs text-white">
             <option value="fuel_engine">Motor e Inyección</option>
             <option value="cooling">Refrigerante y Temperaturas</option>
             <option value="intake_boost">Admisión, Turbo y EGR</option>
             <option value="electrical_levels">Niveles, Voltaje y Tiempos</option>
             <option value="dpf_exhaust">DPF y Escape</option>
             <option value="identification">Identificación</option>
+            <option value="general">General</option>
           </select>
-          <select id="sigSpecial" class="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white">
+          <select id="sigSpecial" aria-label="Decodificador especial" class="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-base sm:text-xs text-white">
             <option value="">Sin decodificador especial (fórmula declarativa)</option>
             <option value="ascii">ascii</option>
             <option value="hex">hex</option>
             <option value="atrv">atrv</option>
           </select>
         </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div>
+            <label for="sigMin" class="text-[11px] text-slate-300">min_val</label>
+            <input id="sigMin" type="number" step="any" value="0" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono" />
+          </div>
+          <div>
+            <label for="sigMax" class="text-[11px] text-slate-300">max_val</label>
+            <input id="sigMax" type="number" step="any" value="100" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-base sm:text-xs text-white font-mono" />
+          </div>
+          <div class="col-span-2">
+            <label for="sigDesc" class="text-[11px] text-slate-300">descripción</label>
+            <input id="sigDesc" type="text" placeholder="Descripción o notas de la señal" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-base sm:text-xs text-white" />
+          </div>
+        </div>
 
         <!-- Caja de prueba de decodificación -->
         <div class="p-3 rounded-xl bg-slate-950 border border-sky-500/30 space-y-2">
           <div class="font-bold text-sky-300">Probar Decodificación (Test Decode)</div>
           <div class="flex gap-2">
-            <input id="sigTestRaw" type="text" placeholder="Ej: 7E8 04 62 12 34 00 7C" class="flex-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono" />
-            <button onclick="testSignalDecode()" class="px-3 py-1.5 rounded-lg font-bold bg-sky-500 text-slate-950">Probar</button>
+            <input id="sigTestRaw" aria-label="Trama hexadecimal de prueba" type="text" placeholder="Ej: 7E8 04 62 12 34 00 7C" class="flex-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-base sm:text-xs text-white font-mono" />
+            <button onclick="testSignalDecode()" class="min-h-[40px] px-3 py-1.5 rounded-lg font-bold bg-sky-500 text-slate-950">Probar</button>
           </div>
           <div id="sigTestOutput" class="text-[11px] font-mono text-slate-300"></div>
         </div>
       </div>
       <div class="px-5 py-3.5 border-t border-slate-800 flex justify-end gap-2">
-        <button onclick="closeSignalModal()" class="px-4 py-2 rounded-xl text-xs bg-slate-800 text-slate-300">Cancelar</button>
-        <button onclick="saveSignalFromModal()" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500 text-slate-950">Guardar Señal</button>
+        <button onclick="closeSignalModal()" class="min-h-[40px] px-4 py-2 rounded-xl text-xs bg-slate-800 text-slate-200">Cancelar</button>
+        <button onclick="saveSignalFromModal()" class="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500 text-slate-950">Guardar Señal</button>
       </div>
     </div>
   </div>
@@ -1433,15 +1510,17 @@
   <div id="builderModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="builderModalTitle">
     <div class="fixed inset-0" onclick="closeViewBuilder()" aria-hidden="true"></div>
     <div class="relative bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl z-10">
-      <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
         <h3 id="builderModalTitle" class="text-base font-bold text-white">Crear Visor Custom</h3>
-        <button onclick="closeViewBuilder()" class="text-slate-400 hover:text-white text-xl leading-none">&times;</button>
+        <button type="button" onclick="closeViewBuilder()" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
       <div class="p-5 overflow-y-auto space-y-4 text-xs">
         <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
           <div>
-            <label class="block text-slate-400 mb-1 font-semibold">Ícono</label>
-            <select id="vbIcon" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
+            <label for="vbIcon" class="block text-slate-300 mb-1 font-semibold">Ícono</label>
+            <select id="vbIcon" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white">
               <option value="🌡️">🌡️ Térmico</option>
               <option value="🌀">🌀 Turbo</option>
               <option value="🚗">🚗 Ruta</option>
@@ -1451,51 +1530,74 @@
             </select>
           </div>
           <div class="sm:col-span-3">
-            <label class="block text-slate-400 mb-1 font-semibold">Nombre del Visor</label>
-            <input id="vbName" type="text" placeholder="Ej: Prueba en Carretera Turbo + Coolant" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+            <label for="vbName" class="block text-slate-300 mb-1 font-semibold">Nombre del Visor</label>
+            <input id="vbName" type="text" placeholder="Ej: Prueba en Carretera Turbo + Coolant" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white" />
           </div>
         </div>
         <div>
-          <label class="block text-slate-400 mb-1 font-semibold">Descripción</label>
-          <input id="vbDesc" type="text" placeholder="Ej: Monitoreo durante prueba dinámica" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white" />
+          <label for="vbDesc" class="block text-slate-300 mb-1 font-semibold">Descripción</label>
+          <input id="vbDesc" type="text" placeholder="Ej: Monitoreo durante prueba dinámica" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white" />
         </div>
         <div>
-          <div class="flex items-center justify-between mb-2">
-            <label class="text-slate-300 font-bold">Sensores y Widget</label>
-            <input id="vbFilter" oninput="renderBuilderSensorList()" type="text" placeholder="Filtrar..." class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-white w-36" />
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <label for="vbFilter" class="text-slate-200 font-bold">Sensores y Widget</label>
+            <input id="vbFilter" oninput="renderBuilderSensorList()" type="text" placeholder="Filtrar..." class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-base sm:text-xs text-white w-40" />
           </div>
           <div id="vbSensorList" class="space-y-1.5 max-h-64 overflow-y-auto pr-1"></div>
         </div>
       </div>
       <div class="px-5 py-3.5 border-t border-slate-800 flex justify-end gap-2">
-        <button onclick="closeViewBuilder()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 text-slate-300">Cancelar</button>
-        <button onclick="saveViewFromBuilder()" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500 text-slate-950">Guardar Visor</button>
+        <button onclick="closeViewBuilder()" class="min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 text-slate-200">Cancelar</button>
+        <button onclick="saveViewFromBuilder()" class="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500 text-slate-950">Guardar Visor</button>
       </div>
     </div>
   </div>
 
   <!-- MODAL AGREGAR RÁPIDO -->
-  <div id="quickAddModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3" role="dialog" aria-modal="true">
+  <div id="quickAddModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="quickAddModalTitle">
     <div class="fixed inset-0" onclick="closeQuickAddModal()" aria-hidden="true"></div>
     <div class="relative bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl z-10">
-      <div class="flex justify-between items-center">
-        <h3 class="text-sm font-bold text-white">Agregar Sensor a Visor Custom</h3>
-        <button onclick="closeQuickAddModal()" class="text-slate-400 hover:text-white">&times;</button>
+      <div class="flex justify-between items-center gap-2">
+        <h3 id="quickAddModalTitle" class="text-sm font-bold text-white">Agregar Sensor a Visor Custom</h3>
+        <button type="button" onclick="closeQuickAddModal()" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
       <div id="quickAddSensorName" class="text-xs text-sky-400 font-mono"></div>
       <div class="space-y-2 text-xs">
-        <label class="block text-slate-400">Visor destino:</label>
-        <select id="quickAddViewSelect" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white"></select>
-        <label class="block text-slate-400 mt-2">Tipo de widget:</label>
-        <select id="quickAddWidgetType" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white">
+        <label for="quickAddViewSelect" class="block text-slate-300">Visor destino:</label>
+        <select id="quickAddViewSelect" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white"></select>
+        <label for="quickAddWidgetType" class="block text-slate-300 mt-2">Tipo de widget:</label>
+        <select id="quickAddWidgetType" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-white">
           <option value="gauge">Barra / Gauge con alertas</option>
           <option value="chart">Gráfica en Tiempo Real</option>
           <option value="card">Tarjeta Numérica Simple</option>
         </select>
       </div>
       <div class="flex justify-end gap-2 pt-2">
-        <button onclick="closeQuickAddModal()" class="px-3 py-1.5 rounded-lg text-xs bg-slate-800 text-slate-300">Cancelar</button>
-        <button onclick="confirmQuickAdd()" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950">Agregar</button>
+        <button onclick="closeQuickAddModal()" class="min-h-[40px] px-3 py-1.5 rounded-lg text-xs bg-slate-800 text-slate-200">Cancelar</button>
+        <button onclick="confirmQuickAdd()" class="min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950">Agregar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL DIÁLOGO IN-APP (REEMPLAZA alert / confirm / prompt NATIVOS) -->
+  <div id="appDialogModal" class="hidden fixed inset-0 z-[55] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="appDialogTitle">
+    <div id="appDialogBackdrop" class="fixed inset-0" aria-hidden="true"></div>
+    <div class="relative bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl z-10">
+      <div class="flex items-start justify-between gap-2">
+        <h3 id="appDialogTitle" class="text-base font-bold text-white">Confirmación</h3>
+        <button type="button" id="appDialogCloseBtn" class="min-w-[44px] min-h-[44px] -mt-2 -mr-2 rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+      <p id="appDialogMessage" class="text-xs sm:text-sm text-slate-200 whitespace-pre-line leading-relaxed"></p>
+      <div id="appDialogInputWrap" class="hidden space-y-1">
+        <input id="appDialogInput" type="text" aria-label="Valor solicitado" class="w-full min-h-[44px] px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm text-white font-mono focus:outline-none focus:border-sky-500" />
+      </div>
+      <div class="flex justify-end gap-2 pt-1">
+        <button type="button" id="appDialogCancelBtn" class="min-h-[42px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">Cancelar</button>
+        <button type="button" id="appDialogConfirmBtn" class="min-h-[42px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition">Aceptar</button>
       </div>
     </div>
   </div>

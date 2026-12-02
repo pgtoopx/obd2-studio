@@ -189,9 +189,285 @@ async function apiFetchJson(path, opts = {}) {
 }
 
 // =========================================================
+// TEMA CLARO / OSCURO, HERO DESCONECTADO & DIÁLOGOS IN-APP
+// =========================================================
+const THEME_STORAGE_KEY = "obd2_theme";
+let emptySkeletonsExpanded = false;
+let connAlertTimer = null;
+
+function applyTheme(theme) {
+  const isLight = theme === "light";
+  document.documentElement.classList.toggle("theme-light", isLight);
+  try { localStorage.setItem(THEME_STORAGE_KEY, isLight ? "light" : "dark"); } catch (_) {}
+
+  const meta = document.getElementById("metaThemeColor");
+  if (meta) meta.setAttribute("content", isLight ? "#f1f5f9" : "#090d16");
+
+  const ico = document.getElementById("themeIcon");
+  const btn = document.getElementById("btnThemeToggle");
+  if (ico) ico.innerText = isLight ? "🌙" : "☀️";
+  if (btn) {
+    btn.title = isLight ? "Cambiar a tema Oscuro (Taller)" : "Cambiar a tema Claro (Exterior)";
+    btn.setAttribute("aria-pressed", String(isLight));
+  }
+
+  drawThermalChart();
+  if (activeTab === "custom_views") updateCustomViewValues();
+  redrawActiveRecordingChart();
+}
+
+function initTheme() {
+  let saved = "dark";
+  try { saved = localStorage.getItem(THEME_STORAGE_KEY) || "dark"; } catch (_) {}
+  applyTheme(saved === "light" ? "light" : "dark");
+}
+
+function toggleTheme() {
+  const isLight = document.documentElement.classList.contains("theme-light");
+  applyTheme(isLight ? "dark" : "light");
+}
+
+function toggleEmptySkeletons(forceState = null) {
+  emptySkeletonsExpanded = forceState !== null ? Boolean(forceState) : !emptySkeletonsExpanded;
+  syncDisconnectedHero();
+}
+
+function syncDisconnectedHero() {
+  const isDisconnected = transportType === "disconnected";
+  const hero = document.getElementById("disconnectedHero");
+  const toggleBtn = document.getElementById("btnToggleEmptySkeletons");
+  const emptyNote = document.getElementById("intakeLevelsEmptyNote");
+  const wrap = document.getElementById("intakeLevelsCollapseWrap");
+
+  if (hero) hero.classList.toggle("hidden", !isDisconnected);
+
+  if (isDisconnected) {
+    const count = document.getElementById("intakeLevelsGrid")?.children?.length || 0;
+    if (toggleBtn) {
+      toggleBtn.classList.remove("hidden");
+      toggleBtn.setAttribute("aria-expanded", String(emptySkeletonsExpanded));
+      toggleBtn.innerText = emptySkeletonsExpanded
+        ? "Ocultar tarjetas en espera ▴"
+        : `Ver tarjetas en espera (${count}) ▾`;
+    }
+    if (emptyNote) emptyNote.classList.toggle("hidden", emptySkeletonsExpanded);
+    if (wrap) wrap.classList.toggle("hidden", !emptySkeletonsExpanded);
+  } else {
+    toggleBtn?.classList.add("hidden");
+    emptyNote?.classList.add("hidden");
+    wrap?.classList.remove("hidden");
+  }
+}
+
+let activeDialogCleanup = null;
+
+function _hasOtherOpenModal() {
+  return ["connectionModal", "vehicleProfileModal", "moduleModal", "signalModal", "builderModal", "quickAddModal"]
+    .some((id) => {
+      const el = document.getElementById(id);
+      return el && !el.classList.contains("hidden");
+    });
+}
+
+function _openAppDialog({ mode = "alert", title = "Aviso", message = "", defaultValue = "", confirmLabel = "Aceptar", cancelLabel = "Cancelar", danger = false }) {
+  if (typeof activeDialogCleanup === "function") {
+    activeDialogCleanup(mode === "prompt" ? null : false);
+  }
+  const modal = document.getElementById("appDialogModal");
+  const backdrop = document.getElementById("appDialogBackdrop");
+  const titleEl = document.getElementById("appDialogTitle");
+  const msgEl = document.getElementById("appDialogMessage");
+  const inputWrap = document.getElementById("appDialogInputWrap");
+  const inputEl = document.getElementById("appDialogInput");
+  const cancelBtn = document.getElementById("appDialogCancelBtn");
+  const confirmBtn = document.getElementById("appDialogConfirmBtn");
+  const closeBtn = document.getElementById("appDialogCloseBtn");
+
+  if (!modal || !titleEl || !msgEl || !confirmBtn || !cancelBtn) {
+    return Promise.resolve(mode === "prompt" ? defaultValue : mode === "confirm");
+  }
+
+  const prevFocus = document.activeElement;
+  titleEl.innerText = title;
+  msgEl.innerText = message;
+  confirmBtn.innerText = confirmLabel;
+  cancelBtn.innerText = cancelLabel;
+  cancelBtn.classList.toggle("hidden", mode === "alert");
+
+  confirmBtn.className = danger
+    ? "min-h-[42px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-red-500 hover:bg-red-400 text-white transition"
+    : "min-h-[42px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition";
+
+  if (mode === "prompt") {
+    inputWrap?.classList.remove("hidden");
+    if (inputEl) inputEl.value = defaultValue || "";
+  } else {
+    inputWrap?.classList.add("hidden");
+  }
+
+  modal.classList.remove("hidden");
+  document.body.classList.add("overflow-hidden");
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      modal.classList.add("hidden");
+      if (!_hasOtherOpenModal()) {
+        document.body.classList.remove("overflow-hidden");
+      }
+      confirmBtn.removeEventListener("click", onConfirm);
+      cancelBtn.removeEventListener("click", onCancel);
+      closeBtn?.removeEventListener("click", onCancel);
+      backdrop?.removeEventListener("click", onCancel);
+      window.removeEventListener("keydown", onKey);
+      inputEl?.removeEventListener("keydown", onInputKey);
+      activeDialogCleanup = null;
+      if (prevFocus && typeof prevFocus.focus === "function") {
+        try { prevFocus.focus(); } catch (_) {}
+      }
+      resolve(result);
+    };
+
+    const onConfirm = () => {
+      if (mode === "prompt") finish(inputEl?.value ?? "");
+      else if (mode === "confirm") finish(true);
+      else finish(undefined);
+    };
+    const onCancel = () => {
+      if (mode === "prompt") finish(null);
+      else if (mode === "confirm") finish(false);
+      else finish(undefined);
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape") {
+        ev.stopPropagation();
+        onCancel();
+      }
+    };
+    const onInputKey = (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        onConfirm();
+      }
+    };
+
+    activeDialogCleanup = finish;
+    confirmBtn.addEventListener("click", onConfirm);
+    cancelBtn.addEventListener("click", onCancel);
+    closeBtn?.addEventListener("click", onCancel);
+    backdrop?.addEventListener("click", onCancel);
+    window.addEventListener("keydown", onKey);
+    if (mode === "prompt") inputEl?.addEventListener("keydown", onInputKey);
+
+    setTimeout(() => {
+      if (mode === "prompt" && inputEl) {
+        inputEl.focus();
+        inputEl.select();
+      } else {
+        confirmBtn.focus();
+      }
+    }, 10);
+  });
+}
+
+function showAppAlert(message, opts = {}) {
+  return _openAppDialog({
+    mode: "alert",
+    title: opts.title || "Aviso",
+    message,
+    confirmLabel: opts.confirmLabel || "Entendido",
+    danger: Boolean(opts.danger),
+  });
+}
+
+function showAppConfirm(message, opts = {}) {
+  return _openAppDialog({
+    mode: "confirm",
+    title: opts.title || "Confirmar acción",
+    message,
+    confirmLabel: opts.confirmLabel || "Confirmar",
+    cancelLabel: opts.cancelLabel || "Cancelar",
+    danger: Boolean(opts.danger),
+  });
+}
+
+function showAppPrompt(message, defaultValue = "", opts = {}) {
+  return _openAppDialog({
+    mode: "prompt",
+    title: opts.title || "Ingresar valor",
+    message,
+    defaultValue,
+    confirmLabel: opts.confirmLabel || "Guardar",
+    cancelLabel: opts.cancelLabel || "Cancelar",
+  });
+}
+
+const chartRedrawMap = new WeakMap();
+const chartCanvasSet = new Set();
+let chartResizeObserver = null;
+
+function registerChartCanvas(canvas, redrawFn) {
+  if (!canvas || typeof redrawFn !== "function") return;
+  chartRedrawMap.set(canvas, redrawFn);
+  chartCanvasSet.add(canvas);
+  if (typeof ResizeObserver !== "undefined") {
+    if (!chartResizeObserver) {
+      chartResizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const fn = chartRedrawMap.get(entry.target);
+          if (typeof fn === "function") fn();
+        }
+      });
+    }
+    chartResizeObserver.observe(canvas);
+  }
+}
+
+window.addEventListener("resize", () => {
+  chartCanvasSet.forEach((canvas) => {
+    if (!document.body.contains(canvas)) {
+      chartCanvasSet.delete(canvas);
+      return;
+    }
+    const fn = chartRedrawMap.get(canvas);
+    if (typeof fn === "function") fn();
+  });
+});
+
+function drawThermalChart() {
+  const canvas = document.getElementById("thermalChart");
+  if (!canvas) return;
+  drawMultiSeriesChart(canvas, activeTransport?.history || {}, [
+    { id: "0105", color: "#38bdf8" },
+    { id: "016B", color: "#fbbf24" },
+    { id: "015C", color: "#34d399" },
+  ]);
+}
+
+function redrawActiveRecordingChart() {
+  const panel = document.getElementById("recordingViewerPanel");
+  const canvas = document.getElementById("rvChart");
+  if (!panel || panel.classList.contains("hidden") || !canvas || !viewedRecording) return;
+  const rows = viewedRecording.rows || [];
+  const recHist = {
+    "0105": rows.map((r) => ({ t: "", v: r["0105"] })).filter((p) => typeof p.v === "number"),
+    "010B": rows.map((r) => ({ t: "", v: r["010B"] })).filter((p) => typeof p.v === "number"),
+    "010C_scaled": rows.map((r) => ({ t: "", v: typeof r["010C"] === "number" ? Math.round(r["010C"] / 20) : null })).filter((p) => typeof p.v === "number"),
+  };
+  drawMultiSeriesChart(canvas, recHist, [
+    { id: "0105", color: "#38bdf8" },
+    { id: "010B", color: "#c084fc" },
+    { id: "010C_scaled", color: "#34d399" },
+  ]);
+}
+
+// =========================================================
 // INICIALIZACIÓN
 // =========================================================
 async function initApp() {
+  initTheme();
   registerPWA();
   initCloudUrlInput();
   detectCapabilities();
@@ -203,6 +479,10 @@ async function initApp() {
   await loadSavedConnections();
   await loadCustomViews();
   renderPostAssemblySkeleton();
+  registerChartCanvas(document.getElementById("thermalChart"), drawThermalChart);
+  registerChartCanvas(document.getElementById("rvChart"), redrawActiveRecordingChart);
+  updateConnectionHeader();
+  drawThermalChart();
   initDpfProfileSelector();
   renderChecklist();
   renderCategoryPills();
@@ -266,14 +546,31 @@ async function syncProfilesFromCloud(opts = {}) {
 
 function updateBackendBadge() {
   const el = document.getElementById("backendStatusBadge");
-  if (!el) return;
-  if (OBDCore.ProfileStore.backendAvailable) {
-    el.innerText = "SQLite Backend";
-    el.className = "hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30";
-  } else {
-    el.innerText = "Offline PWA";
-    el.className = "hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-900 text-slate-400 border border-slate-800";
+  const available = Boolean(OBDCore.ProfileStore.backendAvailable);
+  if (el) {
+    if (available) {
+      el.innerText = "SQLite Backend";
+      el.className = "hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30";
+    } else {
+      el.innerText = "Offline PWA";
+      el.className = "hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono bg-slate-900 text-slate-400 border border-slate-800";
+    }
   }
+
+  const sqlBadge = document.getElementById("sqliteActionsBadge");
+  if (sqlBadge) {
+    sqlBadge.innerText = available ? "SQLite activo" : "Solo con servidor SQLite";
+    sqlBadge.className = available
+      ? "px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+      : "px-2 py-0.5 rounded-full text-[11px] font-mono bg-amber-500/15 text-amber-300 border border-amber-500/30";
+  }
+
+  ["btnUploadJsonlSql", "btnUploadLocalBusSql", "btnRefreshSqlite"].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.disabled = !available;
+    btn.title = available ? "" : "Requiere servidor SQLite / Bridge activo";
+  });
 }
 
 // =========================================================
@@ -435,28 +732,76 @@ async function autoMatchVehicleByVin(opts = {}) {
   }
 }
 
-function openVehicleModal() {
+let editingVehicleSlug = null;
+
+function openVehicleProfileModal(editSlug = null) {
   const modal = document.getElementById("vehicleProfileModal");
   if (!modal) return;
-  const extSel = document.getElementById("vpExtends");
   const activeSlug = OBDCore.ProfileStore.getActiveVehicleSlug();
-  if (extSel) {
-    extSel.innerHTML = `<option value="">(Ninguno - raíz)</option>` +
-      OBDCore.ProfileStore.listVehicles().map((v) =>
-        `<option value="${escapeHtml(v.slug)}" ${v.slug === activeSlug ? "selected" : ""}>${escapeHtml(v.name || v.slug)}</option>`
-      ).join("");
+  const targetSlug = editSlug ? String(editSlug) : null;
+  const editVehicle = targetSlug ? OBDCore.ProfileStore.getVehicle(targetSlug) : null;
+  editingVehicleSlug = editVehicle ? editVehicle.slug : null;
+
+  const isEdit = Boolean(editingVehicleSlug);
+  const titleEl = document.getElementById("vehicleModalTitle");
+  if (titleEl) {
+    titleEl.innerText = isEdit ? "Editar Perfil de Vehículo" : "Crear o Clonar Perfil de Vehículo";
   }
-  document.getElementById("vpSlug").value = "";
-  document.getElementById("vpName").value = "";
-  document.getElementById("vpMake").value = "";
-  document.getElementById("vpModel").value = "";
-  document.getElementById("vpYear").value = "";
-  document.getElementById("vpEngine").value = "";
+  const modeWrap = document.getElementById("vpModeWrap");
+  const copyWrap = document.getElementById("vpCopyItemsWrap");
+  if (modeWrap) modeWrap.classList.toggle("hidden", isEdit);
+  if (copyWrap) copyWrap.classList.toggle("hidden", isEdit);
+
+  const extSel = document.getElementById("vpExtends");
+  if (extSel) {
+    const selectedExt = isEdit ? (editVehicle.extends_slug || "") : activeSlug;
+    extSel.innerHTML = `<option value="">(Ninguno - raíz)</option>` +
+      OBDCore.ProfileStore.listVehicles()
+        .filter((v) => !isEdit || v.slug !== editingVehicleSlug)
+        .map((v) =>
+          `<option value="${escapeHtml(v.slug)}" ${v.slug === selectedExt ? "selected" : ""}>${escapeHtml(v.name || v.slug)}</option>`
+        ).join("");
+  }
+
+  const slugEl = document.getElementById("vpSlug");
+  if (slugEl) {
+    slugEl.value = isEdit ? editVehicle.slug : "";
+    slugEl.disabled = isEdit;
+    slugEl.classList.toggle("opacity-60", isEdit);
+    slugEl.classList.toggle("cursor-not-allowed", isEdit);
+  }
+  document.getElementById("vpName").value = isEdit ? (editVehicle.name || "") : "";
+  document.getElementById("vpMake").value = isEdit ? (editVehicle.make || "") : "";
+  document.getElementById("vpModel").value = isEdit ? (editVehicle.model || "") : "";
+  document.getElementById("vpYear").value = isEdit && editVehicle.year != null ? String(editVehicle.year) : "";
+  document.getElementById("vpFuel").value = isEdit ? (editVehicle.fuel_type || "universal") : "universal";
+  document.getElementById("vpEngine").value = isEdit ? (editVehicle.engine || "") : "";
+  document.getElementById("vpProtocol").value = isEdit ? (editVehicle.default_protocol || "obd2_j1979") : "obd2_j1979";
+  const vinPatEl = document.getElementById("vpVinPattern");
+  if (vinPatEl) vinPatEl.value = isEdit ? (editVehicle.vin_pattern || "") : "";
+  const descEl = document.getElementById("vpDescription");
+  if (descEl) descEl.value = isEdit ? (editVehicle.description || "") : "";
+
+  if (!isEdit) {
+    const modeEl = document.getElementById("vpMode");
+    if (modeEl) modeEl.value = "clone";
+    const copyEl = document.getElementById("vpCopyItems");
+    if (copyEl) {
+      copyEl.checked = false;
+      copyEl.disabled = false;
+    }
+  }
+
   modal.classList.remove("hidden");
   document.body.classList.add("overflow-hidden");
 }
 
+function openVehicleModal(editSlug = null) {
+  return openVehicleProfileModal(editSlug);
+}
+
 function closeVehicleModal() {
+  editingVehicleSlug = null;
   document.getElementById("vehicleProfileModal")?.classList.add("hidden");
   document.body.classList.remove("overflow-hidden");
 }
@@ -468,77 +813,101 @@ function onVehicleModalModeChange() {
 }
 
 async function saveVehicleProfileModal() {
-  const mode = document.getElementById("vpMode").value;
-  const slug = document.getElementById("vpSlug").value.trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_");
   const name = document.getElementById("vpName").value.trim();
   const extendsSlug = document.getElementById("vpExtends").value || null;
+  const metadata = {
+    name,
+    make: document.getElementById("vpMake").value.trim() || null,
+    model: document.getElementById("vpModel").value.trim() || null,
+    year: document.getElementById("vpYear").value ? Number(document.getElementById("vpYear").value) : null,
+    engine: document.getElementById("vpEngine").value.trim() || null,
+    fuel_type: document.getElementById("vpFuel").value,
+    extends_slug: extendsSlug,
+    default_protocol: document.getElementById("vpProtocol").value,
+    vin_pattern: document.getElementById("vpVinPattern")?.value.trim().toUpperCase() || null,
+    description: document.getElementById("vpDescription")?.value.trim() || "",
+  };
+
+  if (editingVehicleSlug) {
+    if (!name) {
+      return showConnAlert("Ingrese un nombre visible para el perfil.", "error");
+    }
+    const existing = OBDCore.ProfileStore.getVehicle(editingVehicleSlug);
+    if (existing?.configs?.dpf) {
+      metadata.dpf = existing.configs.dpf;
+    }
+    const res = await OBDCore.ProfileStore.updateVehicle(editingVehicleSlug, metadata);
+    if (!res.ok) {
+      return showConnAlert(res.error || "Error actualizando perfil.", "error");
+    }
+    closeVehicleModal();
+    renderVehicleSelector();
+    applyActiveVehicleToUI();
+    await loadCustomViews();
+    showConnAlert(`Perfil '${name}' actualizado.`, "success");
+    return;
+  }
+
+  const mode = document.getElementById("vpMode").value;
+  const slug = document.getElementById("vpSlug").value.trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_");
   if (!slug || !name) {
     showConnAlert("Ingrese un slug y nombre para el nuevo perfil.", "error");
     return;
   }
 
   const activeSlug = OBDCore.ProfileStore.getActiveVehicleSlug();
-  if (OBDCore.ProfileStore.backendAvailable) {
-    try {
-      let resp;
-      if (mode === "clone") {
-        resp = await apiFetchJson(`/api/vehicles/${encodeURIComponent(activeSlug)}/clone`, {
-          method: "POST",
-          body: JSON.stringify({
-            new_slug: slug,
-            name,
-            extends_slug: extendsSlug,
-            copy_items: document.getElementById("vpCopyItems").checked,
-          }),
-        });
-      } else {
-        resp = await apiFetchJson("/api/vehicles", {
-          method: "POST",
-          body: JSON.stringify({
-            slug,
-            name,
-            make: document.getElementById("vpMake").value.trim() || null,
-            model: document.getElementById("vpModel").value.trim() || null,
-            year: document.getElementById("vpYear").value ? Number(document.getElementById("vpYear").value) : null,
-            engine: document.getElementById("vpEngine").value.trim() || null,
-            fuel_type: document.getElementById("vpFuel").value,
-            extends_slug: extendsSlug,
-            default_protocol: document.getElementById("vpProtocol").value,
-          }),
-        });
-      }
-      if (!resp.ok || !resp.data?.ok) {
-        return showConnAlert(resp.data?.error || "Error guardando perfil en SQLite.", "error");
-      }
-      OBDCore.ProfileStore.vehicles[slug] = resp.data.vehicle;
-    } catch (e) {
-      return showConnAlert(`Error de red guardando perfil: ${e.message}`, "error");
-    }
-  } else {
-    const parent = OBDCore.ProfileStore.getVehicle(extendsSlug || activeSlug);
-    const newProfile = {
-      slug,
-      name,
-      make: document.getElementById("vpMake").value.trim() || parent?.make || null,
-      model: document.getElementById("vpModel").value.trim() || parent?.model || null,
-      year: document.getElementById("vpYear").value ? Number(document.getElementById("vpYear").value) : null,
-      engine: document.getElementById("vpEngine").value.trim() || parent?.engine || null,
-      fuel_type: document.getElementById("vpFuel").value,
-      extends_slug: extendsSlug,
-      default_protocol: document.getElementById("vpProtocol").value,
-      modules: JSON.parse(JSON.stringify(parent?.modules || [])),
-      signals: JSON.parse(JSON.stringify(parent?.signals || [])),
-      functions: JSON.parse(JSON.stringify(parent?.functions || [])),
-      configs: JSON.parse(JSON.stringify(parent?.configs || {})),
-    };
-    OBDCore.ProfileStore.saveOfflineVehicle(newProfile);
+  const res = mode === "clone"
+    ? await OBDCore.ProfileStore.cloneVehicle(activeSlug, {
+        ...metadata,
+        new_slug: slug,
+        copy_items: document.getElementById("vpCopyItems").checked,
+      })
+    : await OBDCore.ProfileStore.createVehicle({ ...metadata, slug });
+
+  if (!res.ok) {
+    return showConnAlert(res.error || "Error guardando perfil.", "error");
   }
 
   closeVehicleModal();
   await OBDCore.ProfileStore.setActiveVehicle(slug);
   renderVehicleSelector();
   applyActiveVehicleToUI();
+  await loadCustomViews();
   showConnAlert(`Perfil '${name}' creado y activado.`, "success");
+}
+
+async function deleteActiveVehicleProfile() {
+  const v = OBDCore.ProfileStore.getActiveVehicle();
+  if (!v) return;
+  const vehicles = OBDCore.ProfileStore.listVehicles();
+  if (vehicles.length <= 1) {
+    return showConnAlert("No se puede eliminar el único perfil de vehículo disponible.", "error");
+  }
+  if (v.slug === "generic_obd2") {
+    return showConnAlert("No se puede eliminar el perfil raíz 'generic_obd2'.", "error");
+  }
+  const confirmed = await showAppConfirm(
+    `¿Eliminar el perfil "${v.name || v.slug}" (${v.slug})?\nSe eliminarán sus módulos y señales propias y se cambiará al perfil de respaldo.`,
+    {
+      title: "Eliminar Perfil de Vehículo",
+      confirmLabel: "Eliminar",
+      danger: true,
+    }
+  );
+  if (!confirmed) return;
+
+  const res = await OBDCore.ProfileStore.deleteVehicle(v.slug);
+  if (!res.ok) {
+    return showConnAlert(res.error || "No se pudo eliminar el perfil.", "error");
+  }
+
+  activeLivePresetName = null;
+  document.getElementById("activePresetBanner")?.classList.add("hidden");
+  renderVehicleSelector();
+  applyActiveVehicleToUI();
+  await loadCustomViews();
+  const activeAfter = OBDCore.ProfileStore.getActiveVehicle();
+  showConnAlert(`Perfil '${v.name || v.slug}' eliminado. Activo: ${activeAfter?.name || res.fallbackSlug}.`, "success");
 }
 
 // =========================================================
@@ -577,18 +946,20 @@ function renderSavedConnections() {
   const el = document.getElementById("savedConnectionsList");
   if (!el) return;
   if (!savedConnections.length) {
-    el.innerHTML = `<span class="text-[11px] text-slate-500">No hay conexiones guardadas.</span>`;
+    el.innerHTML = `<span class="text-xs text-slate-400">No hay conexiones guardadas.</span>`;
     return;
   }
   el.innerHTML = savedConnections.map((c) => {
     const icon = c.transport === "webbluetooth" ? "🔵" : c.transport === "webserial" ? "🔌" : c.transport === "demo" ? "🎮" : "📡";
     return `
-      <div class="inline-flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px]">
-        <button onclick="connectSavedConnection('${escapeHtml(String(c.id))}')" class="text-slate-200 hover:text-sky-300 font-semibold flex items-center gap-1">
+      <div class="inline-flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-lg pl-2.5 pr-1 py-1 text-xs">
+        <button onclick="connectSavedConnection('${escapeHtml(String(c.id))}')" class="text-slate-200 hover:text-sky-300 font-semibold flex items-center gap-1.5 min-h-[28px]">
           <span>${icon}</span>
           <span>${escapeHtml(c.name)}</span>
         </button>
-        <button onclick="deleteSavedConnection('${escapeHtml(String(c.id))}')" class="text-slate-500 hover:text-red-400 ml-1" title="Eliminar conexión">&times;</button>
+        <button onclick="deleteSavedConnection('${escapeHtml(String(c.id))}')" class="w-7 h-7 rounded-md flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-slate-800 transition" title="Eliminar conexión" aria-label="Eliminar conexión">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
     `;
   }).join("");
@@ -727,10 +1098,12 @@ function switchConnTab(tab) {
 function toggleBridgeInstructions(forceOpen = null) {
   const box = document.getElementById("bridgeHelpBox");
   const chev = document.getElementById("bridgeChevron");
+  const btn = document.getElementById("btnBridgeHelp");
   if (!box) return;
   const shouldOpen = forceOpen !== null ? forceOpen : box.classList.contains("hidden");
   box.classList.toggle("hidden", !shouldOpen);
   if (chev) chev.innerText = shouldOpen ? "▴" : "▾";
+  if (btn) btn.setAttribute("aria-expanded", String(shouldOpen));
 }
 
 function toggleHeaderDrawer(forceState = null) {
@@ -846,9 +1219,22 @@ async function checkLocalBridgeAvailability() {
     const apiRes = await fetch(`${apiPrefix}/api/status`, { method: "GET" });
     if (apiRes.ok) {
       sqliteData = await apiRes.json();
-      sqliteOk = true;
+      if (sqliteData && sqliteData.sqlite !== false) {
+        const vehRes = await fetch(`${apiPrefix}/api/vehicles`, { method: "GET" });
+        if (vehRes.ok) {
+          const vehData = await vehRes.json();
+          if (vehData && Array.isArray(vehData.vehicles)) {
+            sqliteOk = true;
+          }
+        }
+      }
     }
   } catch (_) {}
+
+  if (!isCapacitorTcp && window.OBDCore?.ProfileStore) {
+    OBDCore.ProfileStore.backendAvailable = sqliteOk;
+    updateBackendBadge();
+  }
 
   if (isCapacitorTcp) {
     if (dot && txt) {
@@ -864,7 +1250,7 @@ async function checkLocalBridgeAvailability() {
   let bridgeOk = false;
   let bridgeData = null;
   if (sameTarget) {
-    bridgeOk = sqliteOk;
+    bridgeOk = Boolean(sqliteData);
     bridgeData = sqliteData;
   } else {
     try {
@@ -880,9 +1266,9 @@ async function checkLocalBridgeAvailability() {
     updateWifiBadge(bridgeData.wifi);
     if (dot && txt) {
       dot.className = "w-2.5 h-2.5 rounded-full bg-emerald-400";
-      txt.innerText = sameTarget
-        ? "Bridge local y SQLite activos"
-        : (sqliteOk ? "Bridge Wi-Fi local y SQLite Cloud activos" : "Bridge Wi-Fi local activo");
+      txt.innerText = sqliteOk
+        ? (sameTarget ? "Bridge local y SQLite activos" : "Bridge Wi-Fi local y SQLite Cloud activos")
+        : "Bridge Wi-Fi local activo (sin SQLite)";
       txt.className = "text-emerald-300 font-medium truncate";
     }
   } else if (sqliteOk) {
@@ -1007,83 +1393,108 @@ function getWatchIdsForActiveTab() {
 // CONEXIÓN MULTI-TRANSPORTE
 // =========================================================
 async function connectMode(mode, savedConn = null) {
-  await disconnectOBD(true);
-  showConnAlert(`Iniciando conexión (${mode.toUpperCase()})...`, "info");
+  const connBtnIds = ["btnConnBle", "btnConnSerial", "btnConnWifi", "btnDemo", "btnHeroDemo"];
+  const savedBtnStates = connBtnIds.map((id) => {
+    const btn = document.getElementById(id);
+    return btn ? { btn, html: btn.innerHTML, disabled: btn.disabled } : null;
+  }).filter(Boolean);
 
-  if (mode === "ble") {
-    const t = new OBDTransports.WebBluetoothTransport();
-    const res = await t.connect({
-      deviceFilter: document.getElementById("inpBleDeviceFilter")?.value?.trim() || "",
-      serviceUuid: document.getElementById("inpBleServiceUuid")?.value?.trim() || "",
-      notifyUuid: document.getElementById("inpBleNotifyUuid")?.value?.trim() || "",
-      writeUuid: document.getElementById("inpBleWriteUuid")?.value?.trim() || "",
-    });
-    if (!res.ok) return showConnAlert(res.message, "error");
-    activeTransport = t;
-    transportType = "ble";
-    showConnAlert(res.message, "success");
-  } else if (mode === "serial") {
-    const baud = document.getElementById("inpBaud")?.value || 38400;
-    const t = new OBDTransports.WebSerialTransport();
-    const res = await t.connect(baud);
-    if (!res.ok) return showConnAlert(res.message, "error");
-    activeTransport = t;
-    transportType = "serial";
-    showConnAlert(res.message, "success");
-  } else if (mode === "wifi") {
-    const ip = savedConn?.host || document.getElementById("inpIp")?.value?.trim() || "192.168.0.10";
-    const port = parseInt(savedConn?.port || document.getElementById("inpPort")?.value || "35000", 10);
-    if (window.OBDTransports?.isCapacitorNative?.() && window.Capacitor?.Plugins?.ElmTcp) {
-      const t = new OBDTransports.CapacitorTcpTransport();
+  const activeBtnIdMap = { ble: "btnConnBle", serial: "btnConnSerial", wifi: "btnConnWifi", demo: "btnDemo" };
+  savedBtnStates.forEach(({ btn }) => {
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+    if (btn.id === activeBtnIdMap[mode] || (mode === "demo" && btn.id === "btnHeroDemo")) {
+      btn.innerHTML = `<span class="inline-block animate-spin">⏳</span> <span>Conectando (${escapeHtml(mode.toUpperCase())})...</span>`;
+    }
+  });
+
+  try {
+    await disconnectOBD(true);
+    showConnAlert(`Iniciando conexión (${mode.toUpperCase()})...`, "info");
+
+    if (mode === "ble") {
+      const t = new OBDTransports.WebBluetoothTransport();
       const res = await t.connect({
-        host: ip,
-        port,
-        timeoutMs: 5000,
-        bindWifi: true,
-        vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+        deviceFilter: document.getElementById("inpBleDeviceFilter")?.value?.trim() || "",
+        serviceUuid: document.getElementById("inpBleServiceUuid")?.value?.trim() || "",
+        notifyUuid: document.getElementById("inpBleNotifyUuid")?.value?.trim() || "",
+        writeUuid: document.getElementById("inpBleWriteUuid")?.value?.trim() || "",
       });
       if (!res.ok) return showConnAlert(res.message, "error");
       activeTransport = t;
-      transportType = "wifi";
-      showConnAlert(res.message || `Conectado por TCP Wi-Fi Nativo (${ip}:${port})`, "success");
-    } else {
-      const t = new OBDTransports.WiFiBridgeTransport(getBridgeUrl());
-      const res = await t.connect(ip, port, {
-        vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
-        connectionId: savedConn && /^\d+$/.test(String(savedConn.id)) ? Number(savedConn.id) : null,
-      });
-      if (!res.ok) {
-        toggleBridgeHelp(true);
-        return showConnAlert(res.message, "error");
-      }
-      toggleBridgeHelp(false);
+      transportType = "ble";
+      showConnAlert(res.message, "success");
+    } else if (mode === "serial") {
+      const baud = document.getElementById("inpBaud")?.value || 38400;
+      const t = new OBDTransports.WebSerialTransport();
+      const res = await t.connect(baud);
+      if (!res.ok) return showConnAlert(res.message, "error");
       activeTransport = t;
-      transportType = "wifi";
-      showConnAlert(res.message || "Conectado por Wi-Fi Bridge", "success");
+      transportType = "serial";
+      showConnAlert(res.message, "success");
+    } else if (mode === "wifi") {
+      const ip = savedConn?.host || document.getElementById("inpIp")?.value?.trim() || "192.168.0.10";
+      const port = parseInt(savedConn?.port || document.getElementById("inpPort")?.value || "35000", 10);
+      if (window.OBDTransports?.isCapacitorNative?.() && window.Capacitor?.Plugins?.ElmTcp) {
+        const t = new OBDTransports.CapacitorTcpTransport();
+        const res = await t.connect({
+          host: ip,
+          port,
+          timeoutMs: 5000,
+          bindWifi: true,
+          vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+        });
+        if (!res.ok) return showConnAlert(res.message, "error");
+        activeTransport = t;
+        transportType = "wifi";
+        showConnAlert(res.message || `Conectado por TCP Wi-Fi Nativo (${ip}:${port})`, "success");
+      } else {
+        const t = new OBDTransports.WiFiBridgeTransport(getBridgeUrl());
+        const res = await t.connect(ip, port, {
+          vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+          connectionId: savedConn && /^\d+$/.test(String(savedConn.id)) ? Number(savedConn.id) : null,
+        });
+        if (!res.ok) {
+          toggleBridgeHelp(true);
+          return showConnAlert(res.message, "error");
+        }
+        toggleBridgeHelp(false);
+        activeTransport = t;
+        transportType = "wifi";
+        showConnAlert(res.message || "Conectado por Wi-Fi Bridge", "success");
+      }
+    } else if (mode === "demo") {
+      const t = new OBDTransports.DemoTransport(OBDCore.ProfileStore.getActiveVehicleSlug());
+      const res = await t.connect({ vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug() });
+      activeTransport = t;
+      transportType = "demo";
+      showConnAlert(res.message, "success");
     }
-  } else if (mode === "demo") {
-    const t = new OBDTransports.DemoTransport(OBDCore.ProfileStore.getActiveVehicleSlug());
-    const res = await t.connect({ vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug() });
-    activeTransport = t;
-    transportType = "demo";
-    showConnAlert(res.message, "success");
-  }
 
-  resetMinMax();
-  updateConnectionHeader();
-  closeConnectModal();
-  const countBadge = document.getElementById("sensorCountBadge");
-  if (countBadge) countBadge.innerText = String(getSupportedIds().length);
-  renderAllSensors();
-  await refreshVehicleInfo();
-  const autoDetectWanted = Boolean(document.getElementById("chkAutoDetectOnConnect")?.checked);
-  if (autoDetectWanted) {
-    await autoMatchVehicleByVin({ fromConnect: true, silentIfUnchanged: true });
+    resetMinMax();
+    updateConnectionHeader();
+    closeConnectModal();
+    const countBadge = document.getElementById("sensorCountBadge");
+    if (countBadge) countBadge.innerText = String(getSupportedIds().length);
+    renderAllSensors();
+    await refreshVehicleInfo();
+    const autoDetectWanted = Boolean(document.getElementById("chkAutoDetectOnConnect")?.checked);
+    if (autoDetectWanted) {
+      await autoMatchVehicleByVin({ fromConnect: true, silentIfUnchanged: true });
+    }
+    await scanDTCs();
+    await refreshSqliteSessions();
+    updateClientRawCount();
+    drawThermalChart();
+    startPolling();
+  } finally {
+    savedBtnStates.forEach(({ btn, html, disabled }) => {
+      btn.disabled = disabled;
+      btn.removeAttribute("aria-busy");
+      btn.innerHTML = html;
+    });
+    detectCapabilities();
   }
-  await scanDTCs();
-  await refreshSqliteSessions();
-  updateClientRawCount();
-  startPolling();
 }
 
 async function disconnectOBD(silent = false) {
@@ -1154,8 +1565,8 @@ function updateConnectionHeader() {
   const modalDiscSec = document.getElementById("connModalDisconnectSection");
 
   if (transportType === "disconnected") {
-    if (badge) badge.className = "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700 shrink-0";
-    if (dot) dot.className = "w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-slate-500";
+    if (badge) badge.className = "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700 shrink-0";
+    if (dot) dot.className = "w-2 h-2 rounded-full bg-slate-500";
     if (txt) txt.innerText = "Desconectado";
     if (sub) sub.innerText = "Escáner Multi-Vehículo • SAE J1979 / ISO-TP / UDS (ISO 14229)";
     discBtn?.classList.add("hidden");
@@ -1171,8 +1582,8 @@ function updateConnectionHeader() {
       replay: [activeTransport?.replayBadge || "REPLAY", "bg-purple-500/20 text-purple-200 border-purple-500/40", "bg-purple-400"],
     };
     const [label, cls, dotCls] = labels[transportType] || ["Conectado", "bg-sky-500/20 text-sky-300", "bg-sky-400"];
-    if (badge) badge.className = `inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold border shrink-0 ${cls}`;
-    if (dot) dot.className = `w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full ${dotCls} pulse-dot`;
+    if (badge) badge.className = `inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border shrink-0 ${cls}`;
+    if (dot) dot.className = `w-2 h-2 rounded-full ${dotCls} pulse-dot`;
     if (txt) txt.innerText = label;
     if (sub) sub.innerText = `${activeTransport?.adapterVersion || "ELM327"} • ${activeTransport?.protocol || ""}`;
     discBtn?.classList.remove("hidden");
@@ -1181,6 +1592,7 @@ function updateConnectionHeader() {
     if (toggleLbl) toggleLbl.innerText = "Cambiar";
     updateReplayBanner();
   }
+  syncDisconnectedHero();
 }
 
 function updateReplayBanner() {
@@ -1205,14 +1617,24 @@ function updateReplayBanner() {
 function showConnAlert(msg, type = "info") {
   const el = document.getElementById("connAlert");
   if (!el) return;
+  if (connAlertTimer) {
+    clearTimeout(connAlertTimer);
+    connAlertTimer = null;
+  }
   el.classList.remove("hidden");
   const styles = {
-    error: "bg-red-950/60 border-red-500/40 text-red-200",
-    success: "bg-emerald-950/60 border-emerald-500/40 text-emerald-200",
-    info: "bg-sky-950/60 border-sky-500/40 text-sky-200",
+    error: "bg-red-950/95 border-red-500/60 text-red-200",
+    success: "bg-emerald-950/95 border-emerald-500/60 text-emerald-200",
+    info: "bg-sky-950/95 border-sky-500/60 text-sky-200",
   };
-  el.className = `mt-2.5 px-3 py-2 rounded-xl text-xs border flex items-center justify-between gap-2 ${styles[type] || styles.info}`;
-  el.innerHTML = `<span>${escapeHtml(msg)}</span><button onclick="this.parentElement.classList.add('hidden')" class="font-bold opacity-70 hover:opacity-100">&times;</button>`;
+  el.className = `pointer-events-auto w-full max-w-2xl px-3.5 py-2.5 rounded-xl text-xs sm:text-sm border shadow-2xl backdrop-blur-md flex items-center justify-between gap-3 ${styles[type] || styles.info}`;
+  el.innerHTML = `<span class="leading-snug">${escapeHtml(msg)}</span><button type="button" onclick="this.parentElement.classList.add('hidden')" class="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center opacity-80 hover:opacity-100 hover:bg-black/15 transition shrink-0" aria-label="Cerrar notificación"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>`;
+  if (type !== "error") {
+    connAlertTimer = setTimeout(() => {
+      el.classList.add("hidden");
+      connAlertTimer = null;
+    }, 6000);
+  }
 }
 
 // =========================================================
@@ -1224,12 +1646,12 @@ function toggleAudioAlert() {
   const ico = document.getElementById("audioIcon");
   if (audioAlertsEnabled) {
     ico.innerText = "🔔";
-    btn.className = "w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold bg-amber-500/20 border border-amber-500/40 text-amber-300";
+    btn.className = "w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-sm sm:text-xs font-semibold bg-amber-500/20 border border-amber-500/40 text-amber-300";
     playBeep(880, 0.08);
     showConnAlert("Alarma sonora activada (Refrigerante >= 96°C o Batería < 11.8V).", "info");
   } else {
     ico.innerText = "🔕";
-    btn.className = "w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold text-slate-400 hover:text-amber-300 hover:bg-slate-800/80 transition";
+    btn.className = "w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-sm sm:text-xs font-semibold text-slate-400 hover:text-amber-300 hover:bg-slate-800/80 transition";
   }
 }
 
@@ -1360,11 +1782,13 @@ function renderModulesAndFunctions() {
               ${m.notes ? `<p class="text-[11px] text-slate-400 mt-2">${escapeHtml(m.notes)}</p>` : ""}
             </div>
             <div class="flex flex-wrap gap-1.5 pt-2 border-t border-slate-800/80">
-              <button onclick="readModuleIdentSheet('${escapeHtml(m.code)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">🪪 Ficha ECU (F180–F19E)</button>
-              <button onclick="readModuleDtcsDetailed('${escapeHtml(m.code)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30">🚨 DTCs UDS (19 02/04/06)</button>
-              <button onclick="clearModuleDtcs('${escapeHtml(m.code)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30">🧹 Borrar DTCs (14)</button>
-              <button onclick="selectModuleForDidSweep('${escapeHtml(m.code)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30">🔎 Barrer DIDs</button>
-              <button onclick="switchToModule('${escapeHtml(m.code)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">🔀 Activar Bus</button>
+              <button onclick="readModuleIdentSheet('${escapeHtml(m.code)}')" class="min-h-[36px] px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">🪪 Ficha ECU (F180–F19E)</button>
+              <button onclick="readModuleDtcsDetailed('${escapeHtml(m.code)}')" class="min-h-[36px] px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30">🚨 DTCs UDS (19 02/04/06)</button>
+              <button onclick="clearModuleDtcs('${escapeHtml(m.code)}')" class="min-h-[36px] px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30">🧹 Borrar DTCs (14)</button>
+              <button onclick="selectModuleForDidSweep('${escapeHtml(m.code)}')" class="min-h-[36px] px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30">🔎 Barrer DIDs</button>
+              <button onclick="switchToModule('${escapeHtml(m.code)}')" class="min-h-[36px] px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">🔀 Activar Bus</button>
+              <button type="button" onclick="openModuleModal('${escapeHtml(m.code)}')" aria-label="Editar módulo ${escapeHtml(m.code)}" title="Editar módulo ${escapeHtml(m.code)}" class="min-h-[36px] px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 transition">✏️ Editar</button>
+              <button type="button" onclick="deleteModuleProfile('${escapeHtml(m.code)}')" aria-label="Eliminar módulo ${escapeHtml(m.code)}" title="Eliminar módulo ${escapeHtml(m.code)}" class="min-h-[36px] px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 transition">🗑️ Eliminar</button>
             </div>
           </div>`;
       }).join("");
@@ -1543,36 +1967,76 @@ async function saveDiscoveredModule(idx) {
   const ecu = lastDiscoveredEcus[idx];
   if (!ecu) return;
   const defaultCode = ecu.suggested_code || (ecu.tx_id === "7E0" ? "ECM" : ecu.tx_id === "7E1" ? "TCM" : `ECU_${ecu.tx_id}`);
-  const code = prompt("Código del módulo (ej: ECM, TCM, ABS):", defaultCode);
-  if (!code) return;
+  const code = await showAppPrompt("Código del módulo (ej: ECM, TCM, ABS):", defaultCode, {
+    title: "Guardar módulo descubierto",
+    confirmLabel: "Guardar",
+  });
+  if (!code || !code.trim()) return;
   const mod = _discoveredToModuleDef(ecu);
   const slug = OBDCore.ProfileStore.getActiveVehicleSlug();
+  const cleanCode = code.trim().toUpperCase();
   const payload = {
     ...mod,
-    code: code.trim().toUpperCase(),
-    name: ecu.system_name || (ecu.part_number ? `${code.trim().toUpperCase()} (${ecu.part_number})` : `Módulo ${code.trim().toUpperCase()}`),
+    code: cleanCode,
+    name: ecu.system_name || (ecu.part_number ? `${cleanCode} (${ecu.part_number})` : `Módulo ${cleanCode}`),
     discovery_status: "discovered",
   };
   await persistModuleToProfile(slug, payload);
 }
 
-function openModuleModal() {
-  document.getElementById("moduleModal")?.classList.remove("hidden");
+let editingModuleCode = null;
+
+function openModuleModal(editCode = null) {
+  const modal = document.getElementById("moduleModal");
+  if (!modal) return;
+  const targetCode = editCode ? String(editCode).trim().toUpperCase() : null;
+  const mod = targetCode ? OBDCore.ProfileStore.getModule(targetCode) : null;
+  editingModuleCode = mod ? mod.code : null;
+  const isEdit = Boolean(editingModuleCode);
+
+  const titleEl = document.getElementById("moduleModalTitle");
+  if (titleEl) {
+    titleEl.innerText = isEdit ? "Editar Módulo ECU" : "Agregar Módulo ECU";
+  }
+
+  const codeEl = document.getElementById("modCode");
+  if (codeEl) {
+    codeEl.value = isEdit ? mod.code : "";
+    codeEl.disabled = isEdit;
+    codeEl.classList.toggle("opacity-60", isEdit);
+    codeEl.classList.toggle("cursor-not-allowed", isEdit);
+  }
+
+  document.getElementById("modName").value = isEdit ? (mod.name || mod.code) : "";
+  document.getElementById("modProtocol").value = isEdit ? (mod.protocol || "uds_iso14229") : "uds_iso14229";
+  document.getElementById("modBusProtocol").value = isEdit ? (mod.bus_protocol || "ATSP6") : "ATSP6";
+  document.getElementById("modTx").value = isEdit ? (mod.tx_id || mod.tx_header || "7E0") : "7E1";
+  document.getElementById("modRx").value = isEdit ? (mod.rx_id || mod.rx_header || "7E8") : "7E9";
+  document.getElementById("modSessionCmd").value = isEdit ? (mod.session_cmd || "") : "1003";
+  document.getElementById("modDiscoveryStatus").value = isEdit ? (mod.discovery_status || "assumed") : "assumed";
+  const notesEl = document.getElementById("modNotes");
+  if (notesEl) notesEl.value = isEdit ? (mod.notes || "") : "";
+
+  modal.classList.remove("hidden");
   document.body.classList.add("overflow-hidden");
 }
 
 function closeModuleModal() {
+  editingModuleCode = null;
   document.getElementById("moduleModal")?.classList.add("hidden");
   document.body.classList.remove("overflow-hidden");
 }
 
 async function saveModuleFromModal() {
-  const code = document.getElementById("modCode").value.trim().toUpperCase();
+  const code = (editingModuleCode || document.getElementById("modCode").value).trim().toUpperCase();
   const name = document.getElementById("modName").value.trim() || code;
   if (!code) return showConnAlert("Ingrese el código del módulo (ej: TCM).", "error");
   const busProtocol = document.getElementById("modBusProtocol")?.value || "ATSP6";
   const canBaud = ["ATSP8", "ATSP9"].includes(busProtocol) ? 250 : (["ATSP3", "ATSP4", "ATSP5"].includes(busProtocol) ? 10 : 500);
+  const notesVal = document.getElementById("modNotes")?.value.trim() || null;
+  const existing = editingModuleCode ? OBDCore.ProfileStore.getModule(editingModuleCode) : null;
   const payload = {
+    ...(existing ? { keepalive_cmd: existing.keepalive_cmd || null } : {}),
     code,
     name,
     protocol: document.getElementById("modProtocol").value,
@@ -1582,34 +2046,63 @@ async function saveModuleFromModal() {
     session_cmd: document.getElementById("modSessionCmd").value.trim().toUpperCase() || null,
     discovery_status: document.getElementById("modDiscoveryStatus").value,
     can_baud: canBaud,
+    notes: notesVal,
   };
-  await persistModuleToProfile(OBDCore.ProfileStore.getActiveVehicleSlug(), payload);
-  closeModuleModal();
+  const slug = OBDCore.ProfileStore.getActiveVehicleSlug();
+  if (editingModuleCode) {
+    const res = await OBDCore.ProfileStore.updateModule(slug, editingModuleCode, payload);
+    if (!res.ok) {
+      return showConnAlert(res.error || "Error actualizando módulo.", "error");
+    }
+    closeModuleModal();
+    applyActiveVehicleToUI();
+    showConnAlert(`Módulo ${editingModuleCode} actualizado.`, "success");
+    return;
+  }
+  const saved = await persistModuleToProfile(slug, payload);
+  if (saved) closeModuleModal();
 }
 
 async function persistModuleToProfile(slug, modPayload) {
-  if (OBDCore.ProfileStore.backendAvailable) {
-    try {
-      const res = await apiFetchJson(`/api/vehicles/${encodeURIComponent(slug)}/modules`, {
-        method: "POST",
-        body: JSON.stringify(modPayload),
-      });
-      if (res.ok && res.data?.ok) {
-        await OBDCore.ProfileStore.refreshVehicle(slug);
-        applyActiveVehicleToUI();
-        showConnAlert(`Módulo ${modPayload.code} guardado en SQLite.`, "success");
-        return;
-      }
-      return showConnAlert(res.data?.error || "Error guardando módulo.", "error");
-    } catch (_) {}
+  const res = await OBDCore.ProfileStore.createModule(slug, modPayload);
+  if (!res.ok) {
+    showConnAlert(res.error || "Error guardando módulo.", "error");
+    return false;
   }
-  const v = OBDCore.ProfileStore.getVehicle(slug);
-  if (v) {
-    v.modules = [...(v.modules || []).filter((m) => m.code !== modPayload.code), modPayload];
-    OBDCore.ProfileStore.saveOfflineVehicle(v);
-    applyActiveVehicleToUI();
-    showConnAlert(`Módulo ${modPayload.code} guardado localmente.`, "success");
+  applyActiveVehicleToUI();
+  showConnAlert(
+    `Módulo ${modPayload.code} guardado ${OBDCore.ProfileStore.backendAvailable ? "en SQLite" : "localmente"}.`,
+    "success"
+  );
+  return true;
+}
+
+async function deleteModuleProfile(moduleCode) {
+  const slug = OBDCore.ProfileStore.getActiveVehicleSlug();
+  const mod = OBDCore.ProfileStore.getModule(moduleCode);
+  if (!mod) return;
+  if (OBDCore.ProfileStore.backendAvailable && mod.inherited_from && mod.inherited_from !== slug) {
+    return showConnAlert(
+      `El módulo '${mod.code}' es heredado de '${mod.inherited_from}'. Cambie a ese perfil para eliminarlo.`,
+      "info"
+    );
   }
+  const confirmed = await showAppConfirm(
+    `¿Eliminar el módulo ECU "${mod.name || mod.code}" (${mod.code}) del perfil activo?`,
+    {
+      title: "Eliminar Módulo ECU",
+      confirmLabel: "Eliminar",
+      danger: true,
+    }
+  );
+  if (!confirmed) return;
+
+  const res = await OBDCore.ProfileStore.deleteModule(slug, mod.code);
+  if (!res.ok) {
+    return showConnAlert(res.error || "No se pudo eliminar el módulo.", "error");
+  }
+  applyActiveVehicleToUI();
+  showConnAlert(`Módulo ${mod.code} eliminado.`, "success");
 }
 
 async function switchToModule(moduleCode) {
@@ -1799,12 +2292,13 @@ async function clearModuleDtcs(moduleCode) {
     return showConnAlert("Conecte un adaptador primero.", "error");
   }
   const mod = OBDCore.ProfileStore.getModule(moduleCode);
-  const confirmed = confirm(
-    `⚠️ Borrado UDS de DTCs (14 FF FF FF) en módulo ${moduleCode}\n\n` +
+  const confirmed = await showAppConfirm(
+    `Borrado UDS de DTCs (14 FF FF FF) en módulo ${moduleCode}\n\n` +
     "PRECONDICIÓN KOEO OBLIGATORIA:\n" +
     "• Llave en contacto (ON) con motor APAGADO (0 RPM).\n" +
     "• Se verificará RPM (010C) antes de enviar 14 FF FF FF.\n\n" +
-    "¿Desea continuar?"
+    "¿Desea continuar?",
+    { title: `Borrar DTCs UDS (${moduleCode})`, confirmLabel: "Continuar", danger: true }
   );
   if (!confirmed) return;
 
@@ -1814,10 +2308,11 @@ async function clearModuleDtcs(moduleCode) {
   updateClientRawCount();
 
   if (res && res.koeo_warning) {
-    const force = confirm(
-      `⛔ GUARDIA KOEO ACTIVA: ${res.error}\n\n` +
+    const force = await showAppConfirm(
+      `GUARDIA KOEO ACTIVA: ${res.error}\n\n` +
       "Recomendado: apagar el motor, dejar en contacto ON y reintentar.\n" +
-      "¿Desea FORZAR el envío de 14 FF FF FF de todas formas?"
+      "¿Desea FORZAR el envío de 14 FF FF FF de todas formas?",
+      { title: "Advertencia KOEO", confirmLabel: "Forzar envío", danger: true }
     );
     if (!force) {
       return showConnAlert(res.error, "error");
@@ -2045,7 +2540,11 @@ async function executeVehicleFunction(functionCode) {
     return showConnAlert("Conecte un adaptador primero.", "error");
   }
   if (fn.safety_level && fn.safety_level !== "read_only") {
-    if (!confirm(`Esta función requiere precondición (${fn.safety_level}): ${fn.description}\n¿Desea continuar?`)) return;
+    const ok = await showAppConfirm(
+      `Esta función requiere precondición (${fn.safety_level}): ${fn.description}\n\n¿Desea continuar?`,
+      { title: fn.name || "Confirmar función", confirmLabel: "Ejecutar", danger: true }
+    );
+    if (!ok) return;
   }
 
   const mod = OBDCore.ProfileStore.getModule(fn.module_code);
@@ -2397,32 +2896,120 @@ function renderSignalFilterOptions() {
   if (mods.some((m) => m.code === cur)) modSel.value = cur;
 }
 
-function openSignalModal() {
-  document.getElementById("signalModal")?.classList.remove("hidden");
-  document.getElementById("sigTestOutput").innerText = "";
+let editingSignalRef = null;
+
+function _findProfileSignal(ref) {
+  if (!ref) return null;
+  const refStr = String(ref);
+  const list = OBDCore.ProfileStore.getSignals();
+  return list.find((s) => s.signal_key === refStr || (s.id !== undefined && String(s.id) === refStr)) || null;
+}
+
+function openSignalModal(editRef = null) {
+  const modal = document.getElementById("signalModal");
+  if (!modal) return;
+  const sig = editRef ? (_findProfileSignal(editRef) || getSignalMeta(editRef)) : null;
+  editingSignalRef = sig ? (sig.signal_key || String(editRef)) : null;
+  const isEdit = Boolean(editingSignalRef);
+
+  const titleEl = document.getElementById("signalModalTitle");
+  if (titleEl) {
+    titleEl.innerText = isEdit ? "Editar Señal" : "Definir Señal & Probar Decodificador";
+  }
+
+  const keyEl = document.getElementById("sigKey");
+  if (keyEl) {
+    keyEl.value = isEdit ? (sig.signal_key || sig.id || "") : "";
+    keyEl.disabled = isEdit;
+    keyEl.classList.toggle("opacity-60", isEdit);
+    keyEl.classList.toggle("cursor-not-allowed", isEdit);
+  }
+
+  document.getElementById("sigModule").value = isEdit ? (sig.module_code || "ECM") : "ECM";
+  document.getElementById("sigCmd").value = isEdit ? (sig.command || sig.pid || sig.signal_key || "") : "";
+  document.getElementById("sigPrefix").value = isEdit ? (sig.response_prefix || "") : "";
+  document.getElementById("sigName").value = isEdit ? (sig.name || "") : "";
+  document.getElementById("sigUnit").value = isEdit ? (sig.unit || "") : "";
+  document.getElementById("sigBix").value = isEdit ? (sig.bix ?? 0) : 0;
+  document.getElementById("sigBitLen").value = isEdit ? (sig.bit_len ?? 8) : 8;
+  document.getElementById("sigEndian").value = isEdit ? (sig.endian || "big") : "big";
+  document.getElementById("sigSigned").value = isEdit && sig.signed ? "true" : "false";
+  document.getElementById("sigMinBytes").value = isEdit ? (sig.min_bytes ?? 1) : 1;
+  document.getElementById("sigMul").value = isEdit ? (sig.mul ?? 1) : 1;
+  document.getElementById("sigDiv").value = isEdit ? (sig.div ?? 1) : 1;
+  document.getElementById("sigOffset").value = isEdit ? (sig.add_offset ?? 0) : 0;
+  document.getElementById("sigRound").value = isEdit && sig.round_digits != null ? String(sig.round_digits) : "";
+  document.getElementById("sigValidation").value = isEdit ? (sig.validation_status || "unverified") : "unverified";
+
+  const catSel = document.getElementById("sigCategory");
+  if (catSel) {
+    const catVal = isEdit ? (sig.category || "fuel_engine") : "fuel_engine";
+    if (![...catSel.options].some((o) => o.value === catVal)) {
+      const opt = document.createElement("option");
+      opt.value = catVal;
+      opt.textContent = catVal;
+      catSel.appendChild(opt);
+    }
+    catSel.value = catVal;
+  }
+
+  const spSel = document.getElementById("sigSpecial");
+  if (spSel) {
+    const spVal = isEdit ? (sig.special_decoder || "") : "";
+    if (spVal && ![...spSel.options].some((o) => o.value === spVal)) {
+      const opt = document.createElement("option");
+      opt.value = spVal;
+      opt.textContent = spVal;
+      spSel.appendChild(opt);
+    }
+    spSel.value = spVal;
+  }
+
+  const minEl = document.getElementById("sigMin");
+  if (minEl) minEl.value = isEdit ? (sig.min_val ?? sig.min ?? 0) : 0;
+  const maxEl = document.getElementById("sigMax");
+  if (maxEl) maxEl.value = isEdit ? (sig.max_val ?? sig.max ?? 100) : 100;
+  const descEl = document.getElementById("sigDesc");
+  if (descEl) descEl.value = isEdit ? (sig.description || "") : "";
+
+  document.getElementById("sigTestRaw").value = "";
+  const outEl = document.getElementById("sigTestOutput");
+  if (outEl) {
+    outEl.innerText = "";
+    outEl.className = "text-[11px] font-mono text-slate-300";
+  }
+
+  modal.classList.remove("hidden");
   document.body.classList.add("overflow-hidden");
 }
 
 function closeSignalModal() {
+  editingSignalRef = null;
   document.getElementById("signalModal")?.classList.add("hidden");
   document.body.classList.remove("overflow-hidden");
 }
 
 function _readSignalForm() {
-  const key = document.getElementById("sigKey").value.trim().toUpperCase();
+  const key = (editingSignalRef || document.getElementById("sigKey").value).trim().toUpperCase();
   const cmd = (document.getElementById("sigCmd").value.trim() || key).toUpperCase();
   const prefix = document.getElementById("sigPrefix").value.trim().toUpperCase() || null;
   const roundRaw = document.getElementById("sigRound").value.trim();
   const special = document.getElementById("sigSpecial").value || null;
+  const name = document.getElementById("sigName").value.trim() || key;
+  const minRaw = document.getElementById("sigMin")?.value;
+  const maxRaw = document.getElementById("sigMax")?.value;
   return {
     signal_key: key,
     module_code: document.getElementById("sigModule").value.trim().toUpperCase() || "ECM",
     command: cmd,
     response_prefix: prefix,
-    name: document.getElementById("sigName").value.trim() || key,
-    short_name: (document.getElementById("sigName").value.trim() || key).slice(0, 18),
+    name,
+    short_name: name.slice(0, 18),
     unit: document.getElementById("sigUnit").value.trim(),
     category: document.getElementById("sigCategory").value,
+    min_val: minRaw !== undefined && minRaw !== "" ? Number(minRaw) : 0,
+    max_val: maxRaw !== undefined && maxRaw !== "" ? Number(maxRaw) : 100,
+    description: document.getElementById("sigDesc")?.value.trim() || "",
     bix: Number(document.getElementById("sigBix").value || 0),
     bit_len: Number(document.getElementById("sigBitLen").value || 8),
     endian: document.getElementById("sigEndian").value,
@@ -2437,6 +3024,12 @@ function _readSignalForm() {
     access_mode: "read_only",
     source: "user",
   };
+}
+
+function refreshSignalDependentsUI() {
+  applyActiveVehicleToUI();
+  renderCustomViewTabs();
+  renderActiveCustomView();
 }
 
 async function testSignalDecode() {
@@ -2489,31 +3082,80 @@ async function saveSignalFromModal() {
   if (!sigDef.signal_key) return showConnAlert("El campo signal_key es obligatorio.", "error");
   const slug = OBDCore.ProfileStore.getActiveVehicleSlug();
 
-  if (OBDCore.ProfileStore.backendAvailable) {
-    try {
-      const res = await apiFetchJson(`/api/vehicles/${encodeURIComponent(slug)}/signals`, {
-        method: "POST",
-        body: JSON.stringify(sigDef),
-      });
-      if (res.ok && res.data?.ok) {
-        await OBDCore.ProfileStore.refreshVehicle(slug);
-        closeSignalModal();
-        applyActiveVehicleToUI();
-        showConnAlert(`Señal ${sigDef.signal_key} guardada en SQLite.`, "success");
-        return;
-      }
-      return showConnAlert(res.data?.error || "Error guardando señal.", "error");
-    } catch (_) {}
+  if (editingSignalRef) {
+    const existing = _findProfileSignal(editingSignalRef);
+    const payload = {
+      ...(existing ? {
+        warn_low: existing.warn_low ?? null,
+        crit_low: existing.crit_low ?? null,
+        warn_high: existing.warn_high ?? null,
+        crit_high: existing.crit_high ?? null,
+        enum_map: existing.enum_map ?? null,
+        access_mode: existing.access_mode || "read_only",
+        source: existing.source || "user",
+      } : {}),
+      ...sigDef,
+    };
+    const res = await OBDCore.ProfileStore.updateSignal(slug, editingSignalRef, payload);
+    if (!res.ok) {
+      return showConnAlert(res.error || "Error actualizando señal.", "error");
+    }
+    closeSignalModal();
+    refreshSignalDependentsUI();
+    showConnAlert(`Señal ${sigDef.signal_key} actualizada.`, "success");
+    return;
   }
 
-  const v = OBDCore.ProfileStore.getVehicle(slug);
-  if (v) {
-    v.signals = [...(v.signals || []).filter((s) => s.signal_key !== sigDef.signal_key), sigDef];
-    OBDCore.ProfileStore.saveOfflineVehicle(v);
-    closeSignalModal();
-    applyActiveVehicleToUI();
-    showConnAlert(`Señal ${sigDef.signal_key} guardada localmente.`, "success");
+  const res = await OBDCore.ProfileStore.createSignal(slug, sigDef);
+  if (!res.ok) {
+    return showConnAlert(res.error || "Error guardando señal.", "error");
   }
+  closeSignalModal();
+  refreshSignalDependentsUI();
+  showConnAlert(
+    `Señal ${sigDef.signal_key} guardada ${OBDCore.ProfileStore.backendAvailable ? "en SQLite" : "localmente"}.`,
+    "success"
+  );
+}
+
+async function deleteSignalProfile(signalRef) {
+  const slug = OBDCore.ProfileStore.getActiveVehicleSlug();
+  const sig = _findProfileSignal(signalRef);
+  if (!sig) return;
+  if (OBDCore.ProfileStore.backendAvailable && sig.inherited_from && sig.inherited_from !== slug) {
+    return showConnAlert(
+      `La señal '${sig.signal_key}' es heredada de '${sig.inherited_from}'. Cambie a ese perfil para eliminarla.`,
+      "info"
+    );
+  }
+  const confirmed = await showAppConfirm(
+    `¿Eliminar la señal "${sig.name || sig.signal_key}" (${sig.signal_key}) del perfil activo?`,
+    {
+      title: "Eliminar Señal",
+      confirmLabel: "Eliminar",
+      danger: true,
+    }
+  );
+  if (!confirmed) return;
+
+  const res = await OBDCore.ProfileStore.deleteSignal(slug, sig.signal_key || signalRef);
+  if (!res.ok) {
+    return showConnAlert(res.error || "No se pudo eliminar la señal.", "error");
+  }
+
+  const removedKey = sig.signal_key || String(signalRef);
+  activeLiveWatchIds = activeLiveWatchIds.filter((id) => id !== removedKey);
+  let viewsChanged = false;
+  customViews.forEach((v) => {
+    const prevLen = (v.widgets || []).length;
+    v.widgets = (v.widgets || []).filter((w) => w.sensor_id !== removedKey);
+    if (v.widgets.length !== prevLen) viewsChanged = true;
+  });
+  if (viewsChanged) {
+    await saveCustomViews();
+  }
+  refreshSignalDependentsUI();
+  showConnAlert(`Señal ${removedKey} eliminada.`, "success");
 }
 
 // =========================================================
@@ -2780,6 +3422,15 @@ function toggleReplayPause() {
   updateReplayBanner();
 }
 
+function toggleRawBusRow(idx) {
+  const detailRow = document.getElementById(`rawBusDetail_${idx}`);
+  const summaryRow = document.getElementById(`rawBusRow_${idx}`);
+  if (!detailRow) return;
+  const isHidden = detailRow.classList.contains("hidden");
+  detailRow.classList.toggle("hidden", !isHidden);
+  if (summaryRow) summaryRow.setAttribute("aria-expanded", String(isHidden));
+}
+
 function renderRawBusInspector(title, meta) {
   const panel = document.getElementById("rawBusInspectorPanel");
   const titleEl = document.getElementById("rawBusSessionTitle");
@@ -2791,25 +3442,33 @@ function renderRawBusInspector(title, meta) {
   if (metaEl) metaEl.innerText = meta;
 
   if (!currentRawBusRows.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="py-4 text-center text-slate-500">Sin tramas registradas todavía.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="py-4 text-center text-slate-400">Sin tramas registradas todavía.</td></tr>`;
     return;
   }
 
-  tbody.innerHTML = currentRawBusRows.slice(-300).reverse().map((r) => {
+  tbody.innerHTML = currentRawBusRows.slice(-300).reverse().map((r, idx) => {
     const nrcTxt = r.nrc
       ? (typeof r.nrc === "string" ? r.nrc : `NRC 0x${r.nrc.nrc}: ${r.nrc.description || ""}`)
       : "OK";
     const nrcCls = r.nrc ? "text-amber-300" : "text-emerald-400";
     const tStr = (r.iso_time || "").slice(11, 19) || "--";
     return `
-      <tr class="hover:bg-slate-900/60">
-        <td class="py-1.5 px-2 text-slate-400">${escapeHtml(tStr)}</td>
-        <td class="py-1.5 px-2 text-sky-300 font-bold">${escapeHtml(r.module_code || "ECM")}</td>
-        <td class="py-1.5 px-2 text-slate-300">${escapeHtml(r.tx_id || "7DF")} → ${escapeHtml(r.rx_id || "--")}</td>
-        <td class="py-1.5 px-2 text-white font-bold">${escapeHtml(r.cmd)}</td>
-        <td class="py-1.5 px-2 text-slate-300 max-w-xs truncate" title="${escapeHtml(r.raw)}">${escapeHtml(r.raw)}</td>
-        <td class="py-1.5 px-2 ${nrcCls}">${escapeHtml(nrcTxt)}</td>
-        <td class="py-1.5 px-2 text-right text-slate-400">${escapeHtml(r.latency_ms)} ms</td>
+      <tr id="rawBusRow_${idx}" onclick="toggleRawBusRow(${idx})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleRawBusRow(${idx});}" tabindex="0" role="button" aria-expanded="false" class="hover:bg-slate-900/60 cursor-pointer focus:bg-slate-900/80">
+        <td class="py-2 px-2 text-slate-400 whitespace-nowrap">${escapeHtml(tStr)}</td>
+        <td class="py-2 px-2 text-sky-300 font-bold whitespace-nowrap">${escapeHtml(r.module_code || "ECM")}</td>
+        <td class="py-2 px-2 text-slate-300 whitespace-nowrap">${escapeHtml(r.tx_id || "7DF")} → ${escapeHtml(r.rx_id || "--")}</td>
+        <td class="py-2 px-2 text-white font-bold whitespace-nowrap">${escapeHtml(r.cmd)}</td>
+        <td class="py-2 px-2 text-slate-300 max-w-[160px] sm:max-w-xs truncate" title="${escapeHtml(r.raw)}">
+          <span class="text-sky-400 mr-1">▸</span>${escapeHtml(r.raw)}
+        </td>
+        <td class="py-2 px-2 ${nrcCls}">${escapeHtml(nrcTxt)}</td>
+        <td class="py-2 px-2 text-right text-slate-400 whitespace-nowrap">${escapeHtml(r.latency_ms)} ms</td>
+      </tr>
+      <tr id="rawBusDetail_${idx}" class="hidden bg-slate-900/70">
+        <td colspan="7" class="px-3 py-2.5 text-xs font-mono text-slate-200 break-all border-t border-slate-800/60">
+          <div class="text-[11px] text-slate-400 mb-1">Trama completa (${escapeHtml(r.cmd)} • ${escapeHtml(r.tx_id || "7DF")} → ${escapeHtml(r.rx_id || "--")}):</div>
+          <div class="p-2 rounded-lg bg-slate-950 border border-slate-800 select-all">${escapeHtml(r.raw || "(sin respuesta)")}</div>
+        </td>
       </tr>
     `;
   }).join("");
@@ -2896,9 +3555,15 @@ function captureCsvRow() {
 
 function rowsToCsv(rows) {
   if (!rows || !rows.length) return "";
+  const esc = (v) => {
+    const s = String(v === null || v === undefined ? "" : v);
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
   const headers = Object.keys(rows[0]);
-  const lines = [headers.join(",")];
-  for (const r of rows) lines.push(headers.map((h) => (r[h] !== undefined ? r[h] : "")).join(","));
+  const lines = [headers.map(esc).join(",")];
+  for (const r of rows) {
+    lines.push(headers.map((h) => esc(r[h])).join(","));
+  }
   return lines.join("\n");
 }
 
@@ -3043,7 +3708,12 @@ async function shareOrDownloadFile(filename, content, mime, title, text) {
 }
 
 async function deleteStoredRecording(id) {
-  if (!confirm("¿Eliminar esta grabación del navegador?")) return;
+  const ok = await showAppConfirm("¿Eliminar esta grabación del navegador?", {
+    title: "Eliminar grabación",
+    confirmLabel: "Eliminar",
+    danger: true,
+  });
+  if (!ok) return;
   await OBDStorage.deleteRecording(id);
   if (viewedRecording && viewedRecording.id === id) {
     viewedRecording = null;
@@ -3053,7 +3723,12 @@ async function deleteStoredRecording(id) {
 }
 
 async function clearAllStoredRecordings() {
-  if (!confirm("¿Eliminar TODAS las grabaciones almacenadas en el navegador?")) return;
+  const ok = await showAppConfirm("¿Eliminar TODAS las grabaciones almacenadas en el navegador?", {
+    title: "Borrar todas las grabaciones",
+    confirmLabel: "Borrar todas",
+    danger: true,
+  });
+  if (!ok) return;
   await OBDStorage.clearAllRecordings();
   viewedRecording = null;
   document.getElementById("recordingViewerPanel").classList.add("hidden");
@@ -3108,22 +3783,39 @@ function triggerDownload(filename, content, mime) {
 // =========================================================
 // NAVEGACIÓN PRINCIPAL
 // =========================================================
+function switchTab(tabId) {
+  return switchMainTab(tabId);
+}
+
 function switchMainTab(tab) {
   activeTab = tab;
   ["post_assembly", "modules_functions", "all_sensors", "custom_views", "terminal", "recordings"].forEach((t) => {
     document.getElementById(`tab_${t}`)?.classList.toggle("hidden", t !== tab);
+    const isActive = t === tab;
     const btn = document.getElementById(`nav_${t}`);
     if (btn) {
-      btn.className = t === tab
-        ? "px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-sm font-bold whitespace-nowrap transition bg-sky-500 text-slate-950 shadow"
-        : "px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-sm font-bold whitespace-nowrap transition text-slate-300 hover:bg-slate-800 bg-slate-900/60";
+      btn.setAttribute("aria-selected", String(isActive));
+      btn.className = isActive
+        ? "px-3.5 py-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition bg-sky-500 text-slate-950 shadow"
+        : "px-3.5 py-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition text-slate-300 hover:bg-slate-800 bg-slate-900/60";
+    }
+    const mBtn = document.getElementById(`mnav_${t}`);
+    if (mBtn) {
+      mBtn.setAttribute("aria-selected", String(isActive));
+      mBtn.className = isActive
+        ? "min-h-[48px] flex flex-col items-center justify-center rounded-xl text-[11px] font-bold transition bg-sky-500/20 text-sky-300 border border-sky-500/40"
+        : "min-h-[48px] flex flex-col items-center justify-center rounded-xl text-[11px] font-semibold transition text-slate-400 hover:text-slate-200";
     }
   });
+  if (tab === "post_assembly") {
+    drawThermalChart();
+  }
   if (tab === "modules_functions") renderModulesAndFunctions();
   if (tab === "custom_views") renderActiveCustomView();
   if (tab === "recordings") {
     refreshStoredRecordingsList();
     refreshSqliteSessions();
+    redrawActiveRecordingChart();
   }
   if (tab === "terminal") initTerminalSuggestions();
 }
@@ -3257,12 +3949,13 @@ async function scanDTCs() {
 async function clearDTCs(force = false) {
   if (!activeTransport) return showConnAlert("Conecte un adaptador primero.", "error");
   if (transportType !== "replay" && !force) {
-    const confirmed = confirm(
-      "⚠️ Borrado OBD-II de DTCs (Modo 04)\n\n" +
+    const confirmed = await showAppConfirm(
+      "Borrado OBD-II de DTCs (Modo 04)\n\n" +
       "PRECONDICIÓN KOEO OBLIGATORIA:\n" +
       "• Llave en contacto (ON) con motor APAGADO (0 RPM).\n" +
       "• Se verificará RPM (010C) antes de enviar Modo 04.\n\n" +
-      "¿Desea continuar?"
+      "¿Desea continuar?",
+      { title: "Borrar DTCs (Modo 04)", confirmLabel: "Continuar", danger: true }
     );
     if (!confirmed) return;
   }
@@ -3271,10 +3964,11 @@ async function clearDTCs(force = false) {
   updateClientRawCount();
 
   if (res && res.koeo_warning && !force) {
-    const forceConfirm = confirm(
-      `⛔ GUARDIA KOEO ACTIVA: ${res.error}\n\n` +
+    const forceConfirm = await showAppConfirm(
+      `GUARDIA KOEO ACTIVA: ${res.error}\n\n` +
       "Recomendado: apagar el motor, dejar en contacto ON y reintentar.\n" +
-      "¿Desea FORZAR el envío de Modo 04 de todas formas?"
+      "¿Desea FORZAR el envío de Modo 04 de todas formas?",
+      { title: "Advertencia KOEO", confirmLabel: "Forzar envío", danger: true }
     );
     if (!forceConfirm) {
       return showConnAlert(res.error, "error");
@@ -3299,12 +3993,12 @@ function renderPostAssemblySkeleton() {
       const s = getSignalMeta(id);
       return `
         <div id="pa_card_${id}" class="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
-          <div class="text-[11px] text-slate-400 truncate" title="${escapeHtml(s.name)}">${escapeHtml(s.short)}</div>
+          <div class="text-[11px] text-slate-300 truncate" title="${escapeHtml(s.name)}">${escapeHtml(s.short)}</div>
           <div class="mt-1 flex items-baseline gap-1">
             <span id="pa_val_${id}" class="text-xl font-black font-mono text-white">--</span>
             <span class="text-xs text-slate-400">${escapeHtml(s.unit)}</span>
           </div>
-          <div id="mm_${id}" class="text-[10px] font-mono text-slate-500 mt-0.5">-- / --</div>
+          <div id="mm_${id}" class="text-[11px] font-mono text-slate-400 mt-0.5">-- / --</div>
         </div>`;
     }).join("");
   }
@@ -3318,17 +4012,19 @@ function renderPostAssemblySkeleton() {
       return `
         <div id="pa_card_${id}" class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 transition-colors">
           <div class="flex justify-between items-center gap-1">
-            <span class="text-[11px] text-slate-400 font-medium truncate" title="${escapeHtml(s.description || s.name)}">${escapeHtml(s.short)}</span>
-            <span class="text-[10px] font-mono text-slate-600">${escapeHtml(s.pid)}</span>
+            <span class="text-[11px] text-slate-300 font-medium truncate" title="${escapeHtml(s.description || s.name)}">${escapeHtml(s.short)}</span>
+            <span class="text-[11px] font-mono text-slate-400">${escapeHtml(s.pid)}</span>
           </div>
           <div class="mt-1 flex items-baseline gap-1">
             <span id="pa_val_${id}" class="text-xl font-black font-mono text-white">--</span>
             <span class="text-xs text-slate-400">${escapeHtml(s.unit)}</span>
           </div>
-          <div id="mm_${id}" class="text-[10px] font-mono text-slate-500 mt-0.5">Mín -- / Máx --</div>
+          <div id="mm_${id}" class="text-[11px] font-mono text-slate-400 mt-0.5">Mín -- / Máx --</div>
         </div>`;
     }).join("");
   }
+  syncDisconnectedHero();
+  drawThermalChart();
 }
 
 function updatePostAssemblyUI() {
@@ -3478,10 +4174,13 @@ function updateDpfRegenUI(latest = {}) {
   if (iconEl && evalRes.icon) iconEl.innerText = evalRes.icon;
   if (labelEl && evalRes.label) labelEl.innerText = evalRes.label;
 
+  const tempCritical = profile?.dpf?.temp_critical ?? 750;
   const egtSourceEl = document.getElementById("dpfEgtSource");
   if (egtSourceEl) egtSourceEl.innerText = `Sensor: ${evalRes.egtSensorName || "EGT"}`;
   const threshEl = document.getElementById("dpfThresholdVal");
   if (threshEl && evalRes.tempRegenThreshold) threshEl.innerText = `${evalRes.tempRegenThreshold}°C`;
+  const critEl = document.getElementById("dpfCriticalVal");
+  if (critEl) critEl.innerText = `${tempCritical}°C`;
 
   const egtValEl = document.getElementById("dpfEgtVal");
   const egtBarEl = document.getElementById("dpfEgtBar");
@@ -3493,8 +4192,8 @@ function updateDpfRegenUI(latest = {}) {
     egtBarEl.className = `h-full transition-all duration-300 ${evalRes.barColor || "bg-sky-400"}`;
   }
   if (egtTagEl) {
-    if (evalRes.egt === null) { egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-400"; egtTagEl.innerText = "--"; }
-    else if (evalRes.egt >= 750) { egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300 animate-pulse"; egtTagEl.innerText = "CRÍTICO"; }
+    if (evalRes.egt === null) { egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-300"; egtTagEl.innerText = "--"; }
+    else if (evalRes.egt >= tempCritical) { egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300 animate-pulse"; egtTagEl.innerText = "CRÍTICO"; }
     else if (evalRes.isRegenerating) { egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300"; egtTagEl.innerText = "QUEMADO ACTIVO"; }
     else if (evalRes.egt >= (profile?.dpf?.temp_preheat || 450)) { egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300"; egtTagEl.innerText = "PRECALENTANDO"; }
     else { egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/20 text-emerald-300"; egtTagEl.innerText = "NORMAL"; }
@@ -3634,11 +4333,11 @@ function renderAllSensors() {
           <div>
             <div class="flex items-start justify-between gap-2">
               <span class="text-xs font-bold text-white leading-snug">${escapeHtml(s.name)}</span>
-              <button onclick="openQuickAdd('${escapeHtml(s.id)}')" class="shrink-0 px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 text-[10px] font-bold border border-sky-500/30">+ Visor</button>
+              <button onclick="openQuickAdd('${escapeHtml(s.id)}')" class="shrink-0 min-h-[28px] px-2.5 py-1 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 text-[11px] font-bold border border-sky-500/30">+ Visor</button>
             </div>
             <div class="flex flex-wrap items-center gap-1 mt-1">
-              <span class="px-1.5 py-0.5 rounded text-[9px] font-mono bg-slate-800 text-slate-300">${escapeHtml(s.module_code || "ECM")}</span>
-              <span class="px-1.5 py-0.5 rounded text-[9px] font-mono ${stCls}">${escapeHtml(st)}</span>
+              <span class="px-1.5 py-0.5 rounded text-[11px] font-mono bg-slate-800 text-slate-300">${escapeHtml(s.module_code || "ECM")}</span>
+              <span class="px-1.5 py-0.5 rounded text-[11px] font-mono ${stCls}">${escapeHtml(st)}</span>
             </div>
             <p class="text-[11px] text-slate-400 mt-1 line-clamp-2">${escapeHtml(s.description || "")}</p>
           </div>
@@ -3647,7 +4346,11 @@ function renderAllSensors() {
               <span id="all_val_${escapeHtml(s.id)}" class="text-2xl font-black font-mono text-emerald-400">${entry ? escapeHtml(entry.value) : "--"}</span>
               <span class="text-xs text-slate-400">${escapeHtml(s.unit || "")}</span>
             </div>
-            <span id="all_raw_${escapeHtml(s.id)}" class="text-[10px] font-mono text-slate-500">${entry?.raw ? "HEX: " + escapeHtml(entry.raw) : "CMD " + escapeHtml(s.pid)}</span>
+            <span id="all_raw_${escapeHtml(s.id)}" class="text-[11px] font-mono text-slate-400">${entry?.raw ? "HEX: " + escapeHtml(entry.raw) : "CMD " + escapeHtml(s.pid)}</span>
+          </div>
+          <div class="pt-2 border-t border-slate-800/80 flex items-center justify-end gap-1.5">
+            <button type="button" onclick="openSignalModal('${escapeHtml(s.signal_key || s.id)}')" aria-label="Editar señal ${escapeHtml(s.name)}" title="Editar señal" class="min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-[11px] font-semibold border border-slate-700 transition">✏️ Editar</button>
+            <button type="button" onclick="deleteSignalProfile('${escapeHtml(s.signal_key || s.id)}')" aria-label="Eliminar señal ${escapeHtml(s.name)}" title="Eliminar señal" class="min-h-[36px] px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 text-[11px] font-semibold border border-red-500/30 transition">🗑️ Eliminar</button>
           </div>
         </div>`;
     }).join("")
@@ -3684,6 +4387,7 @@ async function scanAllSensors() {
 // TAB 4: VISORES CUSTOM + BACKEND SYNC
 // =========================================================
 async function loadCustomViews() {
+  customViews = [];
   const v = OBDCore.ProfileStore.getActiveVehicle();
   const profileViews = v?.configs?.custom_views;
   let loaded = null;
@@ -3783,7 +4487,7 @@ function renderActiveCustomView() {
       return `
         <div class="glass-card rounded-2xl p-4 md:col-span-2 flex flex-col justify-between">
           <div class="flex justify-between items-center mb-2">
-            <div><span class="text-xs font-bold text-white">${escapeHtml(meta.name)}</span><span class="text-[10px] font-mono text-slate-500 ml-2">${escapeHtml(meta.pid)}</span></div>
+            <div><span class="text-xs font-bold text-white">${escapeHtml(meta.name)}</span><span class="text-[11px] font-mono text-slate-400 ml-2">${escapeHtml(meta.pid)}</span></div>
             <div class="flex items-baseline gap-1"><span id="cv_val_${idx}" class="text-2xl font-black font-mono text-sky-400">--</span><span class="text-xs text-slate-400">${escapeHtml(meta.unit)}</span></div>
           </div>
           <div class="h-36 w-full bg-slate-950/70 rounded-xl p-1 border border-slate-800"><canvas id="cv_canvas_${idx}" class="w-full h-full"></canvas></div>
@@ -3792,46 +4496,60 @@ function renderActiveCustomView() {
     if (w.type === "gauge") {
       return `
         <div class="glass-card rounded-2xl p-4 flex flex-col justify-between">
-          <div class="flex justify-between items-start"><span class="text-xs font-bold text-slate-300">${escapeHtml(meta.name)}</span><span class="text-[10px] font-mono text-slate-500">${escapeHtml(meta.pid)}</span></div>
-          <div class="my-3 flex items-baseline gap-1.5"><span id="cv_val_${idx}" class="text-3xl font-black font-mono text-white">--</span><span class="text-sm text-slate-400">${escapeHtml(meta.unit)}</span></div>
+          <div class="flex justify-between items-start"><span class="text-xs font-bold text-slate-200">${escapeHtml(meta.name)}</span><span class="text-[11px] font-mono text-slate-400">${escapeHtml(meta.pid)}</span></div>
+          <div class="my-3 flex items-baseline gap-1.5"><span id="cv_val_${idx}" class="text-3xl font-black font-mono text-sky-400">--</span><span class="text-sm text-slate-400">${escapeHtml(meta.unit)}</span></div>
           <div>
             <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden"><div id="cv_bar_${idx}" class="h-full bg-emerald-400 transition-all duration-300" style="width: 0%"></div></div>
-            <div class="flex justify-between text-[10px] font-mono text-slate-500 mt-1"><span>${meta.min ?? 0}</span><span>${meta.max ?? 100} ${escapeHtml(meta.unit)}</span></div>
+            <div class="flex justify-between text-[11px] font-mono text-slate-400 mt-1"><span>${meta.min ?? 0}</span><span>${meta.max ?? 100} ${escapeHtml(meta.unit)}</span></div>
           </div>
         </div>`;
     }
     return `
       <div class="glass-card rounded-2xl p-4 flex flex-col justify-between">
-        <div class="flex justify-between items-start"><span class="text-xs font-bold text-slate-300">${escapeHtml(meta.name)}</span><span class="text-[10px] font-mono text-slate-500">${escapeHtml(meta.pid)}</span></div>
-        <div class="mt-3 flex items-baseline gap-1.5"><span id="cv_val_${idx}" class="text-3xl font-black font-mono text-emerald-400">--</span><span class="text-sm text-slate-400">${escapeHtml(meta.unit)}</span></div>
+        <div class="flex justify-between items-start"><span class="text-xs font-bold text-slate-200">${escapeHtml(meta.name)}</span><span class="text-[11px] font-mono text-slate-400">${escapeHtml(meta.pid)}</span></div>
+        <div class="mt-3 flex items-baseline gap-1.5"><span id="cv_val_${idx}" class="text-3xl font-black font-mono text-sky-400">--</span><span class="text-sm text-slate-400">${escapeHtml(meta.unit)}</span></div>
       </div>`;
   }).join("");
+
+  view.widgets.forEach((w, idx) => {
+    if (w.type === "chart") {
+      const canvas = document.getElementById(`cv_canvas_${idx}`);
+      registerChartCanvas(canvas, () => {
+        drawMultiSeriesChart(canvas, activeTransport?.history || {}, [{ id: w.sensor_id, color: "#38bdf8" }]);
+      });
+    }
+  });
 
   updateCustomViewValues();
 }
 
 function updateCustomViewValues() {
   const view = customViews.find((v) => v.id === activeCustomViewId);
-  if (!view || !activeTransport) return;
-  const latest = activeTransport.latest || {};
-  const history = activeTransport.history || {};
+  if (!view) return;
+  const latest = activeTransport?.latest || {};
+  const history = activeTransport?.history || {};
 
   view.widgets.forEach((w, idx) => {
     const meta = getSignalMeta(w.sensor_id);
     const entry = latest[w.sensor_id];
     const valEl = document.getElementById(`cv_val_${idx}`);
+    const sizeCls = w.type === "chart" ? "text-2xl" : "text-3xl";
     if (valEl && entry) {
       valEl.innerText = entry.value;
       const st = evaluateAlert(meta, entry.value);
-      if (st === "crit") valEl.className = "text-3xl font-black font-mono text-red-400";
-      else if (st === "warn") valEl.className = "text-3xl font-black font-mono text-amber-300";
+      const colorCls = st === "crit" ? "text-red-400" : st === "warn" ? "text-amber-300" : "text-sky-400";
+      valEl.className = `${sizeCls} font-black font-mono ${colorCls}`;
+    } else if (valEl) {
+      valEl.className = `${sizeCls} font-black font-mono text-sky-400`;
     }
     if (w.type === "gauge" && entry && meta) {
       const bar = document.getElementById(`cv_bar_${idx}`);
       if (bar) {
         const min = meta.min ?? 0;
         const max = meta.max ?? 100;
-        bar.style.width = `${Math.min(100, Math.max(0, ((entry.value - min) / (max - min)) * 100))}%`;
+        const span = max - min;
+        const pct = span !== 0 ? ((entry.value - min) / span) * 100 : 0;
+        bar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
       }
     }
     if (w.type === "chart") {
@@ -4165,11 +4883,11 @@ function changeBuilderWidgetType(id, type) {
   if (builderSelections[id]) builderSelections[id] = type;
 }
 
-function saveViewFromBuilder() {
+async function saveViewFromBuilder() {
   const name = document.getElementById("vbName").value.trim();
-  if (!name) return alert("Ingrese un nombre para el visor.");
+  if (!name) return showAppAlert("Ingrese un nombre para el visor.", { title: "Dato requerido" });
   const widgets = Object.entries(builderSelections).map(([sensor_id, type]) => ({ sensor_id, type }));
-  if (!widgets.length) return alert("Seleccione al menos una señal.");
+  if (!widgets.length) return showAppAlert("Seleccione al menos una señal.", { title: "Dato requerido" });
 
   const viewObj = {
     id: editingViewId || "cv_" + Date.now(),
@@ -4187,8 +4905,13 @@ function saveViewFromBuilder() {
   renderCustomViewTabs();
 }
 
-function deleteActiveCustomView() {
-  if (!confirm("¿Eliminar este visor personalizado?")) return;
+async function deleteActiveCustomView() {
+  const ok = await showAppConfirm("¿Eliminar este visor personalizado?", {
+    title: "Eliminar visor",
+    confirmLabel: "Eliminar",
+    danger: true,
+  });
+  if (!ok) return;
   customViews = customViews.filter((v) => v.id !== activeCustomViewId);
   activeCustomViewId = customViews.length ? customViews[0].id : null;
   saveCustomViews();
@@ -4260,9 +4983,13 @@ function drawMultiSeriesChart(canvas, historyTelemetry, seriesList) {
     });
   });
 
+  const isLightTheme = document.documentElement.classList.contains("theme-light");
+  const gridColor = isLightTheme ? "#cbd5e1" : "#1e293b";
+  const labelColor = isLightTheme ? "#475569" : "#94a3b8";
+
   if (allVals.length < 2) {
-    ctx.fillStyle = "#64748b";
-    ctx.font = "11px monospace";
+    ctx.fillStyle = labelColor;
+    ctx.font = "12px monospace";
     ctx.textAlign = "center";
     ctx.fillText("Esperando muestras en vivo...", w / 2, h / 2);
     return;
@@ -4277,9 +5004,9 @@ function drawMultiSeriesChart(canvas, historyTelemetry, seriesList) {
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
-  ctx.strokeStyle = "#1e293b";
+  ctx.strokeStyle = gridColor;
   ctx.lineWidth = 1;
-  ctx.fillStyle = "#64748b";
+  ctx.fillStyle = labelColor;
   ctx.font = "10px monospace";
   ctx.textAlign = "right";
   for (let i = 0; i <= 3; i++) {

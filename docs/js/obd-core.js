@@ -1475,7 +1475,14 @@
   }
 
   function extractDataBytes(rawStr, expectedMode, expectedPidHex) {
-    if (!rawStr || /NO DATA|ERROR|UNABLE|STOPPED/i.test(rawStr)) return [];
+    if (!rawStr || typeof rawStr !== "string") return [];
+    const m = String(expectedMode || "").toUpperCase();
+    const p = String(expectedPidHex || "").toUpperCase();
+
+    const { dataBytes } = extractResponsePayload(rawStr, `${m}${p}`);
+    if (dataBytes && dataBytes.length) return dataBytes;
+
+    if (/NO DATA|ERROR|UNABLE|STOPPED/i.test(rawStr)) return [];
     const tokens = rawStr.replace(/[\r\n:]/g, " ").trim().split(/\s+/);
     const hexBytes = [];
     for (const t of tokens) {
@@ -1483,8 +1490,6 @@
         hexBytes.push(t.toUpperCase());
       }
     }
-    const m = expectedMode.toUpperCase();
-    const p = expectedPidHex.toUpperCase();
     for (let i = 0; i < hexBytes.length - 1; i++) {
       if (hexBytes[i] === m && hexBytes[i + 1] === p) {
         return hexBytes.slice(i + 2);
@@ -1687,6 +1692,7 @@
   // ProfileStore — Carga perfiles resueltos desde Backend SQLite o catalog.json
   // =========================================================================
   const LOCAL_CUSTOM_PROFILES_KEY = "obd2_local_custom_profiles";
+  const LOCAL_DELETED_PROFILES_KEY = "obd2_local_deleted_profiles";
   const ACTIVE_VEHICLE_LS_KEY = "obd2_active_vehicle_slug";
 
   const ProfileStore = {
@@ -1696,6 +1702,14 @@
     backendAvailable: false,
     baseUrl: "",
     initialized: false,
+
+    _apiPrefix() {
+      if (!this.baseUrl) return "";
+      if (typeof window !== "undefined" && window.location && window.location.origin && window.location.origin.startsWith(this.baseUrl)) {
+        return "";
+      }
+      return this.baseUrl;
+    },
 
     _readLocalOverrides() {
       try {
@@ -1708,6 +1722,21 @@
     _writeLocalOverrides(map) {
       try {
         localStorage.setItem(LOCAL_CUSTOM_PROFILES_KEY, JSON.stringify(map));
+      } catch (_) {}
+    },
+
+    _readLocalDeleted() {
+      try {
+        const arr = JSON.parse(localStorage.getItem(LOCAL_DELETED_PROFILES_KEY) || "[]");
+        return Array.isArray(arr) ? arr : [];
+      } catch (_) {
+        return [];
+      }
+    },
+
+    _writeLocalDeleted(list) {
+      try {
+        localStorage.setItem(LOCAL_DELETED_PROFILES_KEY, JSON.stringify([...new Set(list)]));
       } catch (_) {}
     },
 
@@ -1775,7 +1804,13 @@
           }
         } catch (_) {}
 
-        // Combinar perfiles personalizados guardados offline
+        // Aplicar eliminaciones y perfiles personalizados guardados offline
+        const deletedSlugs = new Set(this._readLocalDeleted());
+        for (const delSlug of deletedSlugs) {
+          if (delSlug !== "generic_obd2") {
+            delete this.vehicles[delSlug];
+          }
+        }
         const localOverrides = this._readLocalOverrides();
         for (const [slug, prof] of Object.entries(localOverrides)) {
           this.vehicles[slug] = prof;
@@ -1783,6 +1818,8 @@
         const savedSlug = localStorage.getItem(ACTIVE_VEHICLE_LS_KEY);
         if (savedSlug && this.vehicles[savedSlug]) {
           this.activeSlug = savedSlug;
+        } else if (!this.vehicles[this.activeSlug]) {
+          this.activeSlug = this.vehicles["generic_obd2"] ? "generic_obd2" : Object.keys(this.vehicles)[0];
         }
       }
 
@@ -1908,6 +1945,420 @@
       const overrides = this._readLocalOverrides();
       overrides[vehicleObj.slug] = vehicleObj;
       this._writeLocalOverrides(overrides);
+      const deleted = this._readLocalDeleted().filter((s) => s !== vehicleObj.slug);
+      this._writeLocalDeleted(deleted);
+    },
+
+    async _apiRequest(path, method = "GET", payload = null) {
+      const prefix = this._apiPrefix();
+      const opts = { method, headers: {} };
+      if (payload !== null && method !== "GET" && method !== "DELETE") {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(payload);
+      }
+      const resp = await fetch(`${prefix}${path}`, opts);
+      let data = null;
+      try {
+        data = await resp.json();
+      } catch (_) {}
+      return { ok: resp.ok && Boolean(data?.ok ?? true), status: resp.status, data };
+    },
+
+    async createVehicle(payload) {
+      const slug = String(payload?.slug || "").trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_");
+      const name = String(payload?.name || "").trim();
+      if (!slug || !name) {
+        return { ok: false, error: "Ingrese un slug y nombre para el nuevo perfil." };
+      }
+      if (this.backendAvailable) {
+        try {
+          const res = await this._apiRequest("/api/vehicles", "POST", { ...payload, slug, name });
+          if (!res.ok || !res.data?.vehicle) {
+            return { ok: false, error: res.data?.error || "Error guardando perfil en SQLite." };
+          }
+          this.vehicles[slug] = res.data.vehicle;
+          return { ok: true, vehicle: res.data.vehicle };
+        } catch (e) {
+          return { ok: false, error: `Error de red guardando perfil: ${e.message}` };
+        }
+      }
+      if (this.vehicles[slug]) {
+        return { ok: false, error: `Ya existe un vehículo con el slug '${slug}'.` };
+      }
+      const parent = payload?.extends_slug ? this.getVehicle(payload.extends_slug) : null;
+      const newProfile = {
+        slug,
+        name,
+        make: payload?.make || parent?.make || null,
+        model: payload?.model || parent?.model || null,
+        year: payload?.year ?? null,
+        engine: payload?.engine || parent?.engine || null,
+        fuel_type: payload?.fuel_type || "universal",
+        vin_pattern: payload?.vin_pattern || null,
+        extends_slug: payload?.extends_slug || null,
+        default_protocol: payload?.default_protocol || "obd2_j1979",
+        description: payload?.description || "",
+        is_builtin: 0,
+        modules: JSON.parse(JSON.stringify(parent?.modules || [])),
+        signals: JSON.parse(JSON.stringify(parent?.signals || [])),
+        functions: JSON.parse(JSON.stringify(parent?.functions || [])),
+        configs: JSON.parse(JSON.stringify(parent?.configs || {})),
+      };
+      this.saveOfflineVehicle(newProfile);
+      return { ok: true, vehicle: newProfile };
+    },
+
+    async cloneVehicle(sourceSlug, payload) {
+      const newSlug = String(payload?.new_slug || payload?.slug || "").trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_");
+      const name = String(payload?.name || "").trim();
+      if (!newSlug || !name) {
+        return { ok: false, error: "Ingrese un slug y nombre para el perfil clonado." };
+      }
+      if (this.backendAvailable) {
+        try {
+          const res = await this._apiRequest(
+            `/api/vehicles/${encodeURIComponent(sourceSlug)}/clone`,
+            "POST",
+            {
+              new_slug: newSlug,
+              name,
+              extends_slug: payload?.extends_slug ?? sourceSlug,
+              copy_items: Boolean(payload?.copy_items),
+            }
+          );
+          if (!res.ok || !res.data?.vehicle) {
+            return { ok: false, error: res.data?.error || "Error clonando perfil en SQLite." };
+          }
+          let vehicle = res.data.vehicle;
+          const extraFields = {};
+          for (const f of ["make", "model", "year", "engine", "fuel_type", "vin_pattern", "default_protocol", "description"]) {
+            if (payload?.[f] !== undefined) extraFields[f] = payload[f];
+          }
+          if (Object.keys(extraFields).length) {
+            const upd = await this.updateVehicle(newSlug, extraFields);
+            if (upd.ok && upd.vehicle) vehicle = upd.vehicle;
+          }
+          this.vehicles[newSlug] = vehicle;
+          return { ok: true, vehicle };
+        } catch (e) {
+          return { ok: false, error: `Error de red clonando perfil: ${e.message}` };
+        }
+      }
+      if (this.vehicles[newSlug]) {
+        return { ok: false, error: `Ya existe un vehículo con el slug '${newSlug}'.` };
+      }
+      const extendsSlug = payload?.extends_slug !== undefined ? (payload.extends_slug || null) : sourceSlug;
+      const base = this.getVehicle(extendsSlug || sourceSlug);
+      const src = this.getVehicle(sourceSlug);
+      const ref = base || src;
+      const cloned = {
+        slug: newSlug,
+        name,
+        make: payload?.make || ref?.make || null,
+        model: payload?.model || ref?.model || null,
+        year: payload?.year ?? ref?.year ?? null,
+        engine: payload?.engine || ref?.engine || null,
+        fuel_type: payload?.fuel_type || ref?.fuel_type || "universal",
+        vin_pattern: payload?.vin_pattern ?? null,
+        extends_slug: extendsSlug,
+        default_protocol: payload?.default_protocol || ref?.default_protocol || "obd2_j1979",
+        description: payload?.description ?? ref?.description ?? "",
+        is_builtin: 0,
+        modules: JSON.parse(JSON.stringify(ref?.modules || [])),
+        signals: JSON.parse(JSON.stringify(ref?.signals || [])),
+        functions: JSON.parse(JSON.stringify(ref?.functions || [])),
+        configs: JSON.parse(JSON.stringify(ref?.configs || {})),
+      };
+      this.saveOfflineVehicle(cloned);
+      return { ok: true, vehicle: cloned };
+    },
+
+    async updateVehicle(slug, payload) {
+      if (!slug) return { ok: false, error: "Slug inválido." };
+      if (payload?.extends_slug && payload.extends_slug === slug) {
+        return { ok: false, error: "Un perfil no puede heredarse a sí mismo." };
+      }
+      const cleanPayload = { ...(payload || {}) };
+      delete cleanPayload.slug;
+      if (this.backendAvailable) {
+        try {
+          const res = await this._apiRequest(`/api/vehicles/${encodeURIComponent(slug)}`, "PUT", cleanPayload);
+          if (!res.ok || !res.data?.vehicle) {
+            return { ok: false, error: res.data?.error || "Error actualizando perfil en SQLite." };
+          }
+          this.vehicles[slug] = res.data.vehicle;
+          return { ok: true, vehicle: res.data.vehicle };
+        } catch (e) {
+          return { ok: false, error: `Error de red actualizando perfil: ${e.message}` };
+        }
+      }
+      const cur = this.getVehicle(slug);
+      if (!cur) return { ok: false, error: `Perfil '${slug}' no encontrado.` };
+      const allowed = [
+        "name",
+        "make",
+        "model",
+        "year",
+        "engine",
+        "fuel_type",
+        "vin_pattern",
+        "extends_slug",
+        "default_protocol",
+        "description",
+      ];
+      const updated = { ...cur };
+      for (const field of allowed) {
+        if (cleanPayload[field] !== undefined) {
+          updated[field] = cleanPayload[field];
+        }
+      }
+      if (cleanPayload.dpf && typeof cleanPayload.dpf === "object") {
+        updated.configs = { ...(updated.configs || {}), dpf: { ...cleanPayload.dpf } };
+      }
+      updated.slug = slug;
+      this.saveOfflineVehicle(updated);
+      return { ok: true, vehicle: updated };
+    },
+
+    async deleteVehicle(slug) {
+      if (!slug) return { ok: false, error: "Slug inválido." };
+      if (slug === "generic_obd2") {
+        return { ok: false, error: "No se puede eliminar el perfil raíz 'generic_obd2'." };
+      }
+      if (Object.keys(this.vehicles).length <= 1) {
+        return { ok: false, error: "No se puede eliminar el único perfil de vehículo disponible." };
+      }
+      if (this.backendAvailable) {
+        try {
+          const res = await this._apiRequest(`/api/vehicles/${encodeURIComponent(slug)}`, "DELETE");
+          if (!res.ok) {
+            return { ok: false, error: res.data?.error || res.data?.message || "No se pudo eliminar el vehículo." };
+          }
+          delete this.vehicles[slug];
+          const fallback = (res.data?.active_slug && this.vehicles[res.data.active_slug])
+            ? res.data.active_slug
+            : (this.vehicles["generic_obd2"] ? "generic_obd2" : Object.keys(this.vehicles)[0]);
+          if (this.activeSlug === slug || !this.vehicles[this.activeSlug]) {
+            await this.setActiveVehicle(fallback);
+          }
+          return { ok: true, fallbackSlug: this.activeSlug, message: res.data?.message || "Vehículo eliminado" };
+        } catch (e) {
+          return { ok: false, error: `Error de red eliminando vehículo: ${e.message}` };
+        }
+      }
+      if (!this.vehicles[slug]) {
+        return { ok: false, error: `Perfil '${slug}' no encontrado.` };
+      }
+      delete this.vehicles[slug];
+      const overrides = this._readLocalOverrides();
+      delete overrides[slug];
+      this._writeLocalOverrides(overrides);
+      const deleted = this._readLocalDeleted();
+      deleted.push(slug);
+      this._writeLocalDeleted(deleted);
+      const fallback = this.vehicles["generic_obd2"] ? "generic_obd2" : Object.keys(this.vehicles)[0];
+      if (this.activeSlug === slug || !this.vehicles[this.activeSlug]) {
+        this.activeSlug = fallback;
+        try {
+          localStorage.setItem(ACTIVE_VEHICLE_LS_KEY, fallback);
+        } catch (_) {}
+      }
+      return { ok: true, fallbackSlug: this.activeSlug, message: "Vehículo eliminado localmente" };
+    },
+
+    async createModule(slug, modPayload) {
+      const code = String(modPayload?.code || "").trim().toUpperCase();
+      if (!code) return { ok: false, error: "El código del módulo es obligatorio." };
+      const cleanPayload = { ...modPayload, code };
+      if (this.backendAvailable) {
+        try {
+          const res = await this._apiRequest(`/api/vehicles/${encodeURIComponent(slug)}/modules`, "POST", cleanPayload);
+          if (!res.ok) {
+            return { ok: false, error: res.data?.error || "Error guardando módulo." };
+          }
+          await this.refreshVehicle(slug);
+          return { ok: true, module: res.data?.module || cleanPayload, vehicle: this.getVehicle(slug) };
+        } catch (e) {
+          return { ok: false, error: `Error de red guardando módulo: ${e.message}` };
+        }
+      }
+      return this._upsertOfflineModule(slug, code, cleanPayload);
+    },
+
+    async updateModule(slug, code, modPayload) {
+      if (typeof code === "object" && modPayload === undefined) {
+        modPayload = code;
+        code = modPayload?.code;
+      }
+      const targetCode = String(code || modPayload?.code || "").trim().toUpperCase();
+      if (!targetCode) return { ok: false, error: "El código del módulo es obligatorio." };
+      const cleanPayload = { ...(modPayload || {}), code: targetCode };
+      if (this.backendAvailable) {
+        try {
+          const res = await this._apiRequest(
+            `/api/vehicles/${encodeURIComponent(slug)}/modules/${encodeURIComponent(targetCode)}`,
+            "PUT",
+            cleanPayload
+          );
+          if (!res.ok) {
+            return { ok: false, error: res.data?.error || "Error actualizando módulo." };
+          }
+          await this.refreshVehicle(slug);
+          return { ok: true, module: res.data?.module || cleanPayload, vehicle: this.getVehicle(slug) };
+        } catch (e) {
+          return { ok: false, error: `Error de red actualizando módulo: ${e.message}` };
+        }
+      }
+      return this._upsertOfflineModule(slug, targetCode, cleanPayload);
+    },
+
+    _upsertOfflineModule(slug, code, modPayload) {
+      const v = this.getVehicle(slug);
+      if (!v) return { ok: false, error: `Perfil '${slug}' no encontrado.` };
+      const list = [...(v.modules || [])];
+      const idx = list.findIndex((m) => String(m.code).toUpperCase() === code);
+      const base = idx >= 0 ? list[idx] : {};
+      const nextMod = {
+        ...base,
+        ...modPayload,
+        code,
+        name: modPayload?.name || base.name || code,
+        tx_id: String(modPayload?.tx_id || base.tx_id || "7DF").toUpperCase(),
+        rx_id: String(modPayload?.rx_id || base.rx_id || "7E8").toUpperCase(),
+        protocol: modPayload?.protocol || base.protocol || "uds_iso14229",
+        bus_protocol: modPayload?.bus_protocol || base.bus_protocol || _resolveBusProtocol({ ...base, ...modPayload }),
+        discovery_status: modPayload?.discovery_status || base.discovery_status || "assumed",
+        inherited_from: slug,
+      };
+      if (idx >= 0) list[idx] = nextMod;
+      else list.push(nextMod);
+      v.modules = list;
+      this.saveOfflineVehicle(v);
+      return { ok: true, module: nextMod, vehicle: v };
+    },
+
+    async deleteModule(slug, code) {
+      const targetCode = String(code || "").trim().toUpperCase();
+      if (!targetCode) return { ok: false, error: "Código de módulo inválido." };
+      if (this.backendAvailable) {
+        try {
+          const res = await this._apiRequest(
+            `/api/vehicles/${encodeURIComponent(slug)}/modules/${encodeURIComponent(targetCode)}`,
+            "DELETE"
+          );
+          if (!res.ok) {
+            return { ok: false, error: res.data?.error || "No se pudo eliminar el módulo." };
+          }
+          await this.refreshVehicle(slug);
+          return { ok: true, vehicle: this.getVehicle(slug) };
+        } catch (e) {
+          return { ok: false, error: `Error de red eliminando módulo: ${e.message}` };
+        }
+      }
+      const v = this.getVehicle(slug);
+      if (!v) return { ok: false, error: `Perfil '${slug}' no encontrado.` };
+      const before = (v.modules || []).length;
+      v.modules = (v.modules || []).filter((m) => String(m.code).toUpperCase() !== targetCode);
+      if (v.modules.length === before) {
+        return { ok: false, error: `Módulo '${targetCode}' no encontrado.` };
+      }
+      this.saveOfflineVehicle(v);
+      return { ok: true, vehicle: v };
+    },
+
+    async createSignal(slug, sigPayload) {
+      const sigKey = String(sigPayload?.signal_key || sigPayload?.id || "").trim();
+      if (!sigKey) return { ok: false, error: "El campo signal_key es obligatorio." };
+      const cleanPayload = { ...sigPayload, signal_key: sigKey };
+      if (this.backendAvailable) {
+        try {
+          const res = await this._apiRequest(`/api/vehicles/${encodeURIComponent(slug)}/signals`, "POST", cleanPayload);
+          if (!res.ok) {
+            return { ok: false, error: res.data?.error || "Error guardando señal." };
+          }
+          await this.refreshVehicle(slug);
+          return { ok: true, signal: res.data?.signal || cleanPayload, vehicle: this.getVehicle(slug) };
+        } catch (e) {
+          return { ok: false, error: `Error de red guardando señal: ${e.message}` };
+        }
+      }
+      return this._upsertOfflineSignal(slug, sigKey, cleanPayload);
+    },
+
+    async updateSignal(slug, signalRef, sigPayload) {
+      if (typeof signalRef === "object" && sigPayload === undefined) {
+        sigPayload = signalRef;
+        signalRef = sigPayload?.signal_key || sigPayload?.id;
+      }
+      const refStr = String(signalRef || sigPayload?.signal_key || "").trim();
+      if (!refStr) return { ok: false, error: "El identificador de señal es obligatorio." };
+      const cleanPayload = { ...(sigPayload || {}) };
+      if (this.backendAvailable) {
+        try {
+          const res = await this._apiRequest(
+            `/api/vehicles/${encodeURIComponent(slug)}/signals/${encodeURIComponent(refStr)}`,
+            "PUT",
+            cleanPayload
+          );
+          if (!res.ok) {
+            return { ok: false, error: res.data?.error || "Error actualizando señal." };
+          }
+          await this.refreshVehicle(slug);
+          return { ok: true, signal: res.data?.signal || cleanPayload, vehicle: this.getVehicle(slug) };
+        } catch (e) {
+          return { ok: false, error: `Error de red actualizando señal: ${e.message}` };
+        }
+      }
+      return this._upsertOfflineSignal(slug, refStr, cleanPayload);
+    },
+
+    _upsertOfflineSignal(slug, refStr, sigPayload) {
+      const v = this.getVehicle(slug);
+      if (!v) return { ok: false, error: `Perfil '${slug}' no encontrado.` };
+      const list = [...(v.signals || [])];
+      const idx = list.findIndex((s) => s.signal_key === refStr || String(s.id ?? "") === refStr);
+      const base = idx >= 0 ? list[idx] : {};
+      const lockedKey = base.signal_key || String(sigPayload?.signal_key || refStr).trim();
+      const nextSig = {
+        ...base,
+        ...sigPayload,
+        signal_key: lockedKey,
+        inherited_from: slug,
+      };
+      if (idx >= 0) list[idx] = nextSig;
+      else list.push(nextSig);
+      v.signals = list;
+      this.saveOfflineVehicle(v);
+      return { ok: true, signal: nextSig, vehicle: v };
+    },
+
+    async deleteSignal(slug, signalRef) {
+      const refStr = String(signalRef || "").trim();
+      if (!refStr) return { ok: false, error: "Identificador de señal inválido." };
+      if (this.backendAvailable) {
+        try {
+          const res = await this._apiRequest(
+            `/api/vehicles/${encodeURIComponent(slug)}/signals/${encodeURIComponent(refStr)}`,
+            "DELETE"
+          );
+          if (!res.ok) {
+            return { ok: false, error: res.data?.error || "No se pudo eliminar la señal." };
+          }
+          await this.refreshVehicle(slug);
+          return { ok: true, vehicle: this.getVehicle(slug) };
+        } catch (e) {
+          return { ok: false, error: `Error de red eliminando señal: ${e.message}` };
+        }
+      }
+      const v = this.getVehicle(slug);
+      if (!v) return { ok: false, error: `Perfil '${slug}' no encontrado.` };
+      const before = (v.signals || []).length;
+      v.signals = (v.signals || []).filter((s) => s.signal_key !== refStr && String(s.id ?? "") !== refStr);
+      if (v.signals.length === before) {
+        return { ok: false, error: `Señal '${refStr}' no encontrada.` };
+      }
+      this.saveOfflineVehicle(v);
+      return { ok: true, vehicle: v };
     },
   };
 
@@ -1936,8 +2387,8 @@
     const isKwp = ["ATSP3", "ATSP4", "ATSP5"].includes(busProtocol) ||
       ["kwp2000_iso14230", "kwp2000", "iso9141", "iso9141_2"].includes(proto);
     const defaultTx = isKwp ? "10" : "7DF";
-    const txId = String(moduleDef.tx_id || defaultTx).trim().toUpperCase();
-    const rxId = String(moduleDef.rx_id || "").trim().toUpperCase();
+    const txId = String(moduleDef.tx_id || moduleDef.tx_header || defaultTx).trim().toUpperCase();
+    const rxId = String(moduleDef.rx_id || moduleDef.rx_header || "").trim().toUpperCase();
     const sessionCmd = String(moduleDef.session_cmd || "").trim().toUpperCase();
 
     if (isKwp) {
