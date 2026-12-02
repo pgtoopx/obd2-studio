@@ -140,6 +140,20 @@ class TestDecoderParity(unittest.TestCase):
         self.assertEqual(rpm_bytes, ["41", "00"])
         self.assertEqual(CATALOG_BY_ID["010C"]["decoder"](rpm_bytes), 4160.0)
 
+        # Bitmask 0100 conteniendo byte 0x41 y respuesta multi-ECU / ISO-TP multiframe
+        self.assertEqual(
+            extract_data_bytes("41 00 41 3E B8 13", "41", "00"),
+            ["41", "3E", "B8", "13"],
+        )
+        self.assertEqual(
+            extract_data_bytes("7E8 06 41 00 41 3E B8 13\n7E9 06 41 00 88 18 80 03", "41", "00"),
+            ["41", "3E", "B8", "13"],
+        )
+        self.assertEqual(
+            extract_data_bytes("7E8 10 0B 41 70 01 41 03 04\n7E8 21 05 06 07 08 09 00 00", "41", "70"),
+            ["01", "41", "03", "04", "05", "06", "07", "08", "09"],
+        )
+
 
 class TestProtocolEngine(unittest.TestCase):
     def test_ath1_interleaved_isotp_reassembly_7e8_vs_7e9(self):
@@ -599,6 +613,117 @@ class TestHTTPServerEndpoints(unittest.TestCase):
         self.assertEqual(st, 200)
         st, _ = _http_json(f"{self.base_url}/api/vehicles/test_truck", method="DELETE")
         self.assertEqual(st, 200)
+
+    def test_vehicle_module_signal_put_and_delete_endpoints(self):
+        # Crear vehículo derivado de generic_obd2
+        st, created = _http_json(
+            f"{self.base_url}/api/vehicles",
+            method="POST",
+            payload={
+                "slug": "crud_edit_test",
+                "name": "CRUD Edit Test",
+                "make": "Toyota",
+                "model": "Hilux",
+                "year": 2022,
+                "extends_slug": "generic_obd2",
+            },
+        )
+        self.assertEqual(st, 201)
+        self.assertEqual(created["vehicle"]["slug"], "crud_edit_test")
+
+        # PUT vehículo: actualiza metadata y rechaza auto-herencia
+        st, bad_upd = _http_json(
+            f"{self.base_url}/api/vehicles/crud_edit_test",
+            method="PUT",
+            payload={"extends_slug": "crud_edit_test"},
+        )
+        self.assertEqual(st, 400)
+        self.assertFalse(bad_upd["ok"])
+
+        st, upd_veh = _http_json(
+            f"{self.base_url}/api/vehicles/crud_edit_test",
+            method="PUT",
+            payload={"name": "CRUD Edit Test Updated", "engine": "1GD-FTV", "fuel_type": "diesel"},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(upd_veh["vehicle"]["name"], "CRUD Edit Test Updated")
+        self.assertEqual(upd_veh["vehicle"]["engine"], "1GD-FTV")
+
+        # POST + PUT + DELETE módulo propio (y override de módulo heredado ECM)
+        st, _ = _http_json(
+            f"{self.base_url}/api/vehicles/crud_edit_test/modules",
+            method="POST",
+            payload={"code": "TCM", "name": "Transmisión", "tx_id": "7E1", "rx_id": "7E9", "protocol": "uds_iso14229"},
+        )
+        self.assertEqual(st, 201)
+
+        st, upd_mod = _http_json(
+            f"{self.base_url}/api/vehicles/crud_edit_test/modules/TCM",
+            method="PUT",
+            payload={"name": "Transmisión Automática 6AT", "discovery_status": "verified"},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(upd_mod["module"]["name"], "Transmisión Automática 6AT")
+        self.assertEqual(upd_mod["module"]["discovery_status"], "verified")
+
+        # PUT sobre módulo heredado ECM crea override limpio en el hijo
+        st, ov_mod = _http_json(
+            f"{self.base_url}/api/vehicles/crud_edit_test/modules/ECM",
+            method="PUT",
+            payload={"name": "ECM Hilux Override"},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(ov_mod["module"]["code"], "ECM")
+        self.assertEqual(ov_mod["module"]["name"], "ECM Hilux Override")
+
+        # POST + PUT + DELETE señal propia (y override de señal heredada 010C)
+        st, _ = _http_json(
+            f"{self.base_url}/api/vehicles/crud_edit_test/signals",
+            method="POST",
+            payload={"signal_key": "22ABCD", "command": "22ABCD", "name": "Temp Aceite AT", "unit": "°C"},
+        )
+        self.assertEqual(st, 201)
+
+        st, upd_sig = _http_json(
+            f"{self.base_url}/api/vehicles/crud_edit_test/signals/22ABCD",
+            method="PUT",
+            payload={"name": "Temp Aceite AT Editada", "validation_status": "verified"},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(upd_sig["signal"]["name"], "Temp Aceite AT Editada")
+        self.assertEqual(upd_sig["signal"]["validation_status"], "verified")
+
+        st, ov_sig = _http_json(
+            f"{self.base_url}/api/vehicles/crud_edit_test/signals/010C",
+            method="PUT",
+            payload={"name": "RPM Override"},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(ov_sig["signal"]["signal_key"], "010C")
+        self.assertEqual(ov_sig["signal"]["name"], "RPM Override")
+
+        # DELETE señal propia OK, señal heredada no perteneciente retorna 400
+        st, del_sig = _http_json(f"{self.base_url}/api/vehicles/crud_edit_test/signals/22ABCD", method="DELETE")
+        self.assertEqual(st, 200)
+        self.assertTrue(del_sig["ok"])
+
+        st, del_inh_sig = _http_json(f"{self.base_url}/api/vehicles/crud_edit_test/signals/0105", method="DELETE")
+        self.assertEqual(st, 400)
+        self.assertFalse(del_inh_sig["ok"])
+
+        # DELETE módulo propio OK
+        st, del_mod = _http_json(f"{self.base_url}/api/vehicles/crud_edit_test/modules/TCM", method="DELETE")
+        self.assertEqual(st, 200)
+        self.assertTrue(del_mod["ok"])
+
+        # DELETE generic_obd2 rechazado, DELETE crud_edit_test permitido
+        st, del_root = _http_json(f"{self.base_url}/api/vehicles/generic_obd2", method="DELETE")
+        self.assertEqual(st, 400)
+        self.assertFalse(del_root["ok"])
+
+        st, del_veh = _http_json(f"{self.base_url}/api/vehicles/crud_edit_test", method="DELETE")
+        self.assertEqual(st, 200)
+        self.assertTrue(del_veh["ok"])
 
     def test_demo_scanner_discover_exec_and_session_logs(self):
         # Conectar en modo demo
@@ -1635,6 +1760,221 @@ class TestCloudAndPortableJsonl(unittest.TestCase):
         )
         self.assertEqual(st, 400)
         self.assertFalse(bad["ok"])
+
+
+class TestBugFixRegressions(unittest.TestCase):
+    def test_wifi_bridge_raw_cmd_preserves_newlines_and_status_capabilities(self):
+        import importlib.util
+
+        bridge_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "docs",
+            "downloads",
+            "obd2-wifi-bridge.py",
+        )
+        spec = importlib.util.spec_from_file_location("obd2_wifi_bridge", bridge_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        class _FakeRelaySocket:
+            def __init__(self, chunks):
+                self.chunks = list(chunks)
+                self.sent = []
+
+            def sendall(self, data):
+                self.sent.append(data)
+
+            def recv(self, _buf):
+                if self.chunks:
+                    return self.chunks.pop(0)
+                return b""
+
+            def close(self):
+                pass
+
+        r = mod.ELMRelay()
+        r.sock = _FakeRelaySocket([b"014\r\n0: 62 F1 90 4B 50 41\r\n1: 32 30 32 32 4D 55 53\r\n2: 53 4F 44 32 32 30 31\r\n>"])
+        raw = r._raw_cmd("22F190", delay=0.0)
+        self.assertEqual(
+            raw,
+            "014\n0: 62 F1 90 4B 50 41\n1: 32 30 32 32 4D 55 53\n2: 53 4F 44 32 32 30 31",
+        )
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), mod.BridgeHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            port = srv.server_address[1]
+            st, data = _http_json(f"http://127.0.0.1:{port}/api/status")
+            self.assertEqual(st, 200)
+            self.assertEqual(data.get("bridge_type"), "wifi_relay")
+            self.assertIs(data.get("sqlite"), False)
+
+            st_veh, veh_err = _http_json(f"http://127.0.0.1:{port}/api/vehicles")
+            self.assertEqual(st_veh, 404)
+            self.assertFalse(veh_err["ok"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_relay_mode_batch_persists_telemetry_samples_and_csv_export(self):
+        import socket as std_socket
+
+        tmp = tempfile.TemporaryDirectory()
+        db_path = os.path.join(tmp.name, "relay_test.db")
+        cat_path = os.path.join(tmp.name, "catalog.json")
+        db = StudioDB(db_path=db_path)
+        db.seed_defaults(custom_views_path=os.path.join(tmp.name, "no_views.json"))
+        bridge = OBDBridge(db=db)
+
+        # Fake ELM327 TCP server on loopback so urllib HTTP calls remain unaffected
+        elm_srv = std_socket.socket(std_socket.AF_INET, std_socket.SOCK_STREAM)
+        elm_srv.bind(("127.0.0.1", 0))
+        elm_srv.listen(4)
+        elm_port = elm_srv.getsockname()[1]
+        stop_elm = threading.Event()
+
+        def _elm_loop():
+            mapping = {
+                "ATZ": "ELM327 v2.1\r>",
+                "ATRV": "14.1V\r>",
+                "010C": "7E8 04 41 0C 0C 80 00 00 00\r>",
+                "0105": "7E8 03 41 05 7C 00 00 00 00\r>",
+            }
+            elm_srv.settimeout(0.2)
+            while not stop_elm.is_set():
+                try:
+                    conn, _ = elm_srv.accept()
+                except std_socket.timeout:
+                    continue
+                except OSError:
+                    break
+                with conn:
+                    conn.settimeout(0.5)
+                    buf = b""
+                    while not stop_elm.is_set():
+                        try:
+                            chunk = conn.recv(1024)
+                            if not chunk:
+                                break
+                            buf += chunk
+                            while b"\r" in buf:
+                                line, buf = buf.split(b"\r", 1)
+                                cmd = line.decode("ascii", errors="ignore").strip().upper()
+                                resp = mapping.get(cmd, "OK\r>")
+                                conn.sendall(resp.encode("ascii"))
+                        except std_socket.timeout:
+                            continue
+                        except OSError:
+                            break
+
+        elm_thread = threading.Thread(target=_elm_loop, daemon=True)
+        elm_thread.start()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+        srv.studio_db = db
+        srv.studio_bridge = bridge
+        srv.catalog_path = cat_path
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            st_status, status_data = _http_json(f"{base_url}/api/status")
+            self.assertEqual(st_status, 200)
+            self.assertEqual(status_data.get("bridge_type"), "studio_server")
+            self.assertIs(status_data.get("sqlite"), True)
+
+            st_conn, conn_data = _http_json(
+                f"{base_url}/api/connect",
+                method="POST",
+                payload={"mode": "relay", "ip": "127.0.0.1", "port": elm_port, "vehicle_slug": "ssangyong_musso_2022_d22dtr"},
+            )
+            self.assertEqual(st_conn, 200)
+            self.assertTrue(conn_data["ok"])
+            sid = conn_data["obd"]["active_session_id"]
+            self.assertIsNotNone(sid)
+
+            st_batch, batch_data = _http_json(
+                f"{base_url}/api/batch",
+                method="POST",
+                payload={"cmds": ["010C", "0105", "ATRV"], "delay": 0.01, "watch_ids": ["010C", "0105", "ATRV"]},
+            )
+            self.assertEqual(st_batch, 200)
+            self.assertTrue(batch_data["ok"])
+            self.assertEqual(batch_data.get("logged_samples"), 3)
+
+            st_sess, sess_data = _http_json(f"{base_url}/api/sessions/{sid}")
+            self.assertEqual(st_sess, 200)
+            self.assertGreaterEqual(sess_data["session"]["sample_count"], 3)
+
+            with urlopen(f"{base_url}/api/sessions/{sid}/export?format=csv", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                csv_text = resp.read().decode("utf-8")
+            self.assertIn("iso_time,signal_key,value_num,value_text,unit,raw_hex", csv_text)
+            self.assertIn("010C", csv_text)
+            self.assertIn("0105", csv_text)
+            self.assertIn("ATRV", csv_text)
+
+            _http_json(f"{base_url}/api/disconnect", method="POST", payload={})
+        finally:
+            stop_elm.set()
+            bridge.disconnect()
+            elm_srv.close()
+            srv.shutdown()
+            srv.server_close()
+            tmp.cleanup()
+
+    def test_multimodule_polling_switches_headers_in_obd_bridge(self):
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            db_path = os.path.join(tmp.name, "multimod.db")
+            db = StudioDB(db_path=db_path)
+            db.seed_defaults(custom_views_path=os.path.join(tmp.name, "no_views.json"))
+            db.upsert_signal(
+                "ssangyong_musso_2022_d22dtr",
+                {
+                    "signal_key": "TCM_OIL_TEMP",
+                    "module_code": "TCM",
+                    "command": "221234",
+                    "response_prefix": "621234",
+                    "name": "TCM Oil Temp",
+                    "short_name": "TCM Temp",
+                    "unit": "°C",
+                    "bix": 0,
+                    "bit_len": 8,
+                    "add_offset": -40.0,
+                    "min_bytes": 1,
+                },
+            )
+            bridge = OBDBridge(db=db)
+            bridge.set_vehicle("ssangyong_musso_2022_d22dtr")
+            bridge.mode = "live"
+            bridge.sock = object()
+
+            sent_cmds = []
+
+            def fake_raw_cmd(cmd, delay=0.05):
+                c = cmd.strip().upper()
+                sent_cmds.append(c)
+                if c == "010C":
+                    return "7E8 04 41 0C 0C 80 00 00 00"
+                if c == "221234":
+                    return "7E9 04 62 12 34 78 00 00 00"
+                return "OK"
+
+            bridge._raw_cmd = fake_raw_cmd
+            bridge._poll_once_live(["010C", "TCM_OIL_TEMP"])
+
+            self.assertIn("ATSH 7E1", sent_cmds)
+            self.assertIn("ATCRA 7E9", sent_cmds)
+            self.assertIn("ATSH 7DF", sent_cmds)
+            self.assertIn("ATAR", sent_cmds)
+            self.assertLess(sent_cmds.index("ATSH 7E1"), sent_cmds.index("221234"))
+            self.assertLess(sent_cmds.index("221234"), sent_cmds.index("ATSH 7DF"))
+            self.assertEqual(bridge.latest["010C"]["value"], 800.0)
+            self.assertEqual(bridge.latest["TCM_OIL_TEMP"]["value"], 80)
+        finally:
+            tmp.cleanup()
 
 
 if __name__ == "__main__":

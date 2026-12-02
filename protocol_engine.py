@@ -1423,8 +1423,8 @@ def build_module_switch_cmds(module_def):
         "iso9141_2",
     )
     default_tx = "10" if is_kwp else "7DF"
-    tx_id = str(module_def.get("tx_id") or default_tx).strip().upper()
-    rx_id = str(module_def.get("rx_id") or "").strip().upper()
+    tx_id = str(module_def.get("tx_id") or module_def.get("tx_header") or default_tx).strip().upper()
+    rx_id = str(module_def.get("rx_id") or module_def.get("rx_header") or "").strip().upper()
     session_cmd = str(module_def.get("session_cmd") or "").strip().upper()
 
     if is_kwp:

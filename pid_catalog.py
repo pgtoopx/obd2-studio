@@ -767,12 +767,28 @@ MUSSO_DEFAULT_SUPPORTED = [s["id"] for s in SENSOR_CATALOG]
 
 def extract_data_bytes(raw_str, expected_mode, expected_pid_hex):
     """
-    Limpia respuestas ELM327 de una o múltiples líneas ISO-TP (ej. '00C 0: 41 70 07 ... 1: 7C ...')
-    y devuelve la lista de bytes útiles inmediatamente después de [mode, pid].
+    Limpia respuestas ELM327 de una o múltiples líneas ISO-TP (ej. '00C 0: 41 70 07 ... 1: 7C ...'
+    o tramas ATH1) y devuelve la lista de bytes útiles inmediatamente después de [mode, pid].
     """
-    if not raw_str or "NO DATA" in raw_str or "ERROR" in raw_str or "UNABLE" in raw_str or "STOPPED" in raw_str:
+    if not raw_str or not isinstance(raw_str, str):
         return []
-    cleaned = raw_str.replace("\r", " ").replace("\n", " ").replace(":", " ")
+    m = expected_mode.upper()
+    p = expected_pid_hex.upper()
+
+    # Intentar primero parseo ISO-TP / ATH1 / ATH0 indexado para eliminar headers CAN, PCI (2N) y padding
+    try:
+        from protocol_engine import extract_response_payload
+
+        data_bytes, _, _ = extract_response_payload(raw_str, f"{m}{p}")
+        if data_bytes:
+            return data_bytes
+    except ImportError:
+        pass
+
+    upper_raw = raw_str.upper()
+    if any(err in upper_raw for err in ("NO DATA", "ERROR", "UNABLE", "STOPPED")):
+        return []
+    cleaned = upper_raw.replace("\r", " ").replace("\n", " ").replace(":", " ")
     tokens = cleaned.split()
     # Filtrar tokens hex de 2 caracteres (descartando índices de frame como '0', '1', '00C' etc.)
     hex_bytes = []
@@ -780,12 +796,10 @@ def extract_data_bytes(raw_str, expected_mode, expected_pid_hex):
         if len(t) == 2:
             try:
                 int(t, 16)
-                hex_bytes.append(t.upper())
+                hex_bytes.append(t)
             except ValueError:
                 pass
-    # Buscar secuencia expected_mode + expected_pid_hex
-    m = expected_mode.upper()
-    p = expected_pid_hex.upper()
+    # Buscar secuencia expected_mode + expected_pid_hex sin truncar bytes 0x41 en el payload
     for i in range(len(hex_bytes) - 1):
         if hex_bytes[i] == m and hex_bytes[i + 1] == p:
             return hex_bytes[i + 2:]

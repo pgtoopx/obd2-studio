@@ -1474,6 +1474,11 @@ class StudioDB:
 
     def update_vehicle(self, slug, data):
         now = _utc_now()
+        if "extends_slug" in data:
+            ext = data["extends_slug"] or None
+            if ext == slug:
+                raise ValueError("Un perfil no puede heredarse a sí mismo")
+            data = {**data, "extends_slug": ext}
         allowed = (
             "name",
             "make",
@@ -1492,20 +1497,40 @@ class StudioDB:
             if field in data:
                 sets.append(f"{field} = ?")
                 vals.append(data[field])
-        if not sets:
-            return self.resolve_vehicle_profile(slug)
-        sets.append("updated_at = ?")
-        vals.append(now)
-        vals.append(slug)
 
         with self._lock:
-            with self._connect() as conn:
-                cur = conn.execute(
-                    f"UPDATE vehicles SET {', '.join(sets)} WHERE slug = ?",
-                    vals,
-                )
-                if cur.rowcount == 0:
-                    return None
+            if "extends_slug" in data and data["extends_slug"]:
+                visited = {slug}
+                curr = data["extends_slug"]
+                with self._connect() as conn:
+                    while curr:
+                        if curr in visited:
+                            raise ValueError(f"Ciclo de herencia detectado en perfil '{curr}'")
+                        visited.add(curr)
+                        row = conn.execute(
+                            "SELECT extends_slug FROM vehicles WHERE slug = ?",
+                            (curr,),
+                        ).fetchone()
+                        if not row:
+                            raise ValueError(f"El perfil padre '{curr}' no existe")
+                        curr = row["extends_slug"]
+
+            if sets:
+                sets.append("updated_at = ?")
+                vals.append(now)
+                vals.append(slug)
+                with self._connect() as conn:
+                    cur = conn.execute(
+                        f"UPDATE vehicles SET {', '.join(sets)} WHERE slug = ?",
+                        vals,
+                    )
+                    if cur.rowcount == 0:
+                        return None
+            elif not self.get_vehicle(slug):
+                return None
+
+            if isinstance(data.get("dpf"), dict):
+                self.upsert_config(slug, "dpf", data["dpf"])
         return self.resolve_vehicle_profile(slug)
 
     def upsert_vehicle(self, data):
@@ -1677,6 +1702,38 @@ class StudioDB:
                 ).fetchone()
                 return dict(row)
 
+    def update_module(self, vehicle_slug, code, data):
+        target_code = str(code or "").strip().upper()
+        if not target_code:
+            return None
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT * FROM vehicle_modules WHERE vehicle_slug = ? AND code = ?",
+                    (vehicle_slug, target_code),
+                ).fetchone()
+            base = dict(row) if row else None
+            if base is None:
+                profile = self.resolve_vehicle_profile(vehicle_slug)
+                if not profile:
+                    return None
+                base = next(
+                    (
+                        dict(m)
+                        for m in profile.get("modules", [])
+                        if str(m.get("code", "")).upper() == target_code
+                    ),
+                    None,
+                )
+                if base is None:
+                    return None
+            merged = dict(base)
+            merged.update(data or {})
+            merged["code"] = target_code
+            merged.pop("id", None)
+            merged.pop("inherited_from", None)
+            return self.upsert_module(vehicle_slug, merged)
+
     def delete_module(self, vehicle_slug, code):
         with self._lock:
             with self._connect() as conn:
@@ -1789,11 +1846,27 @@ class StudioDB:
                         "SELECT * FROM signals WHERE vehicle_slug = ? AND signal_key = ?",
                         (vehicle_slug, str(signal_ref)),
                     ).fetchone()
-                if not row:
+            base = dict(row) if row else None
+            if base is None:
+                profile = self.resolve_vehicle_profile(vehicle_slug)
+                if not profile:
                     return None
-                merged = dict(row)
-                merged.update(data)
-                merged["signal_key"] = row["signal_key"]
+                ref_str = str(signal_ref)
+                base = next(
+                    (
+                        dict(s)
+                        for s in profile.get("signals", [])
+                        if s.get("signal_key") == ref_str or (ref_str.isdigit() and str(s.get("id")) == ref_str)
+                    ),
+                    None,
+                )
+                if base is None:
+                    return None
+            merged = dict(base)
+            merged.update(data or {})
+            merged["signal_key"] = base["signal_key"]
+            merged.pop("id", None)
+            merged.pop("inherited_from", None)
             return self.upsert_signal(vehicle_slug, merged)
 
     def delete_signal(self, vehicle_slug, signal_ref):

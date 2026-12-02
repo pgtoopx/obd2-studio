@@ -131,6 +131,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/status":
             return self._send_json({
+                "bridge_type": "studio_server",
+                "sqlite": True,
                 "obd": self._bridge.get_status(),
                 "wifi": get_wifi_status(),
                 "active_vehicle": self._db.get_active_vehicle_slug(),
@@ -369,7 +371,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if path == "/api/batch":
             cmds = body.get("cmds", [])
             delay = float(body.get("delay", 0.06))
-            return self._send_json(self._bridge.send_batch(cmds, delay=delay))
+            watch_ids = body.get("watch_ids")
+            module_code = body.get("module_code")
+            return self._send_json(
+                self._bridge.send_batch(cmds, delay=delay, watch_ids=watch_ids, module_code=module_code)
+            )
 
         # --- Scanner UDS / Multi-Módulo ---
         if path == "/api/scanner/discover-ecus":
@@ -629,19 +635,35 @@ class StudioHandler(SimpleHTTPRequestHandler):
         except Exception:
             return self._send_json({"ok": False, "error": "JSON inválido"}, 400)
 
-        if len(parts) == 3 and parts[0] == "api" and parts[1] == "vehicles":
-            updated = self._db.update_vehicle(parts[2], body)
-            if not updated:
-                return self._send_json({"ok": False, "error": "Vehículo no encontrado"}, 404)
-            self._refresh_catalog()
-            return self._send_json({"ok": True, "vehicle": updated})
+        try:
+            if len(parts) == 3 and parts[0] == "api" and parts[1] == "vehicles":
+                updated = self._db.update_vehicle(parts[2], body)
+                if not updated:
+                    return self._send_json({"ok": False, "error": "Vehículo no encontrado"}, 404)
+                self._refresh_catalog()
+                return self._send_json({"ok": True, "vehicle": updated})
 
-        if len(parts) == 5 and parts[0] == "api" and parts[1] == "vehicles" and parts[3] == "signals":
-            updated = self._db.update_signal(parts[2], parts[4], body)
-            if not updated:
-                return self._send_json({"ok": False, "error": "Señal no encontrada"}, 404)
-            self._refresh_catalog()
-            return self._send_json({"ok": True, "signal": updated})
+            if len(parts) == 5 and parts[0] == "api" and parts[1] == "vehicles" and parts[3] == "modules":
+                if not self._db.get_vehicle(parts[2]):
+                    return self._send_json({"ok": False, "error": f"Vehículo '{parts[2]}' no encontrado"}, 404)
+                updated = self._db.update_module(parts[2], parts[4], body)
+                if not updated:
+                    return self._send_json({"ok": False, "error": "Módulo no encontrado"}, 404)
+                self._refresh_catalog()
+                return self._send_json({"ok": True, "module": updated})
+
+            if len(parts) == 5 and parts[0] == "api" and parts[1] == "vehicles" and parts[3] == "signals":
+                if not self._db.get_vehicle(parts[2]):
+                    return self._send_json({"ok": False, "error": f"Vehículo '{parts[2]}' no encontrado"}, 404)
+                updated = self._db.update_signal(parts[2], parts[4], body)
+                if not updated:
+                    return self._send_json({"ok": False, "error": "Señal no encontrada"}, 404)
+                self._refresh_catalog()
+                return self._send_json({"ok": True, "signal": updated})
+        except ValueError as e:
+            return self._send_json({"ok": False, "error": str(e)}, 400)
+        except Exception as e:
+            return self._send_json({"ok": False, "error": str(e)}, 400)
 
         return self._send_json({"ok": False, "error": "Endpoint no encontrado"}, 404)
 
@@ -651,21 +673,63 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "vehicles":
             ok, msg = self._db.delete_vehicle(parts[2])
+            active_slug = self._db.get_active_vehicle_slug()
             if ok:
+                if self._bridge.vehicle_slug == parts[2]:
+                    self._bridge.set_vehicle(active_slug)
                 self._refresh_catalog()
-            return self._send_json({"ok": ok, "message": msg}, 200 if ok else 400)
+                return self._send_json({"ok": True, "message": msg, "active_slug": active_slug}, 200)
+            return self._send_json({"ok": False, "error": msg, "message": msg}, 400)
 
         if len(parts) == 5 and parts[0] == "api" and parts[1] == "vehicles" and parts[3] == "modules":
-            ok = self._db.delete_module(parts[2], parts[4])
+            slug, code = parts[2], parts[4]
+            if not self._db.get_vehicle(slug):
+                return self._send_json({"ok": False, "error": f"Vehículo '{slug}' no encontrado"}, 404)
+            ok = self._db.delete_module(slug, code)
             if ok:
                 self._refresh_catalog()
-            return self._send_json({"ok": ok}, 200 if ok else 404)
+                return self._send_json({"ok": True}, 200)
+            profile = self._db.resolve_vehicle_profile(slug)
+            inherited = next(
+                (m for m in (profile or {}).get("modules", []) if str(m.get("code", "")).upper() == code.upper()),
+                None,
+            )
+            if inherited and inherited.get("inherited_from") and inherited.get("inherited_from") != slug:
+                return self._send_json(
+                    {
+                        "ok": False,
+                        "error": f"El módulo '{code.upper()}' es heredado de '{inherited['inherited_from']}' y no pertenece directamente a '{slug}'.",
+                    },
+                    400,
+                )
+            return self._send_json({"ok": False, "error": f"Módulo '{code}' no encontrado"}, 404)
 
         if len(parts) == 5 and parts[0] == "api" and parts[1] == "vehicles" and parts[3] == "signals":
-            ok = self._db.delete_signal(parts[2], parts[4])
+            slug, ref = parts[2], parts[4]
+            if not self._db.get_vehicle(slug):
+                return self._send_json({"ok": False, "error": f"Vehículo '{slug}' no encontrado"}, 404)
+            ok = self._db.delete_signal(slug, ref)
             if ok:
                 self._refresh_catalog()
-            return self._send_json({"ok": ok}, 200 if ok else 404)
+                return self._send_json({"ok": True}, 200)
+            profile = self._db.resolve_vehicle_profile(slug)
+            inherited = next(
+                (
+                    s
+                    for s in (profile or {}).get("signals", [])
+                    if s.get("signal_key") == ref or (ref.isdigit() and str(s.get("id")) == ref)
+                ),
+                None,
+            )
+            if inherited and inherited.get("inherited_from") and inherited.get("inherited_from") != slug:
+                return self._send_json(
+                    {
+                        "ok": False,
+                        "error": f"La señal '{inherited.get('signal_key')}' es heredada de '{inherited['inherited_from']}' y no pertenece directamente a '{slug}'.",
+                    },
+                    400,
+                )
+            return self._send_json({"ok": False, "error": f"Señal '{ref}' no encontrada"}, 404)
 
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "connections":
             try:

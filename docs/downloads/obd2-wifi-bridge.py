@@ -103,7 +103,8 @@ class ELMRelay:
             except socket.timeout:
                 break
         res = raw.decode("ascii", errors="replace").strip().replace(">", "").strip()
-        return " ".join(ln.strip() for ln in res.splitlines() if ln.strip())
+        lines = [ln.strip() for ln in res.splitlines() if ln.strip()]
+        return "\n".join(lines)
 
     def connect(self, ip="192.168.0.10", port=35000):
         with self.lock:
@@ -202,6 +203,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/" or path == "/api/status":
             return self._json({
+                "bridge_type": "wifi_relay",
+                "sqlite": False,
                 "obd": {
                     "mode": relay.mode,
                     "ip": relay.ip,

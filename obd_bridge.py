@@ -1070,75 +1070,113 @@ class OBDBridge:
             self.history[sensor_id] = deque(maxlen=180)
         self.history[sensor_id].append({"t": ts_str, "v": val})
 
+    def _decode_polled_signal(self, sid, cmd, raw, sig_def, cat_meta):
+        """Decodifica una respuesta OBD/UDS dando precedencia a la definición del perfil."""
+        c_up = "".join(str(cmd or "").split()).upper()
+        if c_up == "ATRV":
+            try:
+                val = round(float(str(raw).replace("V", "").strip()), 2)
+                self.battery_voltage = val
+                unit = (sig_def or cat_meta or {}).get("unit", "V")
+                return val, unit, str(raw)
+            except Exception:
+                return None, "", ""
+
+        expected_prefix = (sig_def or {}).get("response_prefix")
+        if not expected_prefix:
+            if c_up.startswith("01") and len(c_up) == 4:
+                expected_prefix = f"41{c_up[2:]}"
+            elif c_up.startswith("22") and len(c_up) == 6:
+                expected_prefix = f"62{c_up[2:]}"
+
+        data, _, _ = extract_response_payload(raw, expected_prefix)
+        if not data and c_up.startswith("01") and len(c_up) == 4:
+            data = extract_data_bytes(raw, "41", c_up[2:])
+        if not data:
+            return None, "", ""
+
+        raw_hex = " ".join(data)
+        val = None
+        unit = ""
+        try:
+            if sig_def:
+                val = decode_signal(sig_def, data, raw_text=raw)
+                unit = sig_def.get("unit", "")
+            elif cat_meta and len(data) >= cat_meta["min_bytes"] and cat_meta["decoder"]:
+                val = cat_meta["decoder"](data)
+                unit = cat_meta.get("unit", "")
+        except Exception:
+            val = None
+        return val, unit, raw_hex
+
     def _poll_once_live(self, target_ids):
-        """Agrupa por PID físico para consultar una sola vez cada comando OBD."""
-        pid_groups = {}
+        """Agrupa por módulo y comando físico, conmutando headers cuando hay múltiples ECUs."""
+        module_groups = {}
         for sid in target_ids:
             sig_def = self._signal_defs.get(sid)
             cat_meta = CATALOG_BY_ID.get(sid)
             if not sig_def and not cat_meta:
                 continue
-            pid = (sig_def or cat_meta).get("command") or cat_meta["pid"]
-            pid_groups.setdefault(pid, []).append((sid, sig_def, cat_meta))
+            pid = str((sig_def or cat_meta).get("command") or (cat_meta or {}).get("pid") or sid).strip().upper()
+            mod_code = str((sig_def or {}).get("module_code") or "ECM").strip().upper()
+            pid_map = module_groups.setdefault(mod_code, {})
+            pid_map.setdefault(pid, []).append((sid, sig_def, cat_meta))
 
+        ordered_mods = sorted(module_groups.keys(), key=lambda m: (0 if m == "ECM" else 1, m))
         samples_batch = []
-        for pid, items in pid_groups.items():
-            if self._stop_event.is_set() or not self.sock:
-                break
-            if pid == "ATRV":
-                with self.lock:
-                    if not self.sock:
+        switched_mod = None
+        try:
+            for mod_code in ordered_mods:
+                pid_groups = module_groups[mod_code]
+                mod_def = self._modules_by_code.get(mod_code)
+                has_bus_cmds = any(p != "ATRV" for p in pid_groups.keys())
+                tx_id = (mod_def or {}).get("tx_id") or (mod_def or {}).get("tx_header")
+                rx_id = (mod_def or {}).get("rx_id") or (mod_def or {}).get("rx_header")
+
+                if has_bus_cmds:
+                    if mod_code != "ECM" and mod_def:
+                        with self.lock:
+                            if self._stop_event.is_set() or not self.sock:
+                                break
+                            for sc in build_module_switch_cmds(mod_def):
+                                self._transact_logged(
+                                    sc, delay=0.03, module_code=mod_code, tx_id=tx_id, rx_id=rx_id
+                                )
+                        switched_mod = mod_def
+                    elif mod_code == "ECM" and switched_mod is not None:
+                        with self.lock:
+                            self._restore_functional_bus(switched_mod)
+                        switched_mod = None
+
+                for pid, items in pid_groups.items():
+                    if self._stop_event.is_set() or not self.sock:
                         break
-                    raw, _ = self._transact_logged("ATRV", delay=0.06)
-                try:
-                    val = round(float(raw.replace("V", "").strip()), 2)
-                    self.battery_voltage = val
+                    with self.lock:
+                        if not self.sock:
+                            break
+                        raw, _ = self._transact_logged(
+                            pid,
+                            delay=0.06,
+                            module_code=mod_code,
+                            tx_id=tx_id if mod_code != "ECM" else None,
+                            rx_id=rx_id if mod_code != "ECM" else None,
+                        )
+
                     with self.lock:
                         for sid, sig_def, cat_meta in items:
-                            self._record_value(sid, val, raw)
-                            samples_batch.append({
-                                "signal_key": sid,
-                                "value": val,
-                                "unit": (sig_def or cat_meta).get("unit", "V"),
-                                "raw_hex": raw,
-                            })
-                except Exception:
-                    pass
-                continue
-
-            with self.lock:
-                if not self.sock:
-                    break
-                raw, _ = self._transact_logged(pid, delay=0.06)
-
-            expected_prefix = f"41{pid[2:]}" if pid.startswith("01") else None
-            data, _, _ = extract_response_payload(raw, expected_prefix)
-            if not data and pid.startswith("01"):
-                data = extract_data_bytes(raw, "41", pid[2:])
-            if not data:
-                continue
-            raw_hex = " ".join(data)
-            with self.lock:
-                for sid, sig_def, cat_meta in items:
-                    val = None
-                    unit = ""
-                    try:
-                        if sig_def:
-                            val = decode_signal(sig_def, data, raw_text=raw)
-                            unit = sig_def.get("unit", "")
-                        elif cat_meta and len(data) >= cat_meta["min_bytes"] and cat_meta["decoder"]:
-                            val = cat_meta["decoder"](data)
-                            unit = cat_meta.get("unit", "")
-                    except Exception:
-                        val = None
-                    if val is not None:
-                        self._record_value(sid, val, raw_hex)
-                        samples_batch.append({
-                            "signal_key": sid,
-                            "value": val,
-                            "unit": unit,
-                            "raw_hex": raw_hex,
-                        })
+                            val, unit, raw_hex = self._decode_polled_signal(sid, pid, raw, sig_def, cat_meta)
+                            if val is not None:
+                                self._record_value(sid, val, raw_hex)
+                                samples_batch.append({
+                                    "signal_key": sid,
+                                    "value": val,
+                                    "unit": unit,
+                                    "raw_hex": raw_hex,
+                                })
+        finally:
+            if switched_mod is not None and self.sock:
+                with self.lock:
+                    self._restore_functional_bus(switched_mod)
 
         if self.active_session_id and samples_batch:
             try:
@@ -1461,6 +1499,8 @@ class OBDBridge:
                     return []
                 codes = []
                 for frame in parsed["frames"]:
+                    if frame.get("is_negative"):
+                        continue
                     payload = frame["payload"]
                     if resp_mode_hex in payload:
                         idx = payload.index(resp_mode_hex)
@@ -1548,8 +1588,15 @@ class OBDBridge:
             # Verificar RPM actuales antes de borrar
             raw_rpm, _ = self._transact_logged("010C", delay=0.1)
             d_rpm = extract_data_bytes(raw_rpm, "41", "0C")
-            rpm = round((int(d_rpm[0], 16) * 256 + int(d_rpm[1], 16)) / 4.0) if len(d_rpm) >= 2 else 0
-            if rpm > 0 and not force:
+            rpm = round((int(d_rpm[0], 16) * 256 + int(d_rpm[1], 16)) / 4.0) if len(d_rpm) >= 2 else None
+            if rpm is None and not force:
+                return {
+                    "ok": False,
+                    "koeo_warning": True,
+                    "rpm": None,
+                    "error": "No se pudo verificar RPM (010C sin datos o inválido). Verifique contacto ON con motor APAGADO (0 RPM) antes de borrar fallas (KOEO).",
+                }
+            if rpm is not None and rpm > 0 and not force:
                 return {
                     "ok": False,
                     "koeo_warning": True,
@@ -1669,16 +1716,80 @@ class OBDBridge:
                 return {"ok": True, "raw": raw}
             return self.send_raw("ATRV", delay=0.05)
 
-    def send_batch(self, cmds, delay=0.06):
+    def send_batch(self, cmds, delay=0.06, watch_ids=None, module_code=None):
         with self.lock:
             if not self._is_connected():
                 return {"ok": False, "error": "Adaptador no conectado", "results": {}}
             results = {}
+            samples_batch = []
+            cur_mod = str(module_code or self.active_module_code or "ECM").strip().upper()
+            cur_tx = None
+            cur_rx = None
+            target_set = set(watch_ids) if isinstance(watch_ids, list) and watch_ids else None
+
+            # Índice comando -> [(sid, sig_def, cat_meta)]
+            cmd_signals = {}
+            all_ids = list(dict.fromkeys(list(self._signal_defs.keys()) + list(CATALOG_BY_ID.keys())))
+            for sid in all_ids:
+                if target_set is not None and sid not in target_set:
+                    continue
+                sig_def = self._signal_defs.get(sid)
+                cat_meta = CATALOG_BY_ID.get(sid)
+                c_key = "".join(str((sig_def or cat_meta or {}).get("command") or (cat_meta or {}).get("pid") or sid).split()).upper()
+                s_mod = str((sig_def or {}).get("module_code") or "ECM").strip().upper()
+                cmd_signals.setdefault((s_mod, c_key), []).append((sid, sig_def, cat_meta))
+
             try:
                 for c in cmds:
-                    res, _ = self._transact_logged(c.strip(), delay=delay)
+                    c_clean = str(c or "").strip()
+                    c_up = "".join(c_clean.split()).upper()
+                    if c_up == "ATZ":
+                        cur_mod, cur_tx, cur_rx = "ECM", "7DF", None
+                    elif c_up.startswith("ATSH"):
+                        cur_tx = c_up[4:] or "7DF"
+                        if cur_tx == "7DF":
+                            cur_mod = "ECM"
+                    elif c_up == "ATAR":
+                        cur_rx = None
+                    elif c_up.startswith("ATCRA"):
+                        cur_rx = c_up[5:] or None
+
+                    res, _ = self._transact_logged(
+                        c_clean,
+                        delay=delay,
+                        module_code=cur_mod,
+                        tx_id=cur_tx,
+                        rx_id=cur_rx,
+                    )
                     results[c] = res
-                return {"ok": True, "results": results}
+
+                    is_at_cfg = c_up.startswith("AT") and c_up != "ATRV"
+                    if not is_at_cfg and self.active_session_id and not (self.mode == "replay" and self._replay_readonly):
+                        matched = cmd_signals.get((cur_mod, c_up))
+                        if matched is None and cur_mod == "ECM":
+                            matched = [
+                                item
+                                for (m_k, cmd_k), items in cmd_signals.items()
+                                if cmd_k == c_up
+                                for item in items
+                            ]
+                        for sid, sig_def, cat_meta in matched or []:
+                            val, unit, raw_hex = self._decode_polled_signal(sid, c_up, res, sig_def, cat_meta)
+                            if val is not None:
+                                self._record_value(sid, val, raw_hex)
+                                samples_batch.append({
+                                    "signal_key": sid,
+                                    "value": val,
+                                    "unit": unit,
+                                    "raw_hex": raw_hex,
+                                })
+
+                if self.active_session_id and samples_batch and not (self.mode == "replay" and self._replay_readonly):
+                    try:
+                        self.db.log_telemetry_batch(self.active_session_id, samples_batch)
+                    except Exception:
+                        pass
+                return {"ok": True, "results": results, "logged_samples": len(samples_batch)}
             except Exception as e:
                 return {"ok": False, "error": str(e), "results": results}
 
@@ -2256,8 +2367,21 @@ class OBDBridge:
                 self._transact_logged(rst, delay=0.02)
             raw_rpm, _ = self._transact_logged("010C", delay=0.08, module_code="ECM", tx_id="7DF")
             d_rpm = extract_data_bytes(raw_rpm, "41", "0C")
-            rpm = round((int(d_rpm[0], 16) * 256 + int(d_rpm[1], 16)) / 4.0) if len(d_rpm) >= 2 else 0
-            if rpm > 0 and not force:
+            rpm = round((int(d_rpm[0], 16) * 256 + int(d_rpm[1], 16)) / 4.0) if len(d_rpm) >= 2 else None
+            if rpm is None and not force:
+                return {
+                    "ok": False,
+                    "koeo_warning": True,
+                    "rpm": None,
+                    "vehicle_slug": slug,
+                    "module": mod_def,
+                    "module_code": target_code,
+                    "error": (
+                        f"No se pudo verificar RPM (010C sin datos o inválido). El borrado UDS (14 FF FF FF) en {target_code} "
+                        "exige contacto ON con motor APAGADO (0 RPM, KOEO)."
+                    ),
+                }
+            if rpm is not None and rpm > 0 and not force:
                 return {
                     "ok": False,
                     "koeo_warning": True,
