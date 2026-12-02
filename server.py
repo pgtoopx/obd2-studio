@@ -1,75 +1,75 @@
 """
 Servidor Web OBD2 Studio (Python stdlib ThreadingHTTPServer)
-Sirve la UI web interactiva y los endpoints REST JSON para control del Vgate iCar 2.
+Sirve la UI web interactiva y los endpoints REST JSON para diagnóstico multi-vehículo.
 """
 
+import csv
+import io
 import json
 import os
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
+from db import DEFAULT_CATALOG_PATH, DEFAULT_CUSTOM_VIEWS, get_db
 from obd_bridge import OBDBridge, connect_wifi_ssid, get_wifi_status
 from pid_catalog import CATEGORIES, SENSOR_CATALOG
+from protocol_engine import decode_signal, extract_response_payload
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "docs")
 VIEWS_FILE = os.path.join(BASE_DIR, "custom_views.json")
+LOGS_DIR = os.environ.get("OBD_LOGS_DIR") or os.path.join(BASE_DIR, "logs")
 
-bridge = OBDBridge()
-
-DEFAULT_CUSTOM_VIEWS = [
-    {
-        "id": "cooling_bleed",
-        "name": "Purgado Refrigerante & Térmico",
-        "icon": "🌡️",
-        "description": "Control estricto tras vaciar coolant y armar enfriador EGR",
-        "widgets": [
-            {"sensor_id": "0105", "type": "chart"},
-            {"sensor_id": "0167", "type": "gauge"},
-            {"sensor_id": "016B", "type": "chart"},
-            {"sensor_id": "015C", "type": "gauge"},
-            {"sensor_id": "011F", "type": "card"},
-            {"sensor_id": "010C", "type": "card"},
-        ],
-    },
-    {
-        "id": "intake_leak",
-        "name": "Hermeticidad Admisión & Turbo",
-        "icon": "🌀",
-        "description": "Verifica fugas en juntas, abrazaderas de intercooler y respuesta EGR/MAP",
-        "widgets": [
-            {"sensor_id": "010B", "type": "chart"},
-            {"sensor_id": "0170_CMD", "type": "chart"},
-            {"sensor_id": "0170_ACT", "type": "chart"},
-            {"sensor_id": "0110", "type": "gauge"},
-            {"sensor_id": "012D", "type": "gauge"},
-            {"sensor_id": "012C", "type": "card"},
-            {"sensor_id": "0177", "type": "card"},
-            {"sensor_id": "010F", "type": "card"},
-        ],
-    },
-]
+db = get_db()
+bridge = OBDBridge(db=db)
+db.export_catalog_json(DEFAULT_CATALOG_PATH)
 
 
-def load_views():
+def load_views(active_db=None, vehicle_slug=None):
+    target_db = active_db or db
+    slug = vehicle_slug or target_db.get_active_vehicle_slug()
+    profile = target_db.resolve_vehicle_profile(slug)
+    if profile and isinstance(profile.get("configs", {}).get("custom_views"), list):
+        return profile["configs"]["custom_views"]
     if os.path.exists(VIEWS_FILE):
         try:
             with open(VIEWS_FILE, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception:
             pass
-    save_views(DEFAULT_CUSTOM_VIEWS)
     return list(DEFAULT_CUSTOM_VIEWS)
 
 
-def save_views(views):
-    with open(VIEWS_FILE, "w", encoding="utf-8") as f:
-        json.dump(views, f, ensure_ascii=False, indent=2)
+def save_views(views, active_db=None, vehicle_slug=None, catalog_path=None):
+    target_db = active_db or db
+    slug = vehicle_slug or target_db.get_active_vehicle_slug()
+    target_db.upsert_config(slug, "custom_views", views)
+    target_db.export_catalog_json(catalog_path or DEFAULT_CATALOG_PATH)
+    try:
+        with open(VIEWS_FILE, "w", encoding="utf-8") as f:
+            json.dump(views, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
 
 
 class StudioHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=STATIC_DIR, **kwargs)
+
+    @property
+    def _db(self):
+        return getattr(self.server, "studio_db", db)
+
+    @property
+    def _bridge(self):
+        return getattr(self.server, "studio_bridge", bridge)
+
+    @property
+    def _catalog_path(self):
+        return getattr(self.server, "catalog_path", DEFAULT_CATALOG_PATH)
+
+    def _refresh_catalog(self):
+        self._db.export_catalog_json(self._catalog_path)
 
     def log_message(self, format, *args):
         pass  # Silenciar logs HTTP ruidosos por cada poll
@@ -77,7 +77,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
     def end_headers(self):
         # Permitir que la PWA en GitHub Pages (HTTPS) hable con el Bridge local en 127.0.0.1
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Access-Control-Allow-Private-Network", "true")
         super().end_headers()
@@ -88,10 +88,24 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
     def _send_json(self, payload, status=200):
         try:
-            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            pass
+
+    def _send_text(self, text, content_type="text/csv; charset=utf-8", status=200, filename=None):
+        try:
+            body = text.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-store")
+            if filename:
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -106,7 +120,10 @@ class StudioHandler(SimpleHTTPRequestHandler):
         return json.loads(raw.decode("utf-8"))
 
     def do_GET(self):
-        path = urlparse(self.path).path
+        parsed_url = urlparse(self.path)
+        path = parsed_url.path
+        qs = parse_qs(parsed_url.query)
+        parts = [unquote(p) for p in path.strip("/").split("/") if p]
 
         if path == "/" or path == "/index.html":
             self.path = "/index.html"
@@ -114,16 +131,21 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/status":
             return self._send_json({
-                "obd": bridge.get_status(),
+                "obd": self._bridge.get_status(),
                 "wifi": get_wifi_status(),
+                "active_vehicle": self._db.get_active_vehicle_slug(),
             })
 
         if path == "/api/wifi":
             return self._send_json(get_wifi_status())
 
         if path == "/api/pids":
+            profile = self._db.resolve_vehicle_profile(self._bridge.vehicle_slug)
+            sig_by_key = {s["signal_key"]: s for s in (profile or {}).get("signals", [])}
             sensors = []
+            seen = set()
             for s in SENSOR_CATALOG:
+                seen.add(s["id"])
                 sensors.append({
                     "id": s["id"],
                     "pid": s["pid"],
@@ -138,31 +160,150 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     "warn_high": s.get("warn_high"),
                     "crit_high": s.get("crit_high"),
                     "description": s["description"],
-                    "supported": s["id"] in bridge.supported_ids,
+                    "supported": s["id"] in self._bridge.supported_ids,
+                    "validation_status": sig_by_key.get(s["id"], {}).get("validation_status", "verified"),
                 })
+            for s in (profile or {}).get("signals", []):
+                if s["signal_key"] not in seen:
+                    sensors.append({
+                        "id": s["signal_key"],
+                        "pid": s["command"],
+                        "name": s["name"],
+                        "short": s["short_name"],
+                        "unit": s.get("unit", ""),
+                        "category": s.get("category", "general"),
+                        "min": s.get("min_val", 0),
+                        "max": s.get("max_val", 100),
+                        "warn_low": s.get("warn_low"),
+                        "crit_low": s.get("crit_low"),
+                        "warn_high": s.get("warn_high"),
+                        "crit_high": s.get("crit_high"),
+                        "description": s.get("description", ""),
+                        "supported": s["signal_key"] in self._bridge.supported_ids,
+                        "validation_status": s.get("validation_status", "unverified"),
+                        "access_mode": s.get("access_mode", "read_only"),
+                        "source": s.get("source", "user"),
+                    })
             return self._send_json({
                 "categories": CATEGORIES,
                 "sensors": sensors,
-                "supported_ids": bridge.supported_ids,
+                "supported_ids": self._bridge.supported_ids,
+                "vehicle_slug": self._bridge.vehicle_slug,
             })
 
         if path == "/api/telemetry":
-            return self._send_json(bridge.get_telemetry_snapshot())
+            return self._send_json(self._bridge.get_telemetry_snapshot())
 
         if path == "/api/scan-all":
-            ok, data = bridge.scan_all_sensors()
+            ok, data = self._bridge.scan_all_sensors()
             return self._send_json({"ok": ok, "data": data})
 
         if path == "/api/dtcs":
-            return self._send_json(bridge.read_dtcs_and_freeze_frame())
+            return self._send_json(self._bridge.read_dtcs_and_freeze_frame())
+
+        if path == "/api/scanner/readiness":
+            res = self._bridge.read_readiness(
+                include_mode06=qs.get("include_mode06", ["1"])[0] not in ("0", "false", "False"),
+                include_mode09=qs.get("include_mode09", ["1"])[0] not in ("0", "false", "False"),
+                vehicle_slug=qs.get("vehicle_slug", [None])[0],
+            )
+            return self._send_json(res, status=200 if res.get("ok") else 400)
 
         if path == "/api/views":
-            return self._send_json({"views": load_views()})
+            return self._send_json({"views": load_views(self._db, self._bridge.vehicle_slug)})
+
+        # --- Rutas Multi-Vehículo ---
+        if path == "/api/vehicles":
+            return self._send_json({
+                "ok": True,
+                "active_slug": self._db.get_active_vehicle_slug(),
+                "vehicles": self._db.list_vehicles(),
+            })
+
+        if len(parts) >= 3 and parts[0] == "api" and parts[1] == "vehicles":
+            slug = parts[2]
+            profile = self._db.resolve_vehicle_profile(slug)
+            if not profile:
+                return self._send_json({"ok": False, "error": f"Vehículo '{slug}' no encontrado"}, 404)
+            if len(parts) == 3:
+                return self._send_json({"ok": True, "vehicle": profile})
+            sub = parts[3]
+            if len(parts) == 4 and sub == "modules":
+                return self._send_json({"ok": True, "modules": profile["modules"]})
+            if len(parts) == 4 and sub == "signals":
+                return self._send_json({"ok": True, "signals": profile["signals"]})
+            if len(parts) == 4 and sub == "functions":
+                return self._send_json({"ok": True, "functions": profile["functions"]})
+            if len(parts) == 4 and sub == "configs":
+                return self._send_json({"ok": True, "configs": profile["configs"], "items": profile["configs_meta"]})
+
+        # --- Rutas Conexiones ---
+        if path == "/api/connections":
+            return self._send_json({"ok": True, "connections": self._db.list_connections()})
+
+        # --- Rutas Sesiones y Logs ---
+        if path == "/api/sessions":
+            limit = int(qs.get("limit", ["50"])[0])
+            return self._send_json({"ok": True, "sessions": self._db.list_sessions(limit=limit)})
+
+        if len(parts) >= 3 and parts[0] == "api" and parts[1] == "sessions":
+            try:
+                sid = int(parts[2])
+            except ValueError:
+                return self._send_json({"ok": False, "error": "ID de sesión inválido"}, 400)
+            session = self._db.get_session(sid)
+            if not session:
+                return self._send_json({"ok": False, "error": "Sesión no encontrada"}, 404)
+            if len(parts) == 3:
+                return self._send_json({"ok": True, "session": session})
+            if len(parts) == 4 and parts[3] == "raw":
+                limit = int(qs.get("limit", ["500"])[0])
+                offset = int(qs.get("offset", ["0"])[0])
+                logs = self._db.get_session_raw_logs(sid, limit=limit, offset=offset)
+                return self._send_json({"ok": True, "session_id": sid, "logs": logs})
+            if len(parts) == 4 and parts[3] == "samples":
+                limit = int(qs.get("limit", ["5000"])[0])
+                offset = int(qs.get("offset", ["0"])[0])
+                samples = self._db.get_session_samples(sid, limit=limit, offset=offset)
+                return self._send_json({"ok": True, "session_id": sid, "samples": samples})
+            if len(parts) == 4 and parts[3] == "export":
+                fmt = qs.get("format", ["json"])[0].lower()
+                raw_logs = self._db.get_session_raw_logs(sid, limit=10000)
+                samples = self._db.get_session_samples(sid, limit=50000)
+                if fmt == "jsonl":
+                    lines = [json.dumps(row, ensure_ascii=False, default=str) for row in raw_logs]
+                    body = ("\n".join(lines) + "\n") if lines else ""
+                    return self._send_text(
+                        body,
+                        content_type="application/x-ndjson; charset=utf-8",
+                        filename=f"obd2_session_{sid}.jsonl",
+                    )
+                if fmt == "csv":
+                    buf = io.StringIO()
+                    writer = csv.writer(buf)
+                    writer.writerow(["iso_time", "signal_key", "value_num", "value_text", "unit", "raw_hex"])
+                    for smp in samples:
+                        writer.writerow([
+                            smp["iso_time"],
+                            smp["signal_key"],
+                            smp["value_num"],
+                            smp["value_text"],
+                            smp["unit"],
+                            smp["raw_hex"],
+                        ])
+                    return self._send_text(buf.getvalue(), filename=f"session_{sid}.csv")
+                return self._send_json({
+                    "ok": True,
+                    "session": session,
+                    "raw_logs": raw_logs,
+                    "telemetry_samples": samples,
+                })
 
         return super().do_GET()
 
     def do_POST(self):
         path = urlparse(self.path).path
+        parts = [unquote(p) for p in path.strip("/").split("/") if p]
         try:
             body = self._read_json()
         except Exception:
@@ -177,46 +318,361 @@ class StudioHandler(SimpleHTTPRequestHandler):
             ip = body.get("ip", "192.168.0.10")
             port = int(body.get("port", 35000))
             mode = body.get("mode", "live")
-            ok, msg = bridge.connect(ip=ip, port=port, mode=mode)
-            return self._send_json({"ok": ok, "message": msg, "obd": bridge.get_status()})
+            vehicle_slug = body.get("vehicle_slug")
+            connection_id = body.get("connection_id")
+            replay_session_id = body.get("replay_session_id")
+            replay_readonly = bool(body.get("replay_readonly", True))
+            ok, msg = self._bridge.connect(
+                ip=ip,
+                port=port,
+                mode=mode,
+                vehicle_slug=vehicle_slug,
+                connection_id=connection_id,
+                replay_session_id=replay_session_id,
+                replay_readonly=replay_readonly,
+            )
+            return self._send_json({"ok": ok, "message": msg, "obd": self._bridge.get_status()})
 
         if path == "/api/disconnect":
-            bridge.disconnect()
-            return self._send_json({"ok": True, "obd": bridge.get_status()})
+            self._bridge.disconnect()
+            return self._send_json({"ok": True, "obd": self._bridge.get_status()})
 
         if path == "/api/watch":
             ids = body.get("ids", [])
-            bridge.set_watch_ids(ids)
-            return self._send_json({"ok": True, "watch_ids": bridge.watch_ids})
+            self._bridge.set_watch_ids(ids)
+            return self._send_json({"ok": True, "watch_ids": self._bridge.watch_ids})
 
         if path == "/api/dtcs/clear":
             force = bool(body.get("force", False))
-            return self._send_json(bridge.clear_dtcs(force=force))
+            return self._send_json(self._bridge.clear_dtcs(force=force))
 
         if path == "/api/views":
             views = body.get("views")
             if not isinstance(views, list):
                 return self._send_json({"ok": False, "error": "views debe ser una lista"}, 400)
-            save_views(views)
+            save_views(views, self._db, self._bridge.vehicle_slug, self._catalog_path)
             return self._send_json({"ok": True, "views": views})
 
         if path == "/api/log/start":
-            p = bridge.start_log()
+            p = self._bridge.start_log()
             return self._send_json({"ok": True, "file": os.path.basename(p)})
 
         if path == "/api/log/stop":
-            p = bridge.stop_log()
+            p = self._bridge.stop_log()
             return self._send_json({"ok": True, "file": os.path.basename(p) if p else None})
 
         if path == "/api/raw":
             cmd = body.get("cmd", "")
             delay = float(body.get("delay", 0.08))
-            return self._send_json(bridge.send_raw(cmd, delay=delay))
+            return self._send_json(self._bridge.send_raw(cmd, delay=delay))
 
         if path == "/api/batch":
             cmds = body.get("cmds", [])
             delay = float(body.get("delay", 0.06))
-            return self._send_json(bridge.send_batch(cmds, delay=delay))
+            return self._send_json(self._bridge.send_batch(cmds, delay=delay))
+
+        # --- Scanner UDS / Multi-Módulo ---
+        if path == "/api/scanner/discover-ecus":
+            timeout_ms = int(body.get("timeout_ms", 400))
+            scan_mode = str(body.get("scan_mode") or "powertrain_11bit")
+            bus_protocol = body.get("bus_protocol")
+            res = self._bridge.discover_ecus(
+                scan_mode=scan_mode,
+                bus_protocol=bus_protocol,
+                timeout_ms=timeout_ms,
+            )
+            if res.get("ok") and res.get("persisted_modules"):
+                self._refresh_catalog()
+            return self._send_json(res)
+
+        if path == "/api/scanner/exec":
+            res = self._bridge.exec_function(
+                function_code=body.get("function_code"),
+                commands=body.get("commands"),
+                module_code=body.get("module_code"),
+                vehicle_slug=body.get("vehicle_slug"),
+            )
+            status = 200 if res.get("ok") else 400
+            return self._send_json(res, status=status)
+
+        if path == "/api/scanner/readiness":
+            res = self._bridge.read_readiness(
+                include_mode06=bool(body.get("include_mode06", True)),
+                include_mode09=bool(body.get("include_mode09", True)),
+                vehicle_slug=body.get("vehicle_slug"),
+            )
+            status = 200 if res.get("ok") else 400
+            return self._send_json(res, status=status)
+
+        if path == "/api/scanner/auto-detect":
+            apply_profile = bool(body.get("apply_profile", True))
+            res = self._bridge.auto_detect_vehicle(apply_profile=apply_profile)
+            if res.get("ok") and res.get("applied"):
+                self._refresh_catalog()
+            status = 200 if res.get("ok") else 400
+            return self._send_json(res, status=status)
+
+        if path == "/api/sessions/import-jsonl":
+            content = body.get("content", "")
+            if not isinstance(content, str) or not content.strip():
+                return self._send_json({"ok": False, "error": "El contenido JSONL está vacío"}, 400)
+            try:
+                res = self._db.import_jsonl_session(
+                    content,
+                    filename=body.get("filename"),
+                    vehicle_slug=body.get("vehicle_slug"),
+                    vin=body.get("vin"),
+                )
+                return self._send_json(res, status=201)
+            except ValueError as e:
+                return self._send_json({"ok": False, "error": str(e)}, 400)
+            except Exception as e:
+                return self._send_json({"ok": False, "error": str(e)}, 500)
+
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "sessions" and parts[3] == "replay":
+            try:
+                sid = int(parts[2])
+            except ValueError:
+                return self._send_json({"ok": False, "error": "ID de sesión inválido"}, 400)
+            session = self._db.get_session(sid)
+            if not session:
+                return self._send_json({"ok": False, "error": "Sesión no encontrada"}, 404)
+            replay_readonly = bool(body.get("replay_readonly", True))
+            vehicle_slug = body.get("vehicle_slug")
+            ok, msg = self._bridge.connect(
+                mode="replay",
+                vehicle_slug=vehicle_slug,
+                replay_session_id=sid,
+                replay_readonly=replay_readonly,
+            )
+            if ok and vehicle_slug:
+                self._refresh_catalog()
+            return self._send_json({
+                "ok": ok,
+                "message": msg,
+                "session": session,
+                "obd": self._bridge.get_status(),
+                "raw_count": len(self._bridge._replay_logs),
+                "sample_count": len(self._bridge._replay_samples),
+            }, status=200 if ok else 400)
+
+        if path == "/api/scanner/ident-sheet":
+            res = self._bridge.read_ecu_ident_sheet(
+                module_code=body.get("module_code"),
+                did_list=body.get("did_list"),
+                session_cmd=body.get("session_cmd"),
+                vehicle_slug=body.get("vehicle_slug"),
+            )
+            status = 200 if res.get("ok") else 400
+            return self._send_json(res, status=status)
+
+        if path == "/api/scanner/module-dtcs":
+            res = self._bridge.read_module_dtcs(
+                module_code=body.get("module_code"),
+                include_details=bool(body.get("include_details", True)),
+                vehicle_slug=body.get("vehicle_slug"),
+            )
+            status = 200 if res.get("ok") else 400
+            return self._send_json(res, status=status)
+
+        if path == "/api/scanner/module-clear-dtcs":
+            res = self._bridge.clear_module_dtcs(
+                module_code=body.get("module_code"),
+                force=bool(body.get("force", False)),
+                vehicle_slug=body.get("vehicle_slug"),
+            )
+            status = 200 if (res.get("ok") or res.get("koeo_warning")) else 400
+            return self._send_json(res, status=status)
+
+        if path == "/api/scanner/did-sweep":
+            res = self._bridge.sweep_dids(
+                module_code=body.get("module_code"),
+                start_did=body.get("start_did", "F180"),
+                end_did=body.get("end_did", "F19F"),
+                delay_ms=body.get("delay_ms", 40),
+                max_count=body.get("max_count", 256),
+                session_cmd=body.get("session_cmd"),
+                save_to_catalog=bool(body.get("save_to_catalog", False)),
+                vehicle_slug=body.get("vehicle_slug"),
+            )
+            saved = res.get("saved_catalog") or {}
+            if res.get("ok") and (saved.get("inserted") or saved.get("updated")):
+                self._refresh_catalog()
+            status = 200 if res.get("ok") else 400
+            return self._send_json(res, status=status)
+
+        # --- Test Decode Signal ---
+        if path == "/api/signals/test-decode":
+            sig_def = body.get("signal")
+            if not sig_def and body.get("signal_key"):
+                slug = body.get("vehicle_slug") or self._bridge.vehicle_slug
+                prof = self._db.resolve_vehicle_profile(slug)
+                if prof:
+                    sig_def = next(
+                        (s for s in prof["signals"] if s["signal_key"] == body["signal_key"]),
+                        None,
+                    )
+            if not sig_def:
+                return self._send_json({"ok": False, "error": "Definición de señal requerida"}, 400)
+
+            raw_text = body.get("raw", "")
+            data_bytes = body.get("data_bytes")
+            parsed = None
+            if data_bytes is None and raw_text:
+                prefix = body.get("response_prefix") or sig_def.get("response_prefix")
+                data_bytes, frame_or_nrc, parsed = extract_response_payload(raw_text, prefix)
+                if not data_bytes and isinstance(frame_or_nrc, dict) and frame_or_nrc.get("nrc"):
+                    return self._send_json({
+                        "ok": False,
+                        "error": frame_or_nrc.get("description"),
+                        "nrc": frame_or_nrc,
+                        "parsed": parsed,
+                    })
+                if not data_bytes and parsed and parsed["frames"]:
+                    # Tomar payload directo si no se especificó prefijo
+                    data_bytes = parsed["frames"][0]["payload"]
+            val = decode_signal(sig_def, data_bytes, raw_text=raw_text)
+            return self._send_json({
+                "ok": val is not None,
+                "value": val,
+                "unit": sig_def.get("unit", ""),
+                "data_bytes": data_bytes,
+                "parsed": parsed,
+            })
+
+        # --- Rutas Multi-Vehículo POST ---
+        if path == "/api/vehicles/select":
+            slug = body.get("slug", "")
+            ok, msg = self._bridge.set_vehicle(slug)
+            if ok:
+                self._refresh_catalog()
+            return self._send_json({"ok": ok, "message": msg, "vehicle_slug": self._bridge.vehicle_slug}, 200 if ok else 404)
+
+        if path == "/api/vehicles":
+            try:
+                created = self._db.create_vehicle(body)
+                self._refresh_catalog()
+                return self._send_json({"ok": True, "vehicle": created}, 201)
+            except Exception as e:
+                return self._send_json({"ok": False, "error": str(e)}, 400)
+
+        if len(parts) >= 4 and parts[0] == "api" and parts[1] == "vehicles":
+            slug = parts[2]
+            sub = parts[3]
+            if not self._db.get_vehicle(slug):
+                return self._send_json({"ok": False, "error": f"Vehículo '{slug}' no encontrado"}, 404)
+
+            if sub == "clone":
+                new_slug = body.get("new_slug", "").strip()
+                if not new_slug:
+                    return self._send_json({"ok": False, "error": "'new_slug' es obligatorio"}, 400)
+                try:
+                    cloned = self._db.clone_vehicle(
+                        slug,
+                        new_slug,
+                        name=body.get("name"),
+                        extends_slug=body.get("extends_slug"),
+                        copy_items=bool(body.get("copy_items", False)),
+                    )
+                    self._refresh_catalog()
+                    return self._send_json({"ok": True, "vehicle": cloned}, 201)
+                except Exception as e:
+                    return self._send_json({"ok": False, "error": str(e)}, 400)
+
+            if sub == "modules":
+                try:
+                    mod = self._db.upsert_module(slug, body)
+                    self._refresh_catalog()
+                    return self._send_json({"ok": True, "module": mod}, 201)
+                except Exception as e:
+                    return self._send_json({"ok": False, "error": str(e)}, 400)
+
+            if sub == "signals":
+                try:
+                    sig = self._db.upsert_signal(slug, body)
+                    self._refresh_catalog()
+                    return self._send_json({"ok": True, "signal": sig}, 201)
+                except Exception as e:
+                    return self._send_json({"ok": False, "error": str(e)}, 400)
+
+            if sub == "functions":
+                try:
+                    fn = self._db.upsert_function(slug, body)
+                    self._refresh_catalog()
+                    return self._send_json({"ok": True, "function": fn}, 201)
+                except Exception as e:
+                    return self._send_json({"ok": False, "error": str(e)}, 400)
+
+            if sub == "configs":
+                key = body.get("config_key")
+                if not key:
+                    return self._send_json({"ok": False, "error": "'config_key' es obligatorio"}, 400)
+                cfg = self._db.upsert_config(slug, key, body.get("value", body.get("config_json")))
+                self._refresh_catalog()
+                return self._send_json({"ok": True, "config": cfg}, 201)
+
+        # --- Conexiones POST ---
+        if path == "/api/connections":
+            try:
+                conn = self._db.upsert_connection(body)
+                return self._send_json({"ok": True, "connection": conn}, 201)
+            except Exception as e:
+                return self._send_json({"ok": False, "error": str(e)}, 400)
+
+        return self._send_json({"ok": False, "error": "Endpoint no encontrado"}, 404)
+
+    def do_PUT(self):
+        path = urlparse(self.path).path
+        parts = [unquote(p) for p in path.strip("/").split("/") if p]
+        try:
+            body = self._read_json()
+        except Exception:
+            return self._send_json({"ok": False, "error": "JSON inválido"}, 400)
+
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "vehicles":
+            updated = self._db.update_vehicle(parts[2], body)
+            if not updated:
+                return self._send_json({"ok": False, "error": "Vehículo no encontrado"}, 404)
+            self._refresh_catalog()
+            return self._send_json({"ok": True, "vehicle": updated})
+
+        if len(parts) == 5 and parts[0] == "api" and parts[1] == "vehicles" and parts[3] == "signals":
+            updated = self._db.update_signal(parts[2], parts[4], body)
+            if not updated:
+                return self._send_json({"ok": False, "error": "Señal no encontrada"}, 404)
+            self._refresh_catalog()
+            return self._send_json({"ok": True, "signal": updated})
+
+        return self._send_json({"ok": False, "error": "Endpoint no encontrado"}, 404)
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        parts = [unquote(p) for p in path.strip("/").split("/") if p]
+
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "vehicles":
+            ok, msg = self._db.delete_vehicle(parts[2])
+            if ok:
+                self._refresh_catalog()
+            return self._send_json({"ok": ok, "message": msg}, 200 if ok else 400)
+
+        if len(parts) == 5 and parts[0] == "api" and parts[1] == "vehicles" and parts[3] == "modules":
+            ok = self._db.delete_module(parts[2], parts[4])
+            if ok:
+                self._refresh_catalog()
+            return self._send_json({"ok": ok}, 200 if ok else 404)
+
+        if len(parts) == 5 and parts[0] == "api" and parts[1] == "vehicles" and parts[3] == "signals":
+            ok = self._db.delete_signal(parts[2], parts[4])
+            if ok:
+                self._refresh_catalog()
+            return self._send_json({"ok": ok}, 200 if ok else 404)
+
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "connections":
+            try:
+                ok = self._db.delete_connection(int(parts[2]))
+            except ValueError:
+                return self._send_json({"ok": False, "error": "ID inválido"}, 400)
+            return self._send_json({"ok": ok}, 200 if ok else 404)
 
         return self._send_json({"ok": False, "error": "Endpoint no encontrado"}, 404)
 

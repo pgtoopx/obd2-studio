@@ -15,6 +15,7 @@ import time
 from collections import deque
 from datetime import datetime
 
+from db import get_db
 from pid_catalog import (
     CATALOG_BY_ID,
     MUSSO_DEFAULT_SUPPORTED,
@@ -24,8 +25,26 @@ from pid_catalog import (
     extract_data_bytes,
     parse_bitmask_pids,
 )
+from protocol_engine import (
+    _decode_vin_from_frames,
+    build_module_switch_cmds,
+    decode_im_readiness,
+    decode_mode06_results,
+    decode_mode09_cvn,
+    decode_mode09_ipt,
+    decode_signal,
+    decode_uds_dtcs,
+    decode_uds_extended_data,
+    decode_uds_snapshot,
+    discover_ecus as engine_discover_ecus,
+    extract_response_payload,
+    match_vehicle_profile,
+    parse_elm_frames,
+    read_ecu_ident_sheet as engine_read_ecu_ident_sheet,
+    sweep_uds_dids as engine_sweep_uds_dids,
+)
 
-LOGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+LOGS_DIR = os.environ.get("OBD_LOGS_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
 
 
 def get_wifi_status():
@@ -156,9 +175,10 @@ def connect_wifi_ssid(ssid="V-LINK"):
 
 
 class OBDBridge:
-    def __init__(self):
+    def __init__(self, db=None):
         self.lock = threading.RLock()
-        self.mode = "disconnected"  # disconnected | live | demo
+        self.db = db or get_db()
+        self.mode = "disconnected"  # disconnected | live | demo | relay | replay
         self.ip = "192.168.0.10"
         self.port = 35000
         self.sock = None
@@ -169,13 +189,33 @@ class OBDBridge:
         self.last_error = None
         self.connected_at = None
 
+        self.active_session_id = None
+        self.active_module_code = "ECM"
+        self.vehicle_slug = self.db.get_active_vehicle_slug()
+        self._profile = None
+        self._signal_defs = {}
+        self._modules_by_code = {}
+
+        # Estado de Replay SQLite (offline playback)
+        self._replay_session_id = None
+        self._replay_readonly = True
+        self._replay_logs = []
+        self._replay_samples = []
+        self._replay_by_mod_cmd = {}
+        self._replay_by_cmd = {}
+        self._replay_cursors = {}
+        self._replay_sample_streams = {}
+        self._replay_sample_cursors = {}
+        self._replay_tx = "7DF"
+        self._replay_rx = ""
+
         # PIDs descubiertos y lista activa en observación
         self.supported_ids = list(MUSSO_DEFAULT_SUPPORTED)
         self.watch_ids = [
             "0105", "0167", "015C", "016B", "010F", "0177",
             "010B", "0133", "0170_CMD", "0170_ACT", "0171",
             "0110", "012C", "012D", "010C", "0123", "0149",
-            "ATRV", "0142", "012F", "011F", "017A"
+            "ATRV", "0142", "012F", "011F", "017A",
         ]
 
         # Últimas lecturas y buffer histórico (últimos 180 puntos por sensor)
@@ -190,14 +230,72 @@ class OBDBridge:
         self._log_file = None
         self._log_writer = None
 
+        # Estado interno de simulador ELM327 para modo demo
+        self._demo_ath1 = True
+        self._demo_tx = "7DF"
+        self._demo_rx = ""
+        self._demo_bus_protocol = "ATSP6"
+        self._demo_cp = "18"
+        self._demo_iia = ""
+        self._demo_session = "01"
+        self.demo_dtc_cleared = False
+
         # Hilo de polling continuo
         self._stop_event = threading.Event()
         self._thread = None
         self._demo_start = time.time()
 
+        self._reload_profile(self.vehicle_slug)
+
+    def _reload_profile(self, slug):
+        profile = self.db.resolve_vehicle_profile(slug)
+        if not profile:
+            profile = self.db.resolve_vehicle_profile("generic_obd2")
+        if not profile:
+            return
+        self.vehicle_slug = profile["slug"]
+        self._profile = profile
+        self._signal_defs = {s["signal_key"]: s for s in profile.get("signals", [])}
+        self._modules_by_code = {m["code"]: m for m in profile.get("modules", [])}
+        if self.active_module_code not in self._modules_by_code and self._modules_by_code:
+            self.active_module_code = next(iter(self._modules_by_code))
+
+    def set_vehicle(self, slug):
+        """Cambia el perfil de vehículo activo y actualiza definiciones de señales/módulos."""
+        with self.lock:
+            profile = self.db.resolve_vehicle_profile(slug)
+            if not profile:
+                return False, f"Perfil '{slug}' no encontrado"
+            self.db.set_active_vehicle(slug)
+            self._reload_profile(slug)
+            obd_signals = [
+                s["signal_key"]
+                for s in profile.get("signals", [])
+                if s.get("command", "").startswith("01") or s.get("command") == "ATRV"
+            ]
+            if obd_signals:
+                self.supported_ids = obd_signals
+                filtered_watch = [w for w in self.watch_ids if w in self._signal_defs]
+                if filtered_watch:
+                    self.watch_ids = filtered_watch
+            return True, f"Vehículo activo cambiado a {profile['name']}"
+
     def _raw_cmd(self, cmd, delay=0.05):
         if not self.sock:
             raise RuntimeError("Socket OBD no conectado")
+        try:
+            self.sock.setblocking(False)
+            while True:
+                junk = self.sock.recv(1024)
+                if not junk:
+                    break
+        except Exception:
+            pass
+        finally:
+            if self.sock:
+                self.sock.setblocking(True)
+                self.sock.settimeout(2.5)
+
         self.sock.sendall((cmd + "\r").encode("ascii"))
         time.sleep(delay)
         raw = b""
@@ -214,25 +312,621 @@ class OBDBridge:
                 break
         res = raw.decode("ascii", errors="replace").strip().replace(">", "").strip()
         lines = [ln.strip() for ln in res.splitlines() if ln.strip()]
-        return " ".join(lines)
+        return "\n".join(lines)
 
-    def connect(self, ip="192.168.0.10", port=35000, mode="live"):
+    @staticmethod
+    def _format_isotp_ath1(rx_id, payload_hex_bytes):
+        """Formatea un payload hex en tramas CAN ISO-TP con encabezado ATH1."""
+        n = len(payload_hex_bytes)
+        if n <= 7:
+            padded = payload_hex_bytes + ["00"] * (7 - n)
+            return f"{rx_id} {n:02X} " + " ".join(padded[:7])
+        lines = []
+        len_hi = 0x10 | ((n >> 8) & 0x0F)
+        len_lo = n & 0xFF
+        first = payload_hex_bytes[:6]
+        lines.append(f"{rx_id} {len_hi:02X} {len_lo:02X} " + " ".join(first))
+        idx = 6
+        seq = 1
+        while idx < n:
+            chunk = payload_hex_bytes[idx : idx + 7]
+            if len(chunk) < 7:
+                chunk = chunk + ["00"] * (7 - len(chunk))
+            lines.append(f"{rx_id} 2{seq & 0x0F:X} " + " ".join(chunk))
+            idx += 7
+            seq += 1
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_kwp_ath1(rx_id, payload_hex_bytes):
+        """Formatea un payload hex como trama KWP2000 con encabezado ATH1 y checksum."""
+        n = len(payload_hex_bytes)
+        fmt = 0x80 | (n & 0x3F)
+        src = int(str(rx_id or "10"), 16) & 0xFF
+        frame = [fmt, 0xF1, src] + [int(b, 16) for b in payload_hex_bytes]
+        cs = sum(frame) & 0xFF
+        frame.append(cs)
+        return " ".join(f"{b:02X}" for b in frame)
+
+    def _simulate_elm_command(self, cmd):
+        """Simula respuestas realistas ELM327 / ATH1 / UDS / 29-bit / KWP2000 según vehículo y módulo."""
+        c = cmd.strip().upper()
+        c_compact = c.replace(" ", "")
+
+        if c_compact == "ATZ":
+            self._demo_ath1 = False
+            self._demo_tx = "7DF"
+            self._demo_rx = ""
+            self._demo_bus_protocol = "ATSP6"
+            self._demo_cp = "18"
+            self._demo_iia = ""
+            self._demo_session = "01"
+            return "ELM327 v2.1 (Simulador OBD2 Studio)"
+        if c_compact in ("ATE0", "ATL0", "ATCAF1", "ATAL") or c_compact.startswith(("ATST", "ATSW")):
+            return "OK"
+        if c_compact in ("ATSP0", "ATSP3", "ATSP4", "ATSP5", "ATSP6", "ATSP7", "ATSP8", "ATSP9"):
+            self._demo_bus_protocol = c_compact
+            return "OK"
+        if c_compact in ("ATFI", "ATSI"):
+            return "BUS INIT: ...OK"
+        if c_compact == "ATH1":
+            self._demo_ath1 = True
+            return "OK"
+        if c_compact == "ATH0":
+            self._demo_ath1 = False
+            return "OK"
+        if c_compact.startswith("ATIIA"):
+            self._demo_iia = c_compact[5:] or "10"
+            return "OK"
+        if c_compact.startswith("ATCP"):
+            self._demo_cp = c_compact[4:] or "18"
+            return "OK"
+        if c_compact.startswith("ATSH"):
+            self._demo_tx = c_compact[4:] or "7DF"
+            return "OK"
+        if c_compact == "ATAR":
+            self._demo_rx = ""
+            return "OK"
+        if c_compact.startswith("ATCRA"):
+            self._demo_rx = c_compact[5:]
+            return "OK"
+        if c_compact == "ATRV":
+            return f"{self.battery_voltage or 14.2}V"
+
+        # Vehículo activo
+        is_musso = "musso" in (self.vehicle_slug or "")
+        fuel_type = (self._profile or {}).get("fuel_type", "universal")
+        is_diesel = fuel_type == "diesel" or is_musso
+        tx = self._demo_tx or "7DF"
+        bp = self._demo_bus_protocol or "ATSP6"
+
+        is_kwp = bp in ("ATSP3", "ATSP4", "ATSP5") or (len(tx) == 6 and tx.startswith("81"))
+        is_29bit = (not is_kwp) and (bp in ("ATSP7", "ATSP9") or len(tx) == 6)
+
+        if is_kwp:
+            target = tx[2:4] if (len(tx) == 6 and tx.startswith("81")) else (self._demo_iia or tx)
+            if target != "10":
+                return "NO DATA"
+            rx_id = "10"
+        elif is_29bit:
+            full_tx = f"{self._demo_cp}{tx}" if len(tx) == 6 else tx
+            if full_tx in ("18DB33F1", "18DA10F1"):
+                rx_id = "18DAF110"
+            elif full_tx == "18DA18F1" and is_musso:
+                rx_id = "18DAF118"
+            else:
+                return "NO DATA"
+        else:
+            if tx == "7E1":
+                rx_id = "7E9"
+            elif tx == "7D0":
+                rx_id = "7D8"
+            elif tx in ("7E0", "7DF"):
+                rx_id = "7E8"
+            else:
+                return "NO DATA"
+            if tx == "7E1" and not is_musso:
+                return "NO DATA"
+
+        if (not is_kwp) and self._demo_rx and self._demo_rx != rx_id:
+            return "NO DATA"
+
+        def wrap(payload_hex):
+            if is_kwp:
+                if self._demo_ath1:
+                    return self._format_kwp_ath1(rx_id, payload_hex)
+                return " ".join(payload_hex)
+            if self._demo_ath1:
+                return self._format_isotp_ath1(rx_id, payload_hex)
+            if len(payload_hex) <= 7:
+                return " ".join(payload_hex)
+            lines = [f"{len(payload_hex):03X}"]
+            for idx in range(0, len(payload_hex), 7):
+                lines.append(f"{idx // 7}: " + " ".join(payload_hex[idx : idx + 7]))
+            return "\n".join(lines)
+
+        def ascii_hex(text):
+            return [f"{ord(ch):02X}" for ch in text]
+
+        # KWP2000 ReadECUIdentification (1A 80 / 1A 90) y StartDiagnosticSession (10 81)
+        if is_kwp:
+            if c_compact == "1A80":
+                return wrap(["5A", "80"] + ascii_hex("KWP2000-ECM-01"))
+            if c_compact == "1A90":
+                return wrap(["5A", "90"] + ascii_hex("1HGCM82633A004352"))
+            if c_compact in ("1081", "1001", "1003"):
+                return wrap(["50", c_compact[2:]])
+
+        # Servicio OBD-II 09 (VIN, CalID, CVN, IPT, ECU Name)
+        if c_compact == "0902":
+            vin = "KPA2022MUSSOD2201" if is_musso else "1HGCM82633A004352"
+            return wrap(["49", "02", "01"] + ascii_hex(vin))
+        if c_compact == "0904":
+            cal = "DCM62AP-SY22-CAL" if is_musso else "GENERIC-CAL-01"
+            return wrap(["49", "04", "01"] + ascii_hex(cal))
+        if c_compact == "0906":
+            cvn = ["A3", "4F", "91", "C2"] if is_musso else ["4B", "82", "19", "04"]
+            return wrap(["49", "06", "01"] + cvn)
+        if c_compact == "0908":
+            return wrap([
+                "49", "08", "10",
+                "01", "20", "02", "45",
+                "00", "FA", "01", "10",
+                "00", "00", "00", "00",
+                "01", "04", "01", "18",
+                "00", "00", "00", "00",
+                "00", "E8", "01", "02",
+                "00", "00", "00", "00",
+                "00", "DC", "00", "F8",
+            ])
+        if c_compact == "090A":
+            ecu_name = "ECM-DelphiDCM62AP" if is_musso else "ECM-EngineControl"
+            return wrap(["49", "0A", "01"] + ascii_hex(ecu_name))
+
+        # UDS DiagnosticSessionControl (10 01 / 10 03)
+        if c_compact in ("1001", "1003"):
+            self._demo_session = c_compact[2:]
+            return wrap(["50", c_compact[2:], "00", "32", "01", "F4"])
+
+        # UDS TesterPresent (3E 00 / 3E 80)
+        if c_compact in ("3E00", "3E80"):
+            return wrap(["7E", "00"])
+
+        # UDS ReadDataByIdentifier (22 XX XX)
+        if c_compact.startswith("22") and len(c_compact) == 6:
+            did = c_compact[2:]
+            if rx_id in ("7E8", "18DAF110"):
+                if did == "F186":
+                    return wrap(["62", "F1", "86", getattr(self, "_demo_session", "01")])
+                if did == "F18B":
+                    return wrap(["62", "F1", "8B", "20", "22", "04", "18"])
+                did_map = {
+                    "F180": "BOOT-DCM62-100" if is_musso else "BOOT-GEN-01",
+                    "F181": "APP-D22DTR-2204" if is_musso else "APP-GEN-01",
+                    "F187": "DCM62AP-SY22" if (is_musso and rx_id == "7E8") else ("ECU-29BIT-01" if rx_id == "18DAF110" else "GEN-ECU-001"),
+                    "F188": "SW-D22DTR-01" if is_musso else "SW-GEN-01",
+                    "F189": "V2.4.18-R04" if is_musso else "V1.0.0",
+                    "F18A": "DELPHI" if is_musso else "OEM-SUPPLIER",
+                    "F18C": "SN202204881" if is_musso else "SN0000001",
+                    "F190": "KPA2022MUSSOD2201" if is_musso else "1HGCM82633A004352",
+                    "F191": "HW-DCM62AP-R2" if is_musso else "HW-GEN-01",
+                    "F194": "DELPHI-DCM62" if is_musso else "OEM-STD",
+                    "F195": "V2.4.18" if is_musso else "V1.0.0",
+                    "F197": "Delphi DCM6.2AP" if (is_musso and rx_id == "7E8") else ("ECM 29-bit Demo" if rx_id == "18DAF110" else "Generic Engine ECM"),
+                    "F19E": "ODX_DCM62AP_Q200" if is_musso else "ODX_GEN_ECM_01",
+                }
+                if did in did_map:
+                    return wrap(["62", did[:2], did[2:]] + ascii_hex(did_map[did]))
+                return wrap(["7F", "22", "31"])
+            if rx_id in ("7E9", "18DAF118"):
+                if did == "F186":
+                    return wrap(["62", "F1", "86", getattr(self, "_demo_session", "01")])
+                if did == "F187":
+                    return wrap(["62", "F1", "87"] + ascii_hex("TCM-6AT-MUSSO"))
+                if did == "F197":
+                    return wrap(["62", "F1", "97"] + ascii_hex("6AT Transmission TCU"))
+                if did == "F190":
+                    return wrap(["62", "F1", "90"] + ascii_hex("KPA2022MUSSOD2201"))
+                return wrap(["7F", "22", "31"])
+            if rx_id == "7D8":
+                abs_map = {
+                    "F187": "ABS-ESP-MK100",
+                    "F197": "ABS/ESP Controller",
+                    "F190": "KPA2022MUSSOD2201" if is_musso else "1HGCM82633A004352",
+                }
+                if did in abs_map:
+                    return wrap(["62", did[:2], did[2:]] + ascii_hex(abs_map[did]))
+                return wrap(["7F", "22", "31"])
+
+        # UDS ReadDTCInformation (19 02 AF / 19 04 / 19 06) & ClearDiagnosticInformation (14)
+        if c_compact.startswith("1902"):
+            if rx_id in ("7E8", "18DAF110") and not self.demo_dtc_cleared:
+                return wrap(["59", "02", "AF", "02", "99", "00", "2F"])
+            return wrap(["59", "02", "AF"])
+        if c_compact.startswith("1904"):
+            if rx_id in ("7E8", "18DAF110") and not self.demo_dtc_cleared:
+                return wrap([
+                    "59", "04", "02", "99", "00", "2F",
+                    "01", "03",
+                    "F4", "0C", "26", "48",
+                    "F4", "0D", "52",
+                    "F4", "05", "84",
+                ])
+            b1 = c_compact[4:6] if len(c_compact) >= 10 else "02"
+            b2 = c_compact[6:8] if len(c_compact) >= 10 else "99"
+            b3 = c_compact[8:10] if len(c_compact) >= 10 else "00"
+            return wrap(["59", "04", b1, b2, b3, "00"])
+        if c_compact.startswith("1906"):
+            if rx_id in ("7E8", "18DAF110") and not self.demo_dtc_cleared:
+                return wrap(["59", "06", "02", "99", "00", "2F", "01", "03", "0A", "01"])
+            b1 = c_compact[4:6] if len(c_compact) >= 10 else "02"
+            b2 = c_compact[6:8] if len(c_compact) >= 10 else "99"
+            b3 = c_compact[8:10] if len(c_compact) >= 10 else "00"
+            return wrap(["59", "06", b1, b2, b3, "00"])
+        if c_compact.startswith("14"):
+            self.demo_dtc_cleared = True
+            return wrap(["54"])
+
+        # OBD-II Modo 01 simulado
+        if c_compact in ("0100", "0120", "0140", "0160", "0180"):
+            return wrap(["41", c_compact[2:], "BE", "3F", "A8", "13"])
+        if c_compact == "0101":
+            byte_a = "00" if self.demo_dtc_cleared else "81"
+            if is_diesel:
+                return wrap(["41", "01", byte_a, "0F", "EB", "40" if self.demo_dtc_cleared else "00"])
+            return wrap(["41", "01", byte_a, "07", "E5", "04" if self.demo_dtc_cleared else "00"])
+        if c_compact == "0141":
+            if is_diesel:
+                return wrap(["41", "41", "00", "0F", "EB", "20"])
+            return wrap(["41", "41", "00", "07", "E5", "04"])
+        if c_compact == "0103":
+            return wrap(["41", "03", "02", "00"])
+        if c_compact == "0105":
+            ect_val = min(88, int(round(self.latest.get("0105", {}).get("value", 85)))) + 40
+            return wrap(["41", "05", f"{ect_val:02X}"])
+        if c_compact == "0106":
+            return wrap(["41", "06", "83"])
+        if c_compact == "0107":
+            return wrap(["41", "07", "7E"])
+        if c_compact == "0108":
+            return wrap(["41", "08", "82"])
+        if c_compact == "0109":
+            return wrap(["41", "09", "7F"])
+        if c_compact == "010C":
+            rpm = int(round(self.latest.get("010C", {}).get("value", 800))) * 4
+            return wrap(["41", "0C", f"{(rpm >> 8) & 0xFF:02X}", f"{rpm & 0xFF:02X}"])
+        if c_compact == "010D":
+            spd = int(round(self.latest.get("010D", {}).get("value", 0)))
+            return wrap(["41", "0D", f"{spd:02X}"])
+        if c_compact == "010E":
+            return wrap(["41", "0E", "9A"])
+        if c_compact == "0114":
+            return wrap(["41", "14", "8C", "80"])
+        if c_compact == "0115":
+            return wrap(["41", "15", "82", "FF"])
+        if c_compact == "0121":
+            return wrap(["41", "21", "00", "00"] if self.demo_dtc_cleared else ["41", "21", "00", "2A"])
+        if c_compact == "0123":
+            rail_bar = float(self.latest.get("0123", {}).get("value", 270.0))
+            raw_rail = int(round(rail_bar * 10.0))
+            return wrap(["41", "23", f"{(raw_rail >> 8) & 0xFF:02X}", f"{raw_rail & 0xFF:02X}"])
+        if c_compact == "0124":
+            return wrap(["41", "24", "80", "00", "80", "00"])
+        if c_compact == "0130":
+            return wrap(["41", "30", "03" if self.demo_dtc_cleared else "1E"])
+        if c_compact == "0131":
+            return wrap(["41", "31", "00", "0C"] if self.demo_dtc_cleared else ["41", "31", "01", "F4"])
+        if c_compact == "0134":
+            return wrap(["41", "34", "7F", "D0", "80", "00"])
+        if c_compact == "0146":
+            return wrap(["41", "46", "3D"])
+        if c_compact == "014D":
+            return wrap(["41", "4D", "00", "00"] if self.demo_dtc_cleared else ["41", "4D", "00", "55"])
+        if c_compact == "014E":
+            return wrap(["41", "4E", "00", "19"] if self.demo_dtc_cleared else ["41", "4E", "03", "E8"])
+        if c_compact == "0151":
+            return wrap(["41", "51", "04" if is_diesel else "01"])
+        if c_compact == "0600":
+            return wrap(["46", "00", "C0", "00", "00", "00"])
+        if c_compact == "0601":
+            if is_diesel:
+                return wrap([
+                    "46",
+                    "01", "05", "10", "00", "28", "00", "00", "00", "78",
+                    "B2", "01", "2C", "00", "50", "00", "00", "01", "90",
+                ])
+            return wrap([
+                "46",
+                "01", "05", "10", "00", "2D", "00", "00", "00", "78",
+                "01", "07", "0B", "02", "BC", "00", "64", "03", "84",
+            ])
+        if c_compact == "0602":
+            return wrap(["46", "02", "07", "0B", "02", "58", "00", "64", "03", "84"])
+        if c_compact == "03":
+            if self.demo_dtc_cleared:
+                return wrap(["43", "00"])
+            return wrap(["43", "01", "02", "99"])
+        if c_compact in ("07", "0A"):
+            return wrap([f"4{c_compact[1]}", "00"])
+        if c_compact == "04":
+            self.demo_dtc_cleared = True
+            return wrap(["44"])
+
+        return "NO DATA"
+
+    def _is_connected(self):
+        return self.mode in ("demo", "replay") or (self.mode != "disconnected" and self.sock is not None)
+
+    def _load_replay_session(self, session_id):
+        raw_logs = self.db.get_session_raw_logs(int(session_id), limit=10000)
+        samples = self.db.get_session_samples(int(session_id), limit=50000)
+        self._replay_logs = raw_logs
+        self._replay_samples = samples
+        self._replay_by_mod_cmd = {}
+        self._replay_by_cmd = {}
+        self._replay_cursors = {}
+        self._replay_sample_streams = {}
+        self._replay_sample_cursors = {}
+        self._replay_tx = "7DF"
+        self._replay_rx = ""
+
+        for row in raw_logs:
+            c_compact = "".join(str(row.get("command") or "").split()).upper()
+            if not c_compact:
+                continue
+            mod = str(row.get("module_code") or "ECM").strip().upper()
+            entry = {
+                "raw_response": row.get("raw_response") or "",
+                "tx_id": row.get("tx_id"),
+                "rx_id": row.get("rx_id"),
+                "module_code": mod,
+            }
+            self._replay_by_mod_cmd.setdefault((mod, c_compact), []).append(entry)
+            self._replay_by_cmd.setdefault(c_compact, []).append(entry)
+
+        for smp in samples:
+            sk = smp.get("signal_key")
+            if sk:
+                self._replay_sample_streams.setdefault(sk, []).append(smp)
+
+    def _replay_respond(self, cmd, module_code=None):
+        c_compact = "".join(str(cmd or "").split()).upper()
+        eff_mod = str(module_code or self.active_module_code or "ECM").strip().upper()
+
+        if c_compact == "ATZ":
+            self._replay_tx = "7DF"
+            self._replay_rx = ""
+        elif c_compact.startswith("ATSH"):
+            self._replay_tx = c_compact[4:] or "7DF"
+        elif c_compact == "ATAR":
+            self._replay_rx = ""
+        elif c_compact.startswith("ATCRA"):
+            self._replay_rx = c_compact[5:]
+
+        mod_key = (eff_mod, c_compact)
+        if mod_key in self._replay_by_mod_cmd:
+            entries = self._replay_by_mod_cmd[mod_key]
+            cur_key = ("mod", eff_mod, c_compact)
+            idx = self._replay_cursors.get(cur_key, 0)
+            ent = entries[idx % len(entries)]
+            self._replay_cursors[cur_key] = (idx + 1) % len(entries)
+            return ent["raw_response"], ent.get("tx_id"), ent.get("rx_id")
+
+        if c_compact in self._replay_by_cmd:
+            entries = self._replay_by_cmd[c_compact]
+            cur_key = ("cmd", c_compact)
+            idx = self._replay_cursors.get(cur_key, 0)
+            ent = entries[idx % len(entries)]
+            self._replay_cursors[cur_key] = (idx + 1) % len(entries)
+            return ent["raw_response"], ent.get("tx_id"), ent.get("rx_id")
+
+        # Fallback a telemetry_samples si es un PID 01XX o ATRV sin traza directa en raw_bus_logs
+        if c_compact == "ATRV":
+            stream = self._replay_sample_streams.get("ATRV")
+            if stream:
+                idx = self._replay_sample_cursors.get("ATRV", 0)
+                smp = stream[idx % len(stream)]
+                self._replay_sample_cursors["ATRV"] = (idx + 1) % len(stream)
+                v = smp.get("value_num")
+                if v is not None:
+                    return f"{v}V", None, None
+            return f"{self.battery_voltage or 14.0}V", None, None
+
+        if c_compact.startswith("01") and len(c_compact) == 4:
+            stream = self._replay_sample_streams.get(c_compact)
+            if stream:
+                idx = self._replay_sample_cursors.get(c_compact, 0)
+                smp = stream[idx % len(stream)]
+                self._replay_sample_cursors[c_compact] = (idx + 1) % len(stream)
+                raw_hex = str(smp.get("raw_hex") or "").strip().upper()
+                tokens = [t for t in raw_hex.split() if len(t) == 2 and all(ch in "0123456789ABCDEF" for ch in t)]
+                if tokens:
+                    return f"41 {c_compact[2:]} {' '.join(tokens)}", "7DF", "7E8"
+
+        if c_compact == "ATZ":
+            return self.adapter_version or "ELM327 Replay", None, None
+        if c_compact == "ATDP":
+            return self.protocol or "AUTO, ISO 15765-4 (CAN 11/500)", None, None
+        if c_compact in ("ATE0", "ATL0", "ATH1", "ATH0", "ATCAF1", "ATAL", "ATAR", "ATFI", "ATSI") or any(
+            c_compact.startswith(p) for p in ("ATSP", "ATST", "ATSH", "ATCRA", "ATCP", "ATIIA", "ATSW")
+        ):
+            return "OK", self._replay_tx, self._replay_rx or None
+
+        return "NO DATA", self._replay_tx, self._replay_rx or None
+
+    def _transact_logged(self, cmd, delay=0.06, module_code=None, tx_id=None, rx_id=None):
+        """Ejecuta comando en vivo, demo o replay y registra automáticamente en raw_bus_logs."""
+        clean_cmd = cmd.strip()
+        if self.mode == "demo":
+            raw = self._simulate_elm_command(clean_cmd)
+            eff_tx = tx_id or self._demo_tx
+            eff_rx = rx_id or self._demo_rx or None
+        elif self.mode == "replay":
+            raw, rep_tx, rep_rx = self._replay_respond(clean_cmd, module_code=module_code)
+            eff_tx = tx_id or rep_tx or self._replay_tx
+            eff_rx = rx_id or rep_rx or self._replay_rx or None
+        elif self.sock:
+            raw = self._raw_cmd(clean_cmd, delay=delay)
+            eff_tx = tx_id
+            eff_rx = rx_id
+        else:
+            raise RuntimeError("Adaptador no conectado")
+
+        parsed = parse_elm_frames(raw)
+        if not eff_rx and parsed["frames"]:
+            first_rx = parsed["frames"][0].get("rx_id")
+            if first_rx and first_rx != "DEFAULT":
+                eff_rx = first_rx
+
+        status = "ok"
+        if parsed["negative_responses"]:
+            status = "nrc"
+        elif parsed["errors"]:
+            status = "error"
+
+        if self.active_session_id and not (self.mode == "replay" and self._replay_readonly):
+            try:
+                self.db.log_raw_bus(
+                    session_id=self.active_session_id,
+                    command=clean_cmd,
+                    raw_response=raw,
+                    module_code=module_code or self.active_module_code,
+                    tx_id=eff_tx,
+                    rx_id=eff_rx,
+                    parsed={
+                        "frames": [
+                            {
+                                "rx_id": f["rx_id"],
+                                "payload": f["payload"],
+                                "is_negative": f["is_negative"],
+                                "nrc": f["nrc"],
+                            }
+                            for f in parsed["frames"]
+                        ],
+                        "errors": parsed["errors"],
+                    },
+                    status=status,
+                )
+            except Exception:
+                pass
+        return raw, parsed
+
+    def connect(
+        self,
+        ip="192.168.0.10",
+        port=35000,
+        mode="live",
+        vehicle_slug=None,
+        connection_id=None,
+        replay_session_id=None,
+        replay_readonly=True,
+    ):
         with self.lock:
             self.disconnect()
+            if mode == "replay":
+                if replay_session_id is None:
+                    return False, "Se requiere replay_session_id para mode='replay'"
+                try:
+                    sid = int(replay_session_id)
+                except (TypeError, ValueError):
+                    return False, "replay_session_id inválido"
+                sess = self.db.get_session(sid)
+                if not sess:
+                    return False, f"Sesión #{sid} no encontrada"
+
+                target_slug = vehicle_slug or sess.get("vehicle_slug") or self.vehicle_slug
+                if target_slug:
+                    self.set_vehicle(target_slug)
+                else:
+                    self._reload_profile(self.vehicle_slug)
+
+                self._load_replay_session(sid)
+                self._replay_session_id = sid
+                self._replay_readonly = bool(replay_readonly)
+                self.mode = "replay"
+                self.ip = ip
+                self.port = int(port)
+                self.last_error = None
+                self.adapter_version = f"Session Replay #{sid} ({sess.get('mode', 'session')})"
+                self.protocol = sess.get("protocol") or "SQLite Session Replay"
+                self.battery_voltage = None
+                atrv_stream = self._replay_sample_streams.get("ATRV")
+                if atrv_stream and atrv_stream[0].get("value_num") is not None:
+                    self.battery_voltage = float(atrv_stream[0]["value_num"])
+                elif "ATRV" in self._replay_by_cmd:
+                    try:
+                        v_raw = self._replay_by_cmd["ATRV"][0]["raw_response"]
+                        self.battery_voltage = float(str(v_raw).replace("V", "").strip())
+                    except Exception:
+                        pass
+
+                recorded_pids = set(self._replay_sample_streams.keys())
+                for cmd_key in self._replay_by_cmd.keys():
+                    if cmd_key.startswith("01") and len(cmd_key) == 4:
+                        recorded_pids.add(cmd_key)
+                obd_sigs = [
+                    s["signal_key"]
+                    for s in (self._profile or {}).get("signals", [])
+                    if s.get("command", "").startswith("01") or s.get("command") == "ATRV"
+                ]
+                merged_sup = list(dict.fromkeys(list(recorded_pids) + obd_sigs))
+                self.supported_ids = merged_sup or list(MUSSO_DEFAULT_SUPPORTED)
+                self.connected_at = time.time()
+
+                if not self._replay_readonly:
+                    self.active_session_id = self.db.create_session(
+                        vehicle_slug=self.vehicle_slug,
+                        mode="replay",
+                        adapter_version=self.adapter_version,
+                        protocol=self.protocol,
+                        connection_id=connection_id,
+                        vin=sess.get("vin"),
+                    )
+                else:
+                    self.active_session_id = None
+
+                self._poll_once_replay(list(self.watch_ids))
+                self._start_poller()
+                return True, (
+                    f"Replay iniciado para sesión #{sid} "
+                    f"({len(self._replay_logs)} tramas, {len(self._replay_samples)} muestras)"
+                )
+
+            if vehicle_slug:
+                self.set_vehicle(vehicle_slug)
+            else:
+                self._reload_profile(self.vehicle_slug)
+
             self.ip = ip
             self.port = int(port)
             self.last_error = None
+            profile_name = self._profile["name"] if self._profile else self.vehicle_slug
 
             if mode == "demo":
                 self.mode = "demo"
-                self.adapter_version = "ELM327 v2.1 (Simulador Musso 2.2)"
+                self.adapter_version = f"ELM327 v2.1 (Simulador {profile_name})"
                 self.protocol = "ISO 15765-4 CAN (11 bit, 500 kbaud)"
                 self.battery_voltage = 14.2
-                self.supported_ids = list(MUSSO_DEFAULT_SUPPORTED)
+                self._demo_ath1 = True
+                self._demo_tx = "7DF"
+                self._demo_rx = ""
+                obd_sigs = [
+                    s["signal_key"]
+                    for s in (self._profile or {}).get("signals", [])
+                    if s.get("command", "").startswith("01") or s.get("command") == "ATRV"
+                ]
+                self.supported_ids = obd_sigs or list(MUSSO_DEFAULT_SUPPORTED)
                 self.connected_at = time.time()
                 self._demo_start = time.time()
+                self.active_session_id = self.db.create_session(
+                    vehicle_slug=self.vehicle_slug,
+                    mode="demo",
+                    adapter_version=self.adapter_version,
+                    protocol=self.protocol,
+                    connection_id=connection_id,
+                )
                 self._start_poller()
-                return True, "Modo Simulación Demo iniciado con perfil SsangYong Musso 2022"
+                return True, f"Modo Simulación Demo iniciado con perfil {profile_name}"
 
             try:
                 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -243,6 +937,7 @@ class OBDBridge:
                 atz = self._raw_cmd("ATZ", delay=0.4)
                 self._raw_cmd("ATE0", delay=0.1)
                 self._raw_cmd("ATL0", delay=0.1)
+                self._raw_cmd("ATH1", delay=0.1)
                 self._raw_cmd("ATSP6", delay=0.15)
                 self._raw_cmd("ATST32", delay=0.1)  # Timeout adaptativo 200ms para respuestas rápidas
 
@@ -256,6 +951,13 @@ class OBDBridge:
                 self.protocol = "ISO 15765-4 CAN (500 kbps)"
                 self.mode = mode if mode in ("live", "relay") else "live"
                 self.connected_at = time.time()
+                self.active_session_id = self.db.create_session(
+                    vehicle_slug=self.vehicle_slug,
+                    mode=self.mode,
+                    adapter_version=self.adapter_version,
+                    protocol=self.protocol,
+                    connection_id=connection_id,
+                )
 
                 if self.mode == "live":
                     # Descubrir PIDs reales soportados por el vehículo y arrancar poller interno
@@ -278,17 +980,15 @@ class OBDBridge:
         discovered_raw_pids = set()
         bases = [("0100", 0x00), ("0120", 0x20), ("0140", 0x40), ("0160", 0x60), ("0180", 0x80)]
         for cmd_hex, base_num in bases:
-            resp = self._raw_cmd(cmd_hex, delay=0.12)
+            resp, _ = self._transact_logged(cmd_hex, delay=0.12)
             data = extract_data_bytes(resp, "41", cmd_hex[2:])
             if len(data) >= 4:
                 for p in parse_bitmask_pids(base_num, data):
                     discovered_raw_pids.add(p)
-                # Si el bit 0x20 (siguiente rango) no está activo, igual probamos por seguridad
             else:
                 break
 
         if discovered_raw_pids:
-            # Mapear al catálogo (si un PID físico está soportado, incluir todos sus sensores derivados)
             matched = []
             for item in SENSOR_CATALOG:
                 if item["pid"] == "ATRV" or item["pid"] in discovered_raw_pids:
@@ -306,6 +1006,25 @@ class OBDBridge:
                 except Exception:
                     pass
                 self.sock = None
+            if self.active_session_id:
+                try:
+                    self.db.close_session(
+                        self.active_session_id,
+                        status="closed",
+                        summary={"poll_count": self.poll_count},
+                    )
+                except Exception:
+                    pass
+                self.active_session_id = None
+            self._replay_session_id = None
+            self._replay_readonly = True
+            self._replay_logs = []
+            self._replay_samples = []
+            self._replay_by_mod_cmd = {}
+            self._replay_by_cmd = {}
+            self._replay_cursors = {}
+            self._replay_sample_streams = {}
+            self._replay_sample_cursors = {}
             self.mode = "disconnected"
             self.connected_at = None
 
@@ -332,7 +1051,7 @@ class OBDBridge:
 
     def set_watch_ids(self, ids):
         with self.lock:
-            valid = [i for i in ids if i in CATALOG_BY_ID]
+            valid = [i for i in ids if i in CATALOG_BY_ID or i in self._signal_defs]
             if valid:
                 self.watch_ids = valid
 
@@ -355,26 +1074,34 @@ class OBDBridge:
         """Agrupa por PID físico para consultar una sola vez cada comando OBD."""
         pid_groups = {}
         for sid in target_ids:
-            meta = CATALOG_BY_ID.get(sid)
-            if not meta:
+            sig_def = self._signal_defs.get(sid)
+            cat_meta = CATALOG_BY_ID.get(sid)
+            if not sig_def and not cat_meta:
                 continue
-            pid = meta["pid"]
-            pid_groups.setdefault(pid, []).append(meta)
+            pid = (sig_def or cat_meta).get("command") or cat_meta["pid"]
+            pid_groups.setdefault(pid, []).append((sid, sig_def, cat_meta))
 
-        for pid, metas in pid_groups.items():
+        samples_batch = []
+        for pid, items in pid_groups.items():
             if self._stop_event.is_set() or not self.sock:
                 break
             if pid == "ATRV":
                 with self.lock:
                     if not self.sock:
                         break
-                    raw = self._raw_cmd("ATRV", delay=0.06)
+                    raw, _ = self._transact_logged("ATRV", delay=0.06)
                 try:
                     val = round(float(raw.replace("V", "").strip()), 2)
                     self.battery_voltage = val
                     with self.lock:
-                        for m in metas:
-                            self._record_value(m["id"], val, raw)
+                        for sid, sig_def, cat_meta in items:
+                            self._record_value(sid, val, raw)
+                            samples_batch.append({
+                                "signal_key": sid,
+                                "value": val,
+                                "unit": (sig_def or cat_meta).get("unit", "V"),
+                                "raw_hex": raw,
+                            })
                 except Exception:
                     pass
                 continue
@@ -382,26 +1109,47 @@ class OBDBridge:
             with self.lock:
                 if not self.sock:
                     break
-                raw = self._raw_cmd(pid, delay=0.06)
-            data = extract_data_bytes(raw, "41", pid[2:])
+                raw, _ = self._transact_logged(pid, delay=0.06)
+
+            expected_prefix = f"41{pid[2:]}" if pid.startswith("01") else None
+            data, _, _ = extract_response_payload(raw, expected_prefix)
+            if not data and pid.startswith("01"):
+                data = extract_data_bytes(raw, "41", pid[2:])
             if not data:
                 continue
+            raw_hex = " ".join(data)
             with self.lock:
-                for m in metas:
-                    if len(data) >= m["min_bytes"] and m["decoder"]:
-                        try:
-                            val = m["decoder"](data)
-                            if val is not None:
-                                self._record_value(m["id"], val, " ".join(data))
-                        except Exception:
-                            pass
+                for sid, sig_def, cat_meta in items:
+                    val = None
+                    unit = ""
+                    try:
+                        if sig_def:
+                            val = decode_signal(sig_def, data, raw_text=raw)
+                            unit = sig_def.get("unit", "")
+                        elif cat_meta and len(data) >= cat_meta["min_bytes"] and cat_meta["decoder"]:
+                            val = cat_meta["decoder"](data)
+                            unit = cat_meta.get("unit", "")
+                    except Exception:
+                        val = None
+                    if val is not None:
+                        self._record_value(sid, val, raw_hex)
+                        samples_batch.append({
+                            "signal_key": sid,
+                            "value": val,
+                            "unit": unit,
+                            "raw_hex": raw_hex,
+                        })
+
+        if self.active_session_id and samples_batch:
+            try:
+                self.db.log_telemetry_batch(self.active_session_id, samples_batch)
+            except Exception:
+                pass
 
     def _poll_once_demo(self, target_ids):
-        """Genera telemetría realista de SsangYong Musso 2.2 calentando tras rearmado."""
+        """Genera telemetría realista y registra muestras y trazas de bus en SQLite."""
         elapsed = time.time() - self._demo_start
-        # Simular calentamiento gradual del coolant desde 42°C hasta 87°C (apertura termostato)
         coolant = min(87.5, 42.0 + elapsed * 0.45) + math.sin(elapsed * 0.2) * 0.4
-        # Simular aceleraciones suaves periódicas cada 18s
         wave = max(0.0, math.sin(elapsed * 0.35))
         is_rev = wave > 0.65
         rev_factor = ((wave - 0.65) / 0.35) if is_rev else 0.0
@@ -439,8 +1187,22 @@ class OBDBridge:
             "0142": 14.15,
             "012F": 64.5,
             "011F": round(elapsed + 120),
-            "0121": 0,
-            "0131": 12,
+            "0121": 0 if self.demo_dtc_cleared else 42,
+            "0130": 3 if self.demo_dtc_cleared else 30,
+            "0131": 12 if self.demo_dtc_cleared else 500,
+            "014D": 0 if self.demo_dtc_cleared else 85,
+            "014E": 25 if self.demo_dtc_cleared else 1000,
+            "0103": "Closed loop (O2 sensor feedback)",
+            "0151": "Diesel" if ((self._profile or {}).get("fuel_type") == "diesel" or "musso" in (self.vehicle_slug or "")) else "Gasoline",
+            "0106": round(math.sin(elapsed * 0.7) * 2.5, 1),
+            "0107": -1.6,
+            "0108": round(math.sin(elapsed * 0.65) * 2.0, 1),
+            "0109": -0.8,
+            "010E": round(12.5 + rev_factor * 14.0, 1),
+            "0114": round(0.45 + math.sin(elapsed * 2.5) * 0.35, 3),
+            "0115": 0.65,
+            "0124": round(1.0 + math.sin(elapsed * 0.5) * 0.015, 3),
+            "0134": round(1.0 + math.cos(elapsed * 0.5) * 0.012, 3),
             "010C": rpm,
             "010D": 0,
             "0104": round(17.5 + rev_factor * 32.0, 1),
@@ -456,9 +1218,105 @@ class OBDBridge:
             "0178": round(140.0 + rev_factor * 110.0, 1),
         }
 
+        samples_batch = []
         for sid in target_ids:
             if sid in sim_values:
-                self._record_value(sid, sim_values[sid], "SIM")
+                val = sim_values[sid]
+                self._record_value(sid, val, "SIM")
+                sig_meta = self._signal_defs.get(sid) or CATALOG_BY_ID.get(sid) or {}
+                samples_batch.append({
+                    "signal_key": sid,
+                    "value": val,
+                    "unit": sig_meta.get("unit", ""),
+                    "raw_hex": "SIM",
+                })
+
+        if self.active_session_id and samples_batch:
+            try:
+                self.db.log_raw_bus(
+                    session_id=self.active_session_id,
+                    command="POLL_DEMO",
+                    raw_response=f"7E8 04 41 0C {(rpm * 4 >> 8) & 0xFF:02X} {(rpm * 4) & 0xFF:02X} | ECT={round(coolant, 1)}",
+                    module_code=self.active_module_code,
+                    tx_id="7DF",
+                    rx_id="7E8",
+                    parsed={"count": len(samples_batch)},
+                    status="ok",
+                )
+                self.db.log_telemetry_batch(self.active_session_id, samples_batch)
+            except Exception:
+                pass
+
+    def _poll_once_replay(self, target_ids):
+        """Reproduce un ciclo de telemetría desde raw_bus_logs o telemetry_samples cacheados."""
+        samples_batch = []
+        for sid in target_ids:
+            sig_def = self._signal_defs.get(sid)
+            cat_meta = CATALOG_BY_ID.get(sid)
+            cmd = (sig_def or cat_meta or {}).get("command") or (cat_meta or {}).get("pid") or sid
+            c_compact = "".join(str(cmd).split()).upper()
+            mod_code = str((sig_def or {}).get("module_code") or "ECM").strip().upper()
+
+            val = None
+            unit = (sig_def or cat_meta or {}).get("unit", "")
+            raw_hex = ""
+
+            has_raw_entry = (mod_code, c_compact) in self._replay_by_mod_cmd or c_compact in self._replay_by_cmd
+            if has_raw_entry:
+                raw, _ = self._transact_logged(cmd, delay=0.0, module_code=mod_code)
+                if c_compact == "ATRV":
+                    try:
+                        val = round(float(str(raw).replace("V", "").strip()), 2)
+                        self.battery_voltage = val
+                        raw_hex = str(raw)
+                    except Exception:
+                        val = None
+                else:
+                    expected_prefix = (sig_def or {}).get("response_prefix") or (
+                        f"41{c_compact[2:]}" if c_compact.startswith("01") else None
+                    )
+                    data, _, _ = extract_response_payload(raw, expected_prefix)
+                    if not data and c_compact.startswith("01"):
+                        data = extract_data_bytes(raw, "41", c_compact[2:])
+                    if data:
+                        raw_hex = " ".join(data)
+                        try:
+                            if sig_def:
+                                val = decode_signal(sig_def, data, raw_text=raw)
+                            elif cat_meta and len(data) >= cat_meta["min_bytes"] and cat_meta["decoder"]:
+                                val = cat_meta["decoder"](data)
+                        except Exception:
+                            val = None
+
+            if val is None and sid in self._replay_sample_streams:
+                stream = self._replay_sample_streams[sid]
+                idx = self._replay_sample_cursors.get(sid, 0)
+                smp = stream[idx % len(stream)]
+                self._replay_sample_cursors[sid] = (idx + 1) % len(stream)
+                if smp.get("value_num") is not None:
+                    val = smp["value_num"]
+                elif smp.get("value_text") is not None:
+                    val = smp["value_text"]
+                raw_hex = smp.get("raw_hex") or ""
+                if not unit:
+                    unit = smp.get("unit") or ""
+                if c_compact == "ATRV" and isinstance(val, (int, float)):
+                    self.battery_voltage = float(val)
+
+            if val is not None:
+                self._record_value(sid, val, raw_hex)
+                samples_batch.append({
+                    "signal_key": sid,
+                    "value": val,
+                    "unit": unit,
+                    "raw_hex": raw_hex,
+                })
+
+        if self.active_session_id and not self._replay_readonly and samples_batch:
+            try:
+                self.db.log_telemetry_batch(self.active_session_id, samples_batch)
+            except Exception:
+                pass
 
     def _poll_loop(self):
         while not self._stop_event.is_set():
@@ -473,6 +1331,9 @@ class OBDBridge:
                 elif current_mode == "demo":
                     with self.lock:
                         self._poll_once_demo(targets)
+                elif current_mode == "replay":
+                    with self.lock:
+                        self._poll_once_replay(targets)
                 else:
                     break
 
@@ -486,7 +1347,6 @@ class OBDBridge:
                 with self.lock:
                     self.last_error = f"Error de lectura OBD: {e}"
                     if "10054" in str(e) or "10053" in str(e) or "timed out" in str(e).lower():
-                        # Conexión perdida por auto-sleep o apagado
                         self.mode = "disconnected"
                         break
             time.sleep(0.12)
@@ -501,6 +1361,8 @@ class OBDBridge:
                 self._poll_once_live(targets)
             elif self.mode == "demo":
                 self._poll_once_demo(targets)
+            elif self.mode == "replay":
+                self._poll_once_replay(targets)
             return True, self.get_telemetry_snapshot()
 
     def read_dtcs_and_freeze_frame(self):
@@ -510,11 +1372,35 @@ class OBDBridge:
                 return {"ok": False, "error": "Desconectado"}
 
             if self.mode == "demo":
+                if getattr(self, "demo_dtc_cleared", False):
+                    return {
+                        "ok": True,
+                        "mil_on": False,
+                        "dtc_count": 0,
+                        "confirmed": [],
+                        "pending": [],
+                        "permanent": [],
+                        "monitors": {
+                            "misfire": "OK",
+                            "fuel_system": "OK",
+                            "components": "OK",
+                            "egr_system": "OK",
+                            "dpf_system": "OK",
+                            "boost_control": "OK",
+                        },
+                        "freeze_frame": None,
+                        "note": "Modo Demo: Códigos de falla borrados (Memoria limpia).",
+                    }
                 return {
                     "ok": True,
-                    "mil_on": False,
-                    "dtc_count": 0,
-                    "confirmed": [],
+                    "mil_on": True,
+                    "dtc_count": 1,
+                    "confirmed": [
+                        {
+                            "code": "P0299",
+                            "description": "Turbo / Supercargador - Presión de Sobrealimentación Baja (Underboost)",
+                        }
+                    ],
                     "pending": [],
                     "permanent": [],
                     "monitors": {
@@ -525,12 +1411,31 @@ class OBDBridge:
                         "dpf_system": "OK",
                         "boost_control": "OK",
                     },
-                    "freeze_frame": None,
-                    "note": "Modo Demo: sin códigos de falla tras armado de admisión.",
+                    "freeze_frame": {
+                        "dtc": "P0299",
+                        "description": "Turbo / Supercargador - Presión de Sobrealimentación Baja (Underboost)",
+                        "params": {
+                            "RPM": "2450 RPM",
+                            "Velocidad": "82 km/h",
+                            "Refrigerante": "92 °C",
+                            "Carga Motor": "84.3%",
+                            "MAP Absoluta": "138 kPa",
+                            "Aire Admisión": "41 °C",
+                        },
+                        "items": [
+                            {"pid": "010C", "name": "Revoluciones del Motor", "short": "RPM", "value": 2450, "unit": "RPM", "formatted": "2450 RPM"},
+                            {"pid": "010D", "name": "Velocidad del Vehículo", "short": "Velocidad", "value": 82, "unit": "km/h", "formatted": "82 km/h"},
+                            {"pid": "0105", "name": "Temp. Refrigerante (ECT)", "short": "Refrigerante", "value": 92, "unit": "°C", "formatted": "92 °C"},
+                            {"pid": "0104", "name": "Carga Calculada del Motor", "short": "Carga Motor", "value": 84.3, "unit": "%", "formatted": "84.3%"},
+                            {"pid": "010B", "name": "Presión Múltiple (MAP)", "short": "MAP Absoluta", "value": 138, "unit": "kPa", "formatted": "138 kPa"},
+                            {"pid": "010F", "name": "Temp. Aire Admisión (IAT)", "short": "Aire Admisión", "value": 41, "unit": "°C", "formatted": "41 °C"},
+                        ],
+                    },
+                    "note": "Modo Demo: Falla simulada P0299 con Freeze Frame (Caja Negra) activa para diagnóstico comparativo.",
                 }
 
-            # Lectura real por socket
-            raw_0101 = self._raw_cmd("0101", delay=0.12)
+            # Lectura real por socket (registrando en raw_bus_logs)
+            raw_0101, _ = self._transact_logged("0101", delay=0.12)
             b_0101 = extract_data_bytes(raw_0101, "41", "01")
             mil_on = False
             dtc_count = 0
@@ -540,9 +1445,7 @@ class OBDBridge:
                 mil_on = bool(byte_a & 0x80)
                 dtc_count = byte_a & 0x7F
                 byte_b = int(b_0101[1], 16)
-                byte_c = int(b_0101[2], 16)
                 byte_d = int(b_0101[3], 16)
-                # Monitores de compresión (diésel bit 3 de byte B = 1)
                 monitors = {
                     "misfire": "OK" if not (byte_b & 0x10) else "Pendiente",
                     "fuel_system": "OK" if not (byte_b & 0x20) else "Pendiente",
@@ -553,22 +1456,32 @@ class OBDBridge:
                 }
 
             def parse_dtc_mode(cmd_hex, resp_mode_hex):
-                raw = self._raw_cmd(cmd_hex, delay=0.15)
+                raw, parsed = self._transact_logged(cmd_hex, delay=0.15)
                 if not raw or "NO DATA" in raw:
                     return []
-                tokens = [t.upper() for t in raw.replace(":", " ").replace("\n", " ").split() if len(t) == 2]
-                # Buscar byte resp_mode_hex (43, 47, 4A)
                 codes = []
-                if resp_mode_hex in tokens:
-                    idx = tokens.index(resp_mode_hex)
-                    payload = tokens[idx + 1:]
-                    # En ISO 15765 CAN, el primer byte después de 43/47/4A suele ser el conteo si longitud es impar
-                    if len(payload) % 2 != 0 and len(payload) >= 1:
-                        payload = payload[1:]
-                    for i in range(0, len(payload) - 1, 2):
-                        c = decode_dtc_pair(payload[i], payload[i + 1])
-                        if c:
-                            codes.append({"code": c, "description": describe_dtc(c)})
+                for frame in parsed["frames"]:
+                    payload = frame["payload"]
+                    if resp_mode_hex in payload:
+                        idx = payload.index(resp_mode_hex)
+                        data = payload[idx + 1 :]
+                        if len(data) % 2 != 0 and len(data) >= 1:
+                            data = data[1:]
+                        for i in range(0, len(data) - 1, 2):
+                            c = decode_dtc_pair(data[i], data[i + 1])
+                            if c:
+                                codes.append({"code": c, "description": describe_dtc(c)})
+                if not codes:
+                    tokens = [t.upper() for t in raw.replace(":", " ").replace("\n", " ").split() if len(t) == 2]
+                    if resp_mode_hex in tokens:
+                        idx = tokens.index(resp_mode_hex)
+                        payload = tokens[idx + 1 :]
+                        if len(payload) % 2 != 0 and len(payload) >= 1:
+                            payload = payload[1:]
+                        for i in range(0, len(payload) - 1, 2):
+                            c = decode_dtc_pair(payload[i], payload[i + 1])
+                            if c:
+                                codes.append({"code": c, "description": describe_dtc(c)})
                 return codes
 
             confirmed = parse_dtc_mode("03", "43")
@@ -577,26 +1490,37 @@ class OBDBridge:
 
             # Freeze Frame (Modo 02)
             ff = None
-            raw_ff_dtc = self._raw_cmd("020200", delay=0.12)
+            raw_ff_dtc, _ = self._transact_logged("020200", delay=0.12)
             ff_bytes = extract_data_bytes(raw_ff_dtc, "42", "02")
             if len(ff_bytes) >= 3:
                 ff_code = decode_dtc_pair(ff_bytes[1], ff_bytes[2])
                 if ff_code:
-                    ff = {"dtc": ff_code, "description": describe_dtc(ff_code), "params": {}}
+                    ff = {"dtc": ff_code, "description": describe_dtc(ff_code), "params": {}, "items": []}
                     ff_queries = [
-                        ("020C00", "0C", "RPM", lambda d: f"{round((int(d[1],16)*256+int(d[2],16))/4)} RPM" if len(d)>=3 else None),
-                        ("020D00", "0D", "Velocidad", lambda d: f"{int(d[1],16)} km/h" if len(d)>=2 else None),
-                        ("020500", "05", "Temp. Refrigerante", lambda d: f"{int(d[1],16)-40} °C" if len(d)>=2 else None),
-                        ("020B00", "0B", "Presión MAP", lambda d: f"{int(d[1],16)} kPa" if len(d)>=2 else None),
-                        ("020400", "04", "Carga Motor", lambda d: f"{round(int(d[1],16)*100/255, 1)}%" if len(d)>=2 else None),
+                        ("020C00", "0C", "010C", "Revoluciones del Motor", "RPM", "RPM", lambda d: round((int(d[1], 16) * 256 + int(d[2], 16)) / 4) if len(d) >= 3 else None),
+                        ("020D00", "0D", "010D", "Velocidad del Vehículo", "Velocidad", "km/h", lambda d: int(d[1], 16) if len(d) >= 2 else None),
+                        ("020500", "05", "0105", "Temp. Refrigerante (ECT)", "Refrigerante", "°C", lambda d: int(d[1], 16) - 40 if len(d) >= 2 else None),
+                        ("020400", "04", "0104", "Carga Calculada del Motor", "Carga Motor", "%", lambda d: round(int(d[1], 16) * 100 / 255, 1) if len(d) >= 2 else None),
+                        ("020B00", "0B", "010B", "Presión Múltiple (MAP)", "MAP Absoluta", "kPa", lambda d: int(d[1], 16) if len(d) >= 2 else None),
+                        ("020F00", "0F", "010F", "Temp. Aire Admisión (IAT)", "Aire Admisión", "°C", lambda d: int(d[1], 16) - 40 if len(d) >= 2 else None),
                     ]
-                    for q_cmd, q_pid, label, fn in ff_queries:
-                        r = self._raw_cmd(q_cmd, delay=0.1)
+                    for q_cmd, q_pid, s_pid, name, short, unit, fn in ff_queries:
+                        r, _ = self._transact_logged(q_cmd, delay=0.1)
                         db = extract_data_bytes(r, "42", q_pid)
                         if db:
                             val = fn(db)
                             if val is not None:
-                                ff["params"][label] = val
+                                formatted = f"{val} {unit}"
+                                ff["params"][short] = formatted
+                                ff["params"][name] = formatted
+                                ff["items"].append({
+                                    "pid": s_pid,
+                                    "name": name,
+                                    "short": short,
+                                    "value": val,
+                                    "unit": unit,
+                                    "formatted": formatted,
+                                })
 
             return {
                 "ok": True,
@@ -614,11 +1538,15 @@ class OBDBridge:
         with self.lock:
             if self.mode == "disconnected":
                 return {"ok": False, "error": "No hay conexión activa"}
+            if self.mode == "replay":
+                return {"ok": False, "error": "Modo Replay (solo lectura): no se pueden borrar DTCs."}
             if self.mode == "demo":
+                self.demo_dtc_cleared = True
+                self._transact_logged("04", delay=0.05)
                 return {"ok": True, "message": "Modo Demo: Códigos limpiados correctamente."}
 
             # Verificar RPM actuales antes de borrar
-            raw_rpm = self._raw_cmd("010C", delay=0.1)
+            raw_rpm, _ = self._transact_logged("010C", delay=0.1)
             d_rpm = extract_data_bytes(raw_rpm, "41", "0C")
             rpm = round((int(d_rpm[0], 16) * 256 + int(d_rpm[1], 16)) / 4.0) if len(d_rpm) >= 2 else 0
             if rpm > 0 and not force:
@@ -629,7 +1557,7 @@ class OBDBridge:
                     "error": f"El motor está en marcha ({rpm} RPM). Las ECUs Delphi/SsangYong exigen contacto ON con motor APAGADO (0 RPM) para aceptar el borrado (Modo 04).",
                 }
 
-            res = self._raw_cmd("04", delay=0.5)
+            res, _ = self._transact_logged("04", delay=0.5)
             if "44" in res or "OK" in res:
                 return {"ok": True, "raw": res, "message": "Memoria de fallas borrada correctamente (Respuesta 44)."}
             return {
@@ -690,6 +1618,11 @@ class OBDBridge:
                 "watch_ids": list(self.watch_ids),
                 "logging": self.logging,
                 "log_path": os.path.basename(self.log_path) if self.log_path else None,
+                "vehicle_slug": self.vehicle_slug,
+                "active_session_id": self.active_session_id,
+                "active_module_code": self.active_module_code,
+                "replay_session_id": self._replay_session_id,
+                "replay_readonly": self._replay_readonly if self.mode == "replay" else None,
             }
 
     def get_telemetry_snapshot(self):
@@ -702,22 +1635,829 @@ class OBDBridge:
 
     def send_raw(self, cmd, delay=0.08):
         with self.lock:
-            if not self.sock:
+            if not self._is_connected():
                 return {"ok": False, "error": "Adaptador no conectado", "raw": ""}
             try:
-                res = self._raw_cmd(cmd.strip(), delay=delay)
-                return {"ok": True, "cmd": cmd.strip(), "raw": res}
+                res, parsed = self._transact_logged(cmd.strip(), delay=delay)
+                return {
+                    "ok": True,
+                    "cmd": cmd.strip(),
+                    "raw": res,
+                    "parsed": {
+                        "frames": [
+                            {
+                                "rx_id": f["rx_id"],
+                                "payload": f["payload"],
+                                "is_negative": f["is_negative"],
+                                "nrc": f["nrc"],
+                            }
+                            for f in parsed["frames"]
+                        ],
+                        "errors": parsed["errors"],
+                    },
+                }
             except Exception as e:
                 return {"ok": False, "error": str(e), "raw": ""}
 
+    def read_raw(self):
+        """Lee última trama o estado crudo disponible en modo demo o live."""
+        with self.lock:
+            if self.mode == "disconnected":
+                return {"ok": False, "error": "Adaptador no conectado", "raw": ""}
+            if self.mode == "demo":
+                raw, _ = self._transact_logged("010C", delay=0.01)
+                return {"ok": True, "raw": raw}
+            return self.send_raw("ATRV", delay=0.05)
+
     def send_batch(self, cmds, delay=0.06):
         with self.lock:
-            if not self.sock:
+            if not self._is_connected():
                 return {"ok": False, "error": "Adaptador no conectado", "results": {}}
             results = {}
             try:
                 for c in cmds:
-                    results[c] = self._raw_cmd(c.strip(), delay=delay)
+                    res, _ = self._transact_logged(c.strip(), delay=delay)
+                    results[c] = res
                 return {"ok": True, "results": results}
             except Exception as e:
                 return {"ok": False, "error": str(e), "results": results}
+
+    def discover_ecus(self, scan_mode="powertrain_11bit", bus_protocol=None, timeout_ms=400):
+        """Ejecuta descubrimiento seguro de módulos (solo lectura) y persiste nuevos módulos en SQLite."""
+        with self.lock:
+            if not self._is_connected():
+                return {"ok": False, "error": "Adaptador no conectado", "ecus": [], "raw_logs": []}
+
+            def _transact(cmd, t_ms):
+                raw, _ = self._transact_logged(cmd, delay=min(0.15, max(0.02, t_ms / 2000.0)))
+                return raw
+
+            res = engine_discover_ecus(
+                _transact,
+                scan_mode=scan_mode,
+                bus_protocol=bus_protocol,
+                timeout_ms=timeout_ms,
+            )
+
+            if self.mode == "demo":
+                self._demo_bus_protocol = "ATSP6"
+                self._demo_tx = "7DF"
+                self._demo_rx = ""
+                self._demo_cp = "18"
+                self._demo_iia = ""
+
+            persisted = []
+            if res.get("ok") and res.get("ecus") and self.vehicle_slug:
+                profile = self.db.resolve_vehicle_profile(self.vehicle_slug) or {}
+                existing_mods = profile.get("modules", [])
+                by_tx_rx = {(m["tx_id"], m["rx_id"]): m for m in existing_mods}
+                by_code = {m["code"]: m for m in existing_mods}
+
+                for ecu in res["ecus"]:
+                    tx_id = ecu["tx_id"]
+                    rx_id = ecu["rx_id"]
+                    existing_pair = by_tx_rx.get((tx_id, rx_id))
+                    if existing_pair and existing_pair.get("discovery_status") == "verified":
+                        continue
+
+                    code = ecu.get("suggested_code") or f"ECU_{tx_id}"
+                    if existing_pair:
+                        code = existing_pair["code"]
+                    elif code in by_code and by_code[code].get("tx_id") != tx_id:
+                        code = f"{code}_{tx_id}"
+
+                    bp = ecu.get("bus_protocol") or "ATSP6"
+                    can_baud = 250 if bp in ("ATSP8", "ATSP9") else (10 if bp in ("ATSP3", "ATSP4", "ATSP5") else 500)
+                    proto = ecu.get("protocol") or "uds_iso14229"
+                    session_cmd = "1081" if proto == "kwp2000_iso14230" else ("1003" if proto == "uds_iso14229" else None)
+
+                    saved = self.db.upsert_module(self.vehicle_slug, {
+                        "code": code,
+                        "name": (existing_pair or {}).get("name") or ecu.get("name") or f"Módulo {code}",
+                        "tx_id": tx_id,
+                        "rx_id": rx_id,
+                        "protocol": proto,
+                        "bus_protocol": bp,
+                        "session_cmd": (existing_pair or {}).get("session_cmd") or session_cmd,
+                        "keepalive_cmd": (existing_pair or {}).get("keepalive_cmd") or ("3E80" if proto == "uds_iso14229" else None),
+                        "discovery_status": "discovered",
+                        "can_baud": can_baud,
+                        "notes": (existing_pair or {}).get("notes") or f"Descubierto automáticamente ({res.get('scan_mode')}).",
+                    })
+                    persisted.append(saved)
+                    by_tx_rx[(tx_id, rx_id)] = saved
+                    by_code[saved["code"]] = saved
+
+                if persisted:
+                    self._reload_profile(self.vehicle_slug)
+
+            res["persisted_modules"] = persisted
+            res["session_id"] = self.active_session_id
+            return res
+
+    def exec_function(self, function_code=None, commands=None, module_code=None, vehicle_slug=None):
+        """
+        Ejecuta una función diagnóstica del catálogo del vehículo o una lista explícita de comandos,
+        cambiando al módulo CAN correspondiente y decodificando respuestas UDS / OBD-II.
+        """
+        with self.lock:
+            if not self._is_connected():
+                return {"ok": False, "error": "Adaptador no conectado"}
+
+            slug = vehicle_slug or self.vehicle_slug
+            profile = self.db.resolve_vehicle_profile(slug)
+            if not profile:
+                return {"ok": False, "error": f"Perfil '{slug}' no encontrado"}
+
+            func_def = None
+            if function_code:
+                for f in profile.get("functions", []):
+                    if f["code"] == function_code:
+                        func_def = f
+                        break
+                if not func_def:
+                    return {"ok": False, "error": f"Función '{function_code}' no encontrada en '{slug}'"}
+
+            target_module_code = module_code or (func_def["module_code"] if func_def else self.active_module_code)
+            mod_def = next((m for m in profile.get("modules", []) if m["code"] == target_module_code), None)
+
+            # Si es preset en vivo, actualizar watch_ids y retornar
+            if func_def and func_def.get("function_type") == "live_preset":
+                watch = func_def.get("watch_ids") or []
+                if watch:
+                    self.set_watch_ids(watch)
+                return {
+                    "ok": True,
+                    "function": func_def,
+                    "watch_ids": list(self.watch_ids),
+                    "results": [],
+                }
+
+            cmd_list = list(commands or (func_def.get("commands") if func_def else []) or [])
+            if not cmd_list:
+                return {"ok": False, "error": "No se especificaron comandos a ejecutar"}
+
+            switch_cmds = build_module_switch_cmds(mod_def)
+            tx_id = mod_def["tx_id"] if mod_def else None
+            rx_id = mod_def["rx_id"] if mod_def else None
+
+            switch_logs = []
+            for sc in switch_cmds:
+                raw_s, _ = self._transact_logged(
+                    sc, delay=0.05, module_code=target_module_code, tx_id=tx_id, rx_id=rx_id
+                )
+                switch_logs.append({"cmd": sc, "raw": raw_s})
+
+            signals_by_cmd = {}
+            for sig in profile.get("signals", []):
+                signals_by_cmd.setdefault(sig["command"].upper(), []).append(sig)
+
+            results = []
+            for cmd in cmd_list:
+                c_up = str(cmd).strip().upper()
+                raw, parsed = self._transact_logged(
+                    c_up, delay=0.08, module_code=target_module_code, tx_id=tx_id, rx_id=rx_id
+                )
+                decoded_items = []
+                # Intentar decodificar DTCs UDS 59 02, Readiness 41 01/41 41, Modo 06 y Modo 09 CVN/IPT
+                for frame in parsed["frames"]:
+                    if frame["is_negative"]:
+                        continue
+                    payload = frame["payload"]
+                    if len(payload) >= 3 and payload[0] == "59" and payload[1] == "02":
+                        decoded_items.append({
+                            "type": "uds_dtcs",
+                            "rx_id": frame["rx_id"],
+                            "data": decode_uds_dtcs(payload),
+                        })
+                    elif len(payload) >= 6 and payload[0] == "59" and payload[1] == "04":
+                        decoded_items.append({
+                            "type": "uds_snapshot",
+                            "rx_id": frame["rx_id"],
+                            "data": decode_uds_snapshot(payload, signal_catalog=profile.get("signals", [])),
+                        })
+                    elif len(payload) >= 6 and payload[0] == "59" and payload[1] == "06":
+                        decoded_items.append({
+                            "type": "uds_extended_data",
+                            "rx_id": frame["rx_id"],
+                            "data": decode_uds_extended_data(payload),
+                        })
+                    elif payload and payload[0] == "54":
+                        decoded_items.append({
+                            "type": "uds_clear_dtcs",
+                            "rx_id": frame["rx_id"],
+                            "data": {"ok": True, "message": "Memoria UDS borrada (54)"},
+                        })
+                    elif len(payload) >= 6 and payload[0] == "41" and payload[1] in ("01", "41"):
+                        decoded_items.append({
+                            "type": "im_readiness",
+                            "rx_id": frame["rx_id"],
+                            "pid": f"01{payload[1]}",
+                            "data": decode_im_readiness(payload[2:]),
+                        })
+                    elif len(payload) >= 2 and payload[0] == "46":
+                        decoded_items.append({
+                            "type": "mode06",
+                            "rx_id": frame["rx_id"],
+                            "data": decode_mode06_results(payload),
+                        })
+                    elif len(payload) >= 6 and payload[0] == "49" and payload[1] == "06":
+                        decoded_items.append({
+                            "type": "mode09_cvn",
+                            "rx_id": frame["rx_id"],
+                            "data": decode_mode09_cvn(payload),
+                        })
+                    elif len(payload) >= 5 and payload[0] == "49" and payload[1] == "08":
+                        decoded_items.append({
+                            "type": "mode09_ipt",
+                            "rx_id": frame["rx_id"],
+                            "data": decode_mode09_ipt(payload),
+                        })
+
+                # Intentar decodificar señales declarativas asociadas al comando
+                for sig in signals_by_cmd.get(c_up, []):
+                    pref = sig.get("response_prefix")
+                    data_bytes, frame_or_nrc, _ = extract_response_payload(raw, pref)
+                    if data_bytes:
+                        val = decode_signal(sig, data_bytes, raw_text=raw)
+                        if val is not None:
+                            decoded_items.append({
+                                "type": "signal",
+                                "signal_key": sig["signal_key"],
+                                "name": sig["name"],
+                                "value": val,
+                                "unit": sig.get("unit", ""),
+                                "validation_status": sig.get("validation_status", "unverified"),
+                            })
+
+                results.append({
+                    "cmd": c_up,
+                    "raw": raw,
+                    "frames": [
+                        {
+                            "rx_id": f["rx_id"],
+                            "payload": f["payload"],
+                            "is_negative": f["is_negative"],
+                            "nrc": f["nrc"],
+                        }
+                        for f in parsed["frames"]
+                    ],
+                    "errors": parsed["errors"],
+                    "decoded": decoded_items,
+                })
+
+            # Restaurar direccionamiento funcional por defecto para el poller OBD-II
+            for rst in ("ATSH 7DF", "ATCRA"):
+                self._transact_logged(rst, delay=0.03)
+
+            return {
+                "ok": True,
+                "vehicle_slug": slug,
+                "module": mod_def,
+                "function": func_def,
+                "switch_logs": switch_logs,
+                "results": results,
+                "session_id": self.active_session_id,
+            }
+
+    def read_readiness(self, include_mode06=True, include_mode09=True, vehicle_slug=None):
+        """
+        Ejecuta lectura SAE J1979 completa: Readiness I/M (0101 / 0141), Tipo de Combustible (0151),
+        Historial post-borrado (0121, 0130, 0131, 014D, 014E), Modo 06 (0600/06xx) y Modo 09 (0906/0908),
+        registrando todas las transacciones crudas en SQLite.
+        """
+        with self.lock:
+            if not self._is_connected():
+                return {"ok": False, "error": "Adaptador no conectado"}
+
+            slug = vehicle_slug or self.vehicle_slug
+            profile = self.db.resolve_vehicle_profile(slug) or self._profile or {}
+            sig_defs = {s["signal_key"]: s for s in profile.get("signals", [])}
+
+            for rst in ("ATH1", "ATCAF1", "ATSH 7DF", "ATCRA"):
+                self._transact_logged(rst, delay=0.04, module_code="ECM", tx_id="7DF")
+
+            def query_pid(cmd, resp_prefix=None):
+                raw, parsed = self._transact_logged(cmd, delay=0.1, module_code="ECM", tx_id="7DF")
+                data_bytes, _, _ = extract_response_payload(raw, resp_prefix) if resp_prefix else ([], None, parsed)
+                return raw, parsed, data_bytes
+
+            _, _, b0101 = query_pid("0101", "4101")
+            _, _, b0141 = query_pid("0141", "4141")
+            readiness = decode_im_readiness(b0101, b0141 if b0141 else None)
+
+            _, _, b0151 = query_pid("0151", "4151")
+            fuel_type = None
+            fuel_type_code = None
+            if b0151:
+                fuel_type_code = int(b0151[0], 16)
+                sig_51 = sig_defs.get("0151") or {"bix": 0, "bit_len": 8, "min_bytes": 1}
+                fuel_type = decode_signal(sig_51, b0151)
+
+            history_cmds = (
+                ("0121", "4121", "dist_mil_km"),
+                ("0130", "4130", "warmups_since_clear"),
+                ("0131", "4131", "dist_since_clear_km"),
+                ("014D", "414D", "time_mil_min"),
+                ("014E", "414E", "time_since_clear_min"),
+            )
+            post_clear_history = {}
+            for cmd, pref, field_name in history_cmds:
+                _, _, db_bytes = query_pid(cmd, pref)
+                val = None
+                if db_bytes:
+                    s_def = sig_defs.get(cmd) or {"bix": 0, "bit_len": 16 if len(db_bytes) >= 2 else 8, "min_bytes": 1}
+                    val = decode_signal(s_def, db_bytes)
+                post_clear_history[cmd] = val
+                post_clear_history[field_name] = val
+
+            mode06_supported_mids = []
+            mode06_results = []
+            if include_mode06:
+                _, p_0600, _ = query_pid("0600")
+                for fr in p_0600["frames"]:
+                    if not fr["is_negative"] and fr["payload"] and fr["payload"][0] == "46":
+                        d06 = decode_mode06_results(fr["payload"])
+                        mode06_supported_mids.extend(d06.get("supported_mids", []))
+
+                mid_cmds = [f"06{m}" for m in mode06_supported_mids[:6]] if mode06_supported_mids else ["0601", "0602"]
+                for mcmd in mid_cmds:
+                    _, p_mid, _ = query_pid(mcmd)
+                    for fr in p_mid["frames"]:
+                        if not fr["is_negative"] and fr["payload"] and fr["payload"][0] == "46":
+                            d_mid = decode_mode06_results(fr["payload"])
+                            mode06_results.extend(d_mid.get("results", []))
+
+            mode09_cvn = []
+            mode09_ipt = []
+            if include_mode09:
+                _, p_0906, _ = query_pid("0906")
+                for fr in p_0906["frames"]:
+                    if not fr["is_negative"] and len(fr["payload"]) >= 6 and fr["payload"][:2] == ["49", "06"]:
+                        d_cvn = decode_mode09_cvn(fr["payload"])
+                        mode09_cvn.extend(d_cvn.get("cvns", []))
+
+                _, p_0908, _ = query_pid("0908")
+                for fr in p_0908["frames"]:
+                    if not fr["is_negative"] and len(fr["payload"]) >= 5 and fr["payload"][:2] == ["49", "08"]:
+                        d_ipt = decode_mode09_ipt(fr["payload"])
+                        mode09_ipt = d_ipt.get("counters", [])
+                        break
+
+            return {
+                "ok": True,
+                "vehicle_slug": slug,
+                "session_id": self.active_session_id,
+                "readiness": readiness,
+                "mil_on": readiness.get("mil_on", False),
+                "dtc_count": readiness.get("dtc_count", 0),
+                "ignition_type": readiness.get("ignition_type", "spark"),
+                "fuel_type": fuel_type,
+                "fuel_type_code": fuel_type_code,
+                "post_clear_history": post_clear_history,
+                "mode06": {
+                    "supported_mids": mode06_supported_mids,
+                    "results": mode06_results,
+                },
+                "mode09": {
+                    "cvns": mode09_cvn,
+                    "ipt_counters": mode09_ipt,
+                },
+            }
+
+    def _resolve_target_module(self, module_code=None, vehicle_slug=None):
+        slug = vehicle_slug or self.vehicle_slug
+        profile = self.db.resolve_vehicle_profile(slug)
+        if not profile:
+            return slug, None, None, f"Perfil '{slug}' no encontrado"
+        target_code = str(module_code or self.active_module_code or "ECM").strip().upper()
+        mod_def = next((m for m in profile.get("modules", []) if m["code"] == target_code), None)
+        if module_code and not mod_def:
+            return slug, profile, None, f"Módulo '{target_code}' no encontrado en '{slug}'"
+        return slug, profile, mod_def, None
+
+    def _restore_functional_bus(self, mod_def=None):
+        bp = str((mod_def or {}).get("bus_protocol") or "").upper()
+        tx = str((mod_def or {}).get("tx_id") or "").upper()
+        if bp in ("ATSP7", "ATSP9") or len(tx) == 8:
+            cmds = ("ATSP6", "ATSH 7DF", "ATAR")
+        else:
+            cmds = ("ATSH 7DF", "ATAR")
+        for rst in cmds:
+            self._transact_logged(rst, delay=0.02)
+        if self.mode == "demo":
+            self._demo_bus_protocol = "ATSP6"
+            self._demo_tx = "7DF"
+            self._demo_rx = ""
+            self._demo_cp = "18"
+            self._demo_iia = ""
+            self._demo_session = "01"
+
+    def read_ecu_ident_sheet(self, module_code=None, did_list=None, session_cmd=None, vehicle_slug=None):
+        """Lee la Ficha completa de Identificación ISO 14229 (F180..F19E) del módulo indicado."""
+        with self.lock:
+            if not self._is_connected():
+                return {"ok": False, "error": "Adaptador no conectado"}
+
+            slug, _, mod_def, err = self._resolve_target_module(module_code, vehicle_slug)
+            if err:
+                return {"ok": False, "error": err}
+
+            target_code = (mod_def or {}).get("code") or str(module_code or "ECM").upper()
+            tx_id = (mod_def or {}).get("tx_id")
+            rx_id = (mod_def or {}).get("rx_id")
+
+            def _transact(cmd, t_ms=400):
+                delay = 0.01 if self.mode in ("demo", "replay") else min(0.15, max(0.03, t_ms / 2500.0))
+                raw, _ = self._transact_logged(
+                    cmd, delay=delay, module_code=target_code, tx_id=tx_id, rx_id=rx_id
+                )
+                return raw
+
+            try:
+                res = engine_read_ecu_ident_sheet(
+                    _transact,
+                    mod_def,
+                    did_list=did_list,
+                    session_cmd=session_cmd,
+                )
+            finally:
+                self._restore_functional_bus(mod_def)
+
+            res["vehicle_slug"] = slug
+            res["module"] = mod_def
+            res["session_id"] = self.active_session_id
+            return res
+
+    def read_module_dtcs(self, module_code=None, include_details=True, vehicle_slug=None):
+        """Lee DTCs UDS de un módulo (19 02 AF) y opcionalmente Snapshot (19 04) + Extended Data (19 06)."""
+        with self.lock:
+            if not self._is_connected():
+                return {"ok": False, "error": "Adaptador no conectado"}
+
+            slug, profile, mod_def, err = self._resolve_target_module(module_code, vehicle_slug)
+            if err:
+                return {"ok": False, "error": err}
+
+            target_code = (mod_def or {}).get("code") or str(module_code or "ECM").upper()
+            tx_id = (mod_def or {}).get("tx_id")
+            rx_id = (mod_def or {}).get("rx_id")
+            proto = str((mod_def or {}).get("protocol") or "uds_iso14229").lower()
+            signals = profile.get("signals", []) if profile else []
+
+            switch_logs = []
+            raw_logs = []
+            try:
+                for sc in build_module_switch_cmds(mod_def):
+                    raw_s, _ = self._transact_logged(
+                        sc, delay=0.04, module_code=target_code, tx_id=tx_id, rx_id=rx_id
+                    )
+                    switch_logs.append({"cmd": sc, "raw": raw_s})
+
+                if proto in ("obd2_j1979", "kwp2000_iso14230"):
+                    dtcs = []
+                    for cmd, resp_mode in (("03", "43"), ("07", "47"), ("0A", "4A")):
+                        raw, parsed = self._transact_logged(
+                            cmd, delay=0.08, module_code=target_code, tx_id=tx_id, rx_id=rx_id
+                        )
+                        raw_logs.append({"cmd": cmd, "raw": raw})
+                        for fr in parsed["frames"]:
+                            if fr["is_negative"] or not fr["payload"] or fr["payload"][0] != resp_mode:
+                                continue
+                            p = fr["payload"][1:]
+                            if len(p) % 2 != 0:
+                                p = p[1:]
+                            for i in range(0, len(p) - 1, 2):
+                                code = decode_dtc_pair(p[i], p[i + 1])
+                                if code:
+                                    dtcs.append({
+                                        "code": code,
+                                        "full_code": code,
+                                        "mode_cmd": cmd,
+                                        "description": describe_dtc(code),
+                                    })
+                    return {
+                        "ok": True,
+                        "vehicle_slug": slug,
+                        "module": mod_def,
+                        "protocol": proto,
+                        "availability_mask": None,
+                        "dtcs": dtcs,
+                        "switch_logs": switch_logs,
+                        "raw_logs": raw_logs,
+                        "session_id": self.active_session_id,
+                    }
+
+                raw_1902, parsed_1902 = self._transact_logged(
+                    "1902AF", delay=0.1, module_code=target_code, tx_id=tx_id, rx_id=rx_id
+                )
+                raw_logs.append({"cmd": "1902AF", "raw": raw_1902})
+
+                neg_1902 = next((f for f in parsed_1902["frames"] if f["is_negative"] and f["nrc"]), None)
+                pos_1902 = next(
+                    (f for f in parsed_1902["frames"] if not f["is_negative"] and len(f["payload"]) >= 3 and f["payload"][:2] == ["59", "02"]),
+                    None,
+                )
+                if not pos_1902:
+                    err_msg = (
+                        f"NRC 0x{neg_1902['nrc']['nrc']}: {neg_1902['nrc']['description']}"
+                        if neg_1902
+                        else f"Sin respuesta 59 02 ({raw_1902 or 'NO DATA'})"
+                    )
+                    return {
+                        "ok": False,
+                        "vehicle_slug": slug,
+                        "module": mod_def,
+                        "protocol": proto,
+                        "error": err_msg,
+                        "nrc": neg_1902["nrc"] if neg_1902 else None,
+                        "dtcs": [],
+                        "switch_logs": switch_logs,
+                        "raw_logs": raw_logs,
+                        "session_id": self.active_session_id,
+                    }
+
+                decoded_dtcs = decode_uds_dtcs(pos_1902["payload"])
+                dtcs = decoded_dtcs.get("dtcs", [])
+
+                if include_details and dtcs:
+                    for dtc in dtcs[:10]:
+                        dtc_hex = dtc.get("dtc_bytes_hex")
+                        if not dtc_hex:
+                            continue
+                        # 19 04 <DTC> FF (Snapshot)
+                        cmd_snap = f"1904{dtc_hex}FF"
+                        raw_snap, p_snap = self._transact_logged(
+                            cmd_snap, delay=0.08, module_code=target_code, tx_id=tx_id, rx_id=rx_id
+                        )
+                        raw_logs.append({"cmd": cmd_snap, "raw": raw_snap})
+                        pos_snap = next(
+                            (f for f in p_snap["frames"] if not f["is_negative"] and len(f["payload"]) >= 6 and f["payload"][:2] == ["59", "04"]),
+                            None,
+                        )
+                        neg_snap = next((f for f in p_snap["frames"] if f["is_negative"] and f["nrc"]), None)
+                        if pos_snap:
+                            dtc["snapshot"] = decode_uds_snapshot(pos_snap["payload"], signal_catalog=signals)
+                        elif neg_snap:
+                            dtc["snapshot"] = {"ok": False, "nrc": neg_snap["nrc"], "error": neg_snap["nrc"]["description"], "records": []}
+                        else:
+                            dtc["snapshot"] = {"ok": False, "error": raw_snap or "NO DATA", "records": []}
+
+                        # 19 06 <DTC> FF (Extended Data)
+                        cmd_ext = f"1906{dtc_hex}FF"
+                        raw_ext, p_ext = self._transact_logged(
+                            cmd_ext, delay=0.08, module_code=target_code, tx_id=tx_id, rx_id=rx_id
+                        )
+                        raw_logs.append({"cmd": cmd_ext, "raw": raw_ext})
+                        pos_ext = next(
+                            (f for f in p_ext["frames"] if not f["is_negative"] and len(f["payload"]) >= 6 and f["payload"][:2] == ["59", "06"]),
+                            None,
+                        )
+                        neg_ext = next((f for f in p_ext["frames"] if f["is_negative"] and f["nrc"]), None)
+                        if pos_ext:
+                            dtc["extended_data"] = decode_uds_extended_data(pos_ext["payload"])
+                        elif neg_ext:
+                            dtc["extended_data"] = {"ok": False, "nrc": neg_ext["nrc"], "error": neg_ext["nrc"]["description"], "records": []}
+                        else:
+                            dtc["extended_data"] = {"ok": False, "error": raw_ext or "NO DATA", "records": []}
+
+                return {
+                    "ok": True,
+                    "vehicle_slug": slug,
+                    "module": mod_def,
+                    "protocol": proto,
+                    "availability_mask": decoded_dtcs.get("availability_mask"),
+                    "dtcs": dtcs,
+                    "switch_logs": switch_logs,
+                    "raw_logs": raw_logs,
+                    "session_id": self.active_session_id,
+                }
+            finally:
+                self._restore_functional_bus(mod_def)
+
+    def clear_module_dtcs(self, module_code=None, force=False, vehicle_slug=None):
+        """Ejecuta borrado UDS `14 FF FF FF` en un módulo específico, aplicando guardia KOEO (010C RPM == 0)."""
+        with self.lock:
+            if not self._is_connected():
+                return {"ok": False, "error": "Adaptador no conectado"}
+            if self.mode == "replay":
+                return {"ok": False, "error": "Modo Replay (solo lectura): no se pueden borrar DTCs UDS."}
+
+            slug, _, mod_def, err = self._resolve_target_module(module_code, vehicle_slug)
+            if err:
+                return {"ok": False, "error": err}
+
+            target_code = (mod_def or {}).get("code") or str(module_code or "ECM").upper()
+            tx_id = (mod_def or {}).get("tx_id")
+            rx_id = (mod_def or {}).get("rx_id")
+
+            # Verificar RPM (010C) antes de borrar salvo force=True
+            for rst in ("ATSH 7DF", "ATAR"):
+                self._transact_logged(rst, delay=0.02)
+            raw_rpm, _ = self._transact_logged("010C", delay=0.08, module_code="ECM", tx_id="7DF")
+            d_rpm = extract_data_bytes(raw_rpm, "41", "0C")
+            rpm = round((int(d_rpm[0], 16) * 256 + int(d_rpm[1], 16)) / 4.0) if len(d_rpm) >= 2 else 0
+            if rpm > 0 and not force:
+                return {
+                    "ok": False,
+                    "koeo_warning": True,
+                    "rpm": rpm,
+                    "vehicle_slug": slug,
+                    "module": mod_def,
+                    "module_code": target_code,
+                    "error": (
+                        f"El motor está en marcha ({rpm} RPM). El borrado UDS (14 FF FF FF) en {target_code} "
+                        "exige contacto ON con motor APAGADO (0 RPM, KOEO)."
+                    ),
+                }
+
+            switch_logs = []
+            try:
+                for sc in build_module_switch_cmds(mod_def):
+                    raw_s, _ = self._transact_logged(
+                        sc, delay=0.04, module_code=target_code, tx_id=tx_id, rx_id=rx_id
+                    )
+                    switch_logs.append({"cmd": sc, "raw": raw_s})
+
+                raw_clr, parsed_clr = self._transact_logged(
+                    "14FFFFFF", delay=0.25, module_code=target_code, tx_id=tx_id, rx_id=rx_id
+                )
+                pos_clr = next(
+                    (f for f in parsed_clr["frames"] if not f["is_negative"] and f["payload"] and f["payload"][0] == "54"),
+                    None,
+                )
+                neg_clr = next((f for f in parsed_clr["frames"] if f["is_negative"] and f["nrc"]), None)
+                if pos_clr:
+                    return {
+                        "ok": True,
+                        "vehicle_slug": slug,
+                        "module": mod_def,
+                        "module_code": target_code,
+                        "rpm": rpm,
+                        "raw": raw_clr,
+                        "switch_logs": switch_logs,
+                        "message": f"Memoria de fallas borrada en {target_code} (Respuesta 54).",
+                        "session_id": self.active_session_id,
+                    }
+                if neg_clr:
+                    nrc = neg_clr["nrc"]
+                    return {
+                        "ok": False,
+                        "vehicle_slug": slug,
+                        "module": mod_def,
+                        "module_code": target_code,
+                        "rpm": rpm,
+                        "raw": raw_clr,
+                        "nrc": nrc,
+                        "switch_logs": switch_logs,
+                        "error": f"NRC 0x{nrc['nrc']} en {target_code}: {nrc['description']}",
+                        "session_id": self.active_session_id,
+                    }
+                return {
+                    "ok": False,
+                    "vehicle_slug": slug,
+                    "module": mod_def,
+                    "module_code": target_code,
+                    "rpm": rpm,
+                    "raw": raw_clr,
+                    "switch_logs": switch_logs,
+                    "error": f"El módulo {target_code} respondió '{raw_clr or 'sin respuesta'}' (se esperaba 54).",
+                    "session_id": self.active_session_id,
+                }
+            finally:
+                self._restore_functional_bus(mod_def)
+
+    def sweep_dids(
+        self,
+        module_code=None,
+        start_did="F180",
+        end_did="F19F",
+        delay_ms=40,
+        max_count=256,
+        session_cmd=None,
+        save_to_catalog=False,
+        vehicle_slug=None,
+    ):
+        """Ejecuta barrido controlado read-only `22 xxxx` y opcionalmente guarda hits en SQLite."""
+        with self.lock:
+            if not self._is_connected():
+                return {"ok": False, "error": "Adaptador no conectado", "hits": [], "nrc_responses": []}
+
+            slug, _, mod_def, err = self._resolve_target_module(module_code, vehicle_slug)
+            if err:
+                return {"ok": False, "error": err, "hits": [], "nrc_responses": []}
+
+            target_code = (mod_def or {}).get("code") or str(module_code or "ECM").upper()
+            tx_id = (mod_def or {}).get("tx_id")
+            rx_id = (mod_def or {}).get("rx_id")
+
+            def _transact(cmd, t_ms=400):
+                delay = 0.005 if self.mode in ("demo", "replay") else min(0.12, max(0.02, t_ms / 3000.0))
+                raw, _ = self._transact_logged(
+                    cmd, delay=delay, module_code=target_code, tx_id=tx_id, rx_id=rx_id
+                )
+                return raw
+
+            try:
+                res = engine_sweep_uds_dids(
+                    _transact,
+                    mod_def,
+                    start_did=start_did,
+                    end_did=end_did,
+                    delay_ms=delay_ms,
+                    max_count=max_count,
+                    session_cmd=session_cmd,
+                )
+            finally:
+                self._restore_functional_bus(mod_def)
+
+            if res.get("ok") and save_to_catalog and res.get("hits"):
+                saved = self.db.record_captured_dids(slug, target_code, res["hits"])
+                res["saved_catalog"] = saved
+                if slug == self.vehicle_slug:
+                    self._reload_profile(slug)
+
+            res["vehicle_slug"] = slug
+            res["module"] = mod_def
+            res["module_code"] = target_code
+            res["session_id"] = self.active_session_id
+            return res
+
+    def auto_detect_vehicle(self, apply_profile=True):
+        """
+        Lee VIN (`0902` / `22F190`), Fuel Type (`0151`) y tipo de encendido (`0101`),
+        resuelve el mejor perfil de vehículo y opcionalmente lo activa en SQLite.
+        """
+        with self.lock:
+            if not self._is_connected():
+                return {"ok": False, "error": "Adaptador no conectado"}
+
+            for rst in ("ATH1", "ATCAF1", "ATSH 7DF", "ATAR"):
+                self._transact_logged(rst, delay=0.03, module_code="ECM", tx_id="7DF")
+
+            vin = None
+            _, parsed_0902 = self._transact_logged("0902", delay=0.1, module_code="ECM", tx_id="7DF")
+            vin = _decode_vin_from_frames(parsed_0902)
+
+            if not vin:
+                self._transact_logged("ATSH 7E0", delay=0.03, module_code="ECM", tx_id="7E0")
+                _, parsed_f190 = self._transact_logged("22F190", delay=0.1, module_code="ECM", tx_id="7E0")
+                vin = _decode_vin_from_frames(parsed_f190)
+                for rst in ("ATSH 7DF", "ATAR"):
+                    self._transact_logged(rst, delay=0.03, module_code="ECM", tx_id="7DF")
+
+            if not vin and self.mode == "replay" and self._replay_session_id:
+                sess = self.db.get_session(self._replay_session_id)
+                if sess and sess.get("vin"):
+                    vin = sess["vin"]
+
+            raw_51, _ = self._transact_logged("0151", delay=0.08, module_code="ECM", tx_id="7DF")
+            b0151, _, _ = extract_response_payload(raw_51, "4151")
+            fuel_type_code = int(b0151[0], 16) if b0151 else None
+
+            raw_01, _ = self._transact_logged("0101", delay=0.08, module_code="ECM", tx_id="7DF")
+            b0101, _, _ = extract_response_payload(raw_01, "4101")
+            ignition_type = None
+            if len(b0101) >= 4:
+                rd = decode_im_readiness(b0101)
+                if rd.get("ok"):
+                    ignition_type = rd.get("ignition_type")
+
+            profiles = self.db.list_vehicles()
+            match = match_vehicle_profile(
+                profiles,
+                vin=vin,
+                fuel_type_code=fuel_type_code,
+                ignition_type=ignition_type,
+                supported_pids=self.supported_ids,
+            )
+            matched_slug = match["slug"]
+
+            if self.active_session_id and vin and not (self.mode == "replay" and self._replay_readonly):
+                try:
+                    self.db.update_session_vin(
+                        self.active_session_id,
+                        vin,
+                        vehicle_slug=matched_slug if apply_profile else None,
+                    )
+                except Exception:
+                    pass
+
+            applied = False
+            if apply_profile and matched_slug:
+                ok_set, _ = self.set_vehicle(matched_slug)
+                applied = bool(ok_set)
+
+            return {
+                "ok": True,
+                "vin": vin,
+                "fuel_type_code": fuel_type_code,
+                "ignition_type": ignition_type,
+                "matched_slug": matched_slug,
+                "confidence": match["confidence"],
+                "reason": match["reason"],
+                "matched_pattern": match.get("matched_pattern"),
+                "applied": applied,
+                "vehicle": self._profile if applied else self.db.resolve_vehicle_profile(matched_slug),
+                "session_id": self.active_session_id,
+            }

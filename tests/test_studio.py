@@ -1,0 +1,1641 @@
+"""
+Suite de pruebas unitarias e integración para OBD2 Studio (stdlib unittest).
+Verifica paridad de decodificadores, motor ISO-TP/UDS, SQLite multi-vehículo y API REST.
+"""
+
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from http.server import ThreadingHTTPServer
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from db import StudioDB
+from obd_bridge import OBDBridge
+from pid_catalog import CATALOG_BY_ID, SENSOR_CATALOG, extract_data_bytes
+from protocol_engine import (
+    BUS_PROTOCOLS,
+    ISO14229_IDENT_DIDS,
+    NRC_DESCRIPTIONS,
+    build_module_switch_cmds,
+    decode_im_readiness,
+    decode_mode06_results,
+    decode_mode09_cvn,
+    decode_mode09_ipt,
+    decode_signal,
+    decode_uds_dtcs,
+    decode_uds_extended_data,
+    decode_uds_snapshot,
+    describe_nrc,
+    discover_ecus,
+    match_vehicle_profile,
+    parse_elm_frames,
+    read_ecu_ident_sheet,
+    sweep_uds_dids,
+)
+from server import StudioHandler
+
+
+def _http_json(url, method="GET", payload=None):
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json"} if payload is not None else {}
+    req = Request(url, data=data, headers=headers, method=method)
+    try:
+        with urlopen(req, timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except HTTPError as err:
+        return err.code, json.loads(err.read().decode("utf-8"))
+
+
+class TestDecoderParity(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp.name, "test_parity.db")
+        self.db = StudioDB(db_path=self.db_path)
+        self.db.seed_defaults(custom_views_path=os.path.join(self.tmp.name, "no_views.json"))
+        self.profile = self.db.resolve_vehicle_profile("generic_obd2")
+        self.signals_by_key = {s["signal_key"]: s for s in self.profile["signals"]}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_all_38_sae_decoders_parity(self):
+        self.assertEqual(len(SENSOR_CATALOG), 38)
+        self.assertEqual(len(self.signals_by_key), 43)
+
+        # Casos de prueba por sensor (varias muestras por tipo para cubrir bordes)
+        sample_vectors = {
+            "0105": [["00"], ["5A"], ["FF"]],
+            "0167": [["03", "58"], ["03", "82"]],
+            "015C": [["00"], ["7A"]],
+            "016B": [["01", "80"], ["03", "00", "96"], ["01", "FF", "FF", "AA"]],
+            "010F": [["00"], ["43"]],
+            "0168": [["01", "45"]],
+            "0177": [["01", "4B"], ["03", "00", "55"]],
+            "0175": [["01", "C8"], ["02", "FF", "D2"]],
+            "0146": [["3D"]],
+            "010B": [["64"], ["D2"]],
+            "0133": [["64"]],
+            "0170_CMD": [["03", "0D", "80"], ["03", "1E", "00"]],
+            "0170_ACT": [["03", "0D", "80", "0C", "A0", "00"]],
+            "0171": [["01", "1B", "58"], ["01", "9C", "40"], ["01", "00", "FA"]],
+            "0110": [["03", "52"], ["1A", "2B"]],
+            "012C": [["00"], ["5A"], ["FF"]],
+            "012D": [["00"], ["80"], ["85"], ["FF"]],
+            "0111": [["20"], ["D7"]],
+            "014C": [["80"]],
+            "0142": [["37", "78"], ["30", "D4"]],
+            "012F": [["A3"]],
+            "011F": [["00", "78"], ["12", "34"]],
+            "0121": [["00", "00"], ["00", "2A"]],
+            "0131": [["00", "0C"]],
+            "010C": [["0C", "80"], ["1F", "40"], ["00", "00"]],
+            "010D": [["00"], ["52"]],
+            "0104": [["2C"], ["D7"]],
+            "0149": [["30"]],
+            "0123": [["0A", "8C"], ["46", "50"]],
+            "015E": [["00", "12"], ["00", "64"]],
+            "0162": [["7D"], ["9E"], ["50"]],
+            "0163": [["01", "A4"]],
+            "017A": [["01", "00", "22"], ["01", "01", "40"]],
+            "017C_IN": [["03", "05", "AA"], ["03", "0F", "00"]],
+            "017C_OUT": [["03", "05", "AA", "05", "28"]],
+            "018C": [["FF"] * 9 + ["81", "B0"]],
+            "0178": [["01", "07", "08"]],
+        }
+
+        for cat_item in SENSOR_CATALOG:
+            sid = cat_item["id"]
+            sig_def = self.signals_by_key[sid]
+            self.assertEqual(sig_def["validation_status"], "verified")
+            self.assertEqual(sig_def["source"], "sae_j1979")
+
+            if sid == "ATRV":
+                self.assertEqual(decode_signal(sig_def, [], raw_text="14.2V"), 14.2)
+                continue
+
+            vectors = sample_vectors[sid]
+            for vec in vectors:
+                expected = cat_item["decoder"](vec)
+                actual = decode_signal(sig_def, vec)
+                self.assertEqual(
+                    actual,
+                    expected,
+                    msg=f"Paridad fallida en {sid} con bytes {vec}: {actual} != {expected}",
+                )
+
+    def test_extract_data_bytes_preserves_0x41_payload(self):
+        self.assertEqual(
+            extract_data_bytes("41 05 41 00 00 00 00", "41", "05"),
+            ["41", "00", "00", "00", "00"],
+        )
+        self.assertEqual(
+            extract_data_bytes("41 0C 41 00", "41", "0C"),
+            ["41", "00"],
+        )
+        rpm_bytes = extract_data_bytes("7E8 04 41 0C 41 00", "41", "0C")
+        self.assertEqual(rpm_bytes, ["41", "00"])
+        self.assertEqual(CATALOG_BY_ID["010C"]["decoder"](rpm_bytes), 4160.0)
+
+
+class TestProtocolEngine(unittest.TestCase):
+    def test_ath1_interleaved_isotp_reassembly_7e8_vs_7e9(self):
+        raw = "\n".join([
+            "7E8 10 14 62 F1 90 4B 50 41",
+            "7E9 03 7F 22 31 00 00 00 00",
+            "7E8 21 32 30 32 32 4D 55 53",
+            "7E8 22 53 4F 44 32 32 30 31",
+        ])
+        parsed = parse_elm_frames(raw)
+        self.assertIn("7E8", parsed["by_rx_id"])
+        self.assertIn("7E9", parsed["by_rx_id"])
+
+        f_7e8 = parsed["by_rx_id"]["7E8"]
+        self.assertTrue(f_7e8["isotp_valid"])
+        self.assertFalse(f_7e8["is_negative"])
+        self.assertEqual(len(f_7e8["payload"]), 20)
+        vin = bytes.fromhex("".join(f_7e8["payload"][3:])).decode("ascii")
+        self.assertEqual(vin, "KPA2022MUSSOD2201")
+
+        f_7e9 = parsed["by_rx_id"]["7E9"]
+        self.assertTrue(f_7e9["is_negative"])
+        self.assertEqual(f_7e9["nrc"]["request_sid"], "22")
+        self.assertEqual(f_7e9["nrc"]["nrc"], "31")
+        self.assertIn("fuera de rango", f_7e9["nrc"]["description"].lower())
+
+    def test_ath1_29bit_and_ath0_indexed_lines(self):
+        raw_29 = "18DAF110 04 41 0C 0C 80 00 00 00"
+        p29 = parse_elm_frames(raw_29)
+        self.assertIn("18DAF110", p29["by_rx_id"])
+        self.assertEqual(p29["by_rx_id"]["18DAF110"]["payload"], ["41", "0C", "0C", "80"])
+
+        raw_ath0 = "014\n0: 62 F1 90 4B 50 41\n1: 32 30 32 32 4D 55 53\n2: 53 4F 44 32 32 30 31"
+        p0 = parse_elm_frames(raw_ath0)
+        self.assertEqual(len(p0["frames"]), 1)
+        self.assertEqual(len(p0["frames"][0]["payload"]), 20)
+        self.assertTrue(p0["frames"][0]["isotp_valid"])
+
+    def test_nrc_descriptions(self):
+        self.assertIn(0x31, NRC_DESCRIPTIONS)
+        self.assertIn(0x78, NRC_DESCRIPTIONS)
+        self.assertIn("pendiente", describe_nrc("78").lower())
+
+    def test_decode_uds_dtcs(self):
+        # 59 02 AF + P0299 (02 99 FTB=00 status=2F) + U0100 (C1 00 FTB=87 status=09)
+        payload = ["59", "02", "AF", "02", "99", "00", "2F", "C1", "00", "87", "09"]
+        res = decode_uds_dtcs(payload)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["availability_mask"], "AF")
+        self.assertEqual(len(res["dtcs"]), 2)
+        self.assertEqual(res["dtcs"][0]["code"], "P0299")
+        self.assertTrue(res["dtcs"][0]["status_flags"]["confirmed"])
+        self.assertEqual(res["dtcs"][1]["code"], "U0100")
+        self.assertEqual(res["dtcs"][1]["ftb"], "87")
+
+    def test_endian_signed_bit_and_enum_decoding(self):
+        # Little-endian signed 16-bit: 0xFC18 in little endian is [0x18, 0xFC] -> -1000
+        sig_le = {"bix": 0, "bit_len": 16, "endian": "little", "signed": True, "mul": 0.1, "round_digits": 1}
+        self.assertEqual(decode_signal(sig_le, ["18", "FC"]), -100.0)
+
+        # Big-endian signed 16-bit: 0xFF9C -> -100
+        sig_be = {"bix": 0, "bit_len": 16, "endian": "big", "signed": True, "mul": 1.0, "div": 1.0}
+        self.assertEqual(decode_signal(sig_be, ["FF", "9C"]), -100)
+
+        # Enum map
+        sig_enum = {"bix": 0, "bit_len": 8, "enum_map": {"0": "OFF", "1": "REGEN_ACTIVE"}}
+        self.assertEqual(decode_signal(sig_enum, ["01"]), "REGEN_ACTIVE")
+
+        # Sub-byte bitfield (bits 4..7 of byte 0 = 0x5)
+        sig_bits = {"bix": 4, "bit_len": 4, "endian": "big", "signed": False}
+        self.assertEqual(decode_signal(sig_bits, ["A5"]), 5)
+
+    def test_module_switch_and_discover_ecus(self):
+        self.assertIn("ATSP6", BUS_PROTOCOLS)
+        self.assertIn("ATSP7", BUS_PROTOCOLS)
+        self.assertIn("ATSP5", BUS_PROTOCOLS)
+
+        cmds_11 = build_module_switch_cmds({
+            "tx_id": "7E0",
+            "rx_id": "7E8",
+            "session_cmd": "1003",
+        })
+        self.assertEqual(cmds_11, ["ATSP6", "ATH1", "ATAL", "ATCAF1", "ATSH 7E0", "ATCRA 7E8", "1003"])
+
+        cmds_11_250 = build_module_switch_cmds({
+            "tx_id": "7DF",
+            "can_baud": 250,
+        })
+        self.assertEqual(cmds_11_250, ["ATSP8", "ATH1", "ATAL", "ATCAF1", "ATSH 7DF", "ATAR"])
+
+        cmds_29 = build_module_switch_cmds({
+            "tx_id": "18DA10F1",
+            "rx_id": "18DAF110",
+            "session_cmd": "1003",
+        })
+        self.assertEqual(
+            cmds_29,
+            ["ATSP7", "ATH1", "ATAL", "ATCAF1", "ATCP 18", "ATSH DA10F1", "ATCRA 18DAF110", "1003"],
+        )
+
+        cmds_kwp_2 = build_module_switch_cmds({
+            "protocol": "kwp2000_iso14230",
+            "bus_protocol": "ATSP5",
+            "tx_id": "10",
+            "session_cmd": "1081",
+        })
+        self.assertEqual(cmds_kwp_2, ["ATSP5", "ATH1", "ATIIA 10", "ATSH 8110F1", "ATSW 96", "ATFI", "1081"])
+
+        cmds_kwp_6 = build_module_switch_cmds({
+            "protocol": "kwp2000_iso14230",
+            "bus_protocol": "ATSP4",
+            "tx_id": "8110F1",
+        })
+        self.assertEqual(cmds_kwp_6, ["ATSP4", "ATH1", "ATSH 8110F1", "ATSW 96"])
+
+        state = {"tx": "7DF"}
+
+        def fake_transact(cmd, timeout_ms):
+            c = cmd.strip().upper()
+            if c.startswith("ATSH "):
+                state["tx"] = c.split()[1]
+                return "OK"
+            if c == "0902":
+                return "7E8 10 14 49 02 01 4B 50 41\n7E8 21 32 30 32 32 4D 55 53\n7E8 22 53 4F 44 32 32 30 31"
+            if c == "1001" and state["tx"] == "7E0":
+                return "7E8 06 50 01 00 32 01 F4"
+            if c == "22F190" and state["tx"] == "7E0":
+                return "7E8 10 14 62 F1 90 4B 50 41\n7E8 21 32 30 32 32 4D 55 53\n7E8 22 53 4F 44 32 32 30 31"
+            if c == "22F187" and state["tx"] == "7E0":
+                return "7E8 10 0F 62 F1 87 44 43 4D\n7E8 21 36 32 41 50 2D 53 59\n7E8 22 32 32 00 00 00 00 00"
+            if c == "22F197" and state["tx"] == "7E0":
+                return "7E8 10 12 62 F1 97 44 65 6C\n7E8 21 70 68 69 20 44 43 4D\n7E8 22 36 2E 32 41 50 00 00"
+            return "NO DATA"
+
+        disc = discover_ecus(fake_transact, timeout_ms=400)
+        self.assertTrue(disc["ok"])
+        self.assertEqual(disc["scan_mode"], "powertrain_11bit")
+        self.assertEqual(disc["bus_protocol"], "ATSP6")
+        self.assertEqual(disc["vin"], "KPA2022MUSSOD2201")
+        self.assertEqual(len(disc["ecus"]), 1)
+        self.assertEqual(disc["ecus"][0]["rx_id"], "7E8")
+        self.assertEqual(disc["ecus"][0]["part_number"], "DCM62AP-SY22")
+        self.assertEqual(disc["ecus"][0]["system_name"], "Delphi DCM6.2AP")
+        self.assertEqual(disc["ecus"][0]["discovery_status"], "discovered")
+
+    def test_discover_ecus_multimode_11bit_non_plus8_29bit_kwp2000_and_full_sweep(self):
+        # 1. standard_can_11bit with non-+8 rx_id (TX 7D0 -> RX 7A8)
+        st_11 = {"tx": "7DF", "cmds": []}
+
+        def tx_std11(cmd, _t):
+            c = cmd.strip().upper()
+            st_11["cmds"].append(c)
+            if c.startswith("ATSH "):
+                st_11["tx"] = c.split()[1]
+                return "OK"
+            if c == "1001" and st_11["tx"] == "7D0":
+                return "7A8 06 50 01 00 32 01 F4"
+            if c == "22F187" and st_11["tx"] == "7D0":
+                return "7A8 10 0C 62 F1 87 41 42 53\n7A8 21 2D 4D 4B 31 30 30 00"
+            if c == "22F197" and st_11["tx"] == "7D0":
+                return "7A8 10 0A 62 F1 97 41 42 53\n7A8 21 2D 45 53 50 00 00 00"
+            return "NO DATA"
+
+        res_std = discover_ecus(tx_std11, scan_mode="standard_can_11bit", timeout_ms=300)
+        self.assertTrue(res_std["ok"])
+        self.assertIn("ATAR", st_11["cmds"])
+        self.assertEqual(len(res_std["ecus"]), 1)
+        self.assertEqual(res_std["ecus"][0]["tx_id"], "7D0")
+        self.assertEqual(res_std["ecus"][0]["rx_id"], "7A8")
+        self.assertEqual(res_std["ecus"][0]["suggested_code"], "ABS")
+        self.assertEqual(res_std["ecus"][0]["system_name"], "ABS-ESP")
+
+        # 2. full_11bit_700_7ff sets ATST19 and restores ATST32 in finally
+        full_cmds = []
+
+        def tx_full(cmd, _t):
+            full_cmds.append(cmd.strip().upper())
+            return "NO DATA"
+
+        res_full = discover_ecus(tx_full, scan_mode="full_11bit_700_7ff", timeout_ms=200)
+        self.assertTrue(res_full["ok"])
+        self.assertIn("ATST19", full_cmds)
+        self.assertEqual(full_cmds[-3:], ["ATST32", "ATSH 7DF", "ATAR"])
+
+        # 3. can_29bit (18DA10F1 -> 18DAF110)
+        st_29 = {"tx": "DB33F1", "cp": "18"}
+
+        def tx_29(cmd, _t):
+            c = cmd.strip().upper()
+            if c.startswith("ATCP "):
+                st_29["cp"] = c.split()[1]
+                return "OK"
+            if c.startswith("ATSH "):
+                st_29["tx"] = c.split()[1]
+                return "OK"
+            if f"{st_29['cp']}{st_29['tx']}" == "18DA10F1":
+                if c == "1001":
+                    return "18DAF110 06 50 01 00 32 01 F4"
+                if c == "22F187":
+                    return "18DAF110 10 0D 62 F1 87 45 43 55\n18DAF110 21 2D 32 39 42 49 54 00"
+                if c == "22F197":
+                    return "18DAF110 10 0B 62 F1 97 45 43 4D\n18DAF110 21 20 32 39 62 00 00 00"
+            return "NO DATA"
+
+        res_29 = discover_ecus(tx_29, scan_mode="can_29bit", timeout_ms=300)
+        self.assertTrue(res_29["ok"])
+        self.assertEqual(res_29["bus_protocol"], "ATSP7")
+        self.assertEqual(len(res_29["ecus"]), 1)
+        self.assertEqual(res_29["ecus"][0]["tx_id"], "18DA10F1")
+        self.assertEqual(res_29["ecus"][0]["rx_id"], "18DAF110")
+        self.assertEqual(res_29["ecus"][0]["part_number"], "ECU-29BIT")
+
+        # 4. kwp2000_legacy (1A80 / 1A90)
+        st_kwp = {"addr": ""}
+
+        def tx_kwp(cmd, _t):
+            c = cmd.strip().upper()
+            if c.startswith("ATIIA "):
+                st_kwp["addr"] = c.split()[1]
+                return "OK"
+            if st_kwp["addr"] == "10":
+                if c == "1A80":
+                    # 87 F1 10 5A 80 K W P 31 30 + checksum
+                    payload = [0x87, 0xF1, 0x10, 0x5A, 0x80, 0x4B, 0x57, 0x50, 0x31, 0x30]
+                    cs = sum(payload) & 0xFF
+                    return " ".join(f"{b:02X}" for b in payload + [cs])
+                if c == "1A90":
+                    vin_bytes = [ord(ch) for ch in "1HGCM82633A004352"]
+                    payload = [0x80 | (2 + len(vin_bytes)), 0xF1, 0x10, 0x5A, 0x90] + vin_bytes
+                    cs = sum(payload) & 0xFF
+                    return " ".join(f"{b:02X}" for b in payload + [cs])
+            return "NO DATA"
+
+        res_kwp = discover_ecus(tx_kwp, scan_mode="kwp2000_legacy", timeout_ms=300)
+        self.assertTrue(res_kwp["ok"])
+        self.assertEqual(res_kwp["bus_protocol"], "ATSP5")
+        self.assertEqual(len(res_kwp["ecus"]), 1)
+        self.assertEqual(res_kwp["ecus"][0]["tx_id"], "10")
+        self.assertEqual(res_kwp["ecus"][0]["rx_id"], "10")
+        self.assertEqual(res_kwp["ecus"][0]["protocol"], "kwp2000_iso14230")
+        self.assertEqual(res_kwp["ecus"][0]["part_number"], "KWP10")
+        self.assertEqual(res_kwp["ecus"][0]["vin"], "1HGCM82633A004352")
+
+    def test_demo_initial_session_before_atz(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db = StudioDB(db_path=os.path.join(tmp_dir, "demo_session.db"))
+            db.seed_defaults(custom_views_path=os.path.join(tmp_dir, "no_views.json"))
+            bridge = OBDBridge(db=db)
+            self.assertEqual(bridge._demo_session, "01")
+
+            raw_ath1 = bridge._simulate_elm_command("22F186")
+            parsed = parse_elm_frames(raw_ath1)
+            self.assertEqual(parsed["by_rx_id"]["7E8"]["payload"], ["62", "F1", "86", "01"])
+
+            self.assertEqual(bridge._simulate_elm_command("ATH0"), "OK")
+            self.assertEqual(bridge._simulate_elm_command("22F186"), "62 F1 86 01")
+
+
+class TestDatabaseAndInheritance(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp.name, "studio.db")
+        self.catalog_path = os.path.join(self.tmp.name, "catalog.json")
+        self.db = StudioDB(db_path=self.db_path)
+        self.db.seed_defaults(custom_views_path=os.path.join(self.tmp.name, "missing.json"))
+        # Llamar dos veces para confirmar idempotencia
+        self.db.seed_defaults(custom_views_path=os.path.join(self.tmp.name, "missing.json"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_seed_and_inheritance_chain(self):
+        vehicles = {v["slug"]: v for v in self.db.list_vehicles()}
+        self.assertIn("generic_obd2", vehicles)
+        self.assertIn("generic_gasoline", vehicles)
+        self.assertIn("generic_diesel", vehicles)
+        self.assertIn("generic_kwp2000", vehicles)
+        self.assertIn("ssangyong_musso_2022_d22dtr", vehicles)
+
+        kwp = self.db.resolve_vehicle_profile("generic_kwp2000")
+        self.assertEqual(kwp["default_protocol"], "kwp2000_iso14230")
+        self.assertEqual(kwp["modules"][0]["bus_protocol"], "ATSP5")
+        self.assertEqual(kwp["modules"][0]["tx_id"], "10")
+
+        musso = self.db.resolve_vehicle_profile("ssangyong_musso_2022_d22dtr")
+        self.assertEqual(
+            musso["inheritance_chain"],
+            ["generic_obd2", "generic_diesel", "ssangyong_musso_2022_d22dtr"],
+        )
+
+        # Módulos: ECM sobrescrito a Delphi DCM6.2AP (7E0/7E8) + TCM candidato (7E1/7E9)
+        mods = {m["code"]: m for m in musso["modules"]}
+        self.assertEqual(mods["ECM"]["name"], "Delphi DCM6.2AP")
+        self.assertEqual(mods["ECM"]["tx_id"], "7E0")
+        self.assertEqual(mods["ECM"]["discovery_status"], "verified")
+        self.assertEqual(mods["TCM"]["tx_id"], "7E1")
+        self.assertEqual(mods["TCM"]["discovery_status"], "assumed")
+
+        # Señales: 43 SAE + 6 ISO 14229 DIDs = 49
+        sigs = {s["signal_key"]: s for s in musso["signals"]}
+        self.assertEqual(len(sigs), 49)
+        self.assertEqual(sigs["22F190"]["validation_status"], "unverified")
+        self.assertEqual(sigs["22F190"]["access_mode"], "read_only")
+        self.assertEqual(sigs["22F190"]["source"], "iso14229_standard_did")
+        self.assertEqual(sigs["0105"]["validation_status"], "verified")
+
+        # Funciones heredadas y propias
+        funcs = {f["code"]: f for f in musso["functions"]}
+        self.assertIn("ecu_identification", funcs)
+        self.assertIn("live_air_boost", funcs)
+        self.assertIn("musso_ecu_ident", funcs)
+        self.assertIn("musso_uds_dtc_read", funcs)
+
+        # Conexiones por defecto
+        conns = self.db.list_connections()
+        self.assertGreaterEqual(len(conns), 4)
+
+    def test_crud_logs_and_catalog_export(self):
+        cloned = self.db.clone_vehicle("ssangyong_musso_2022_d22dtr", "musso_custom", name="Mi Musso")
+        self.assertEqual(cloned["extends_slug"], "ssangyong_musso_2022_d22dtr")
+
+        self.db.upsert_signal("musso_custom", {
+            "signal_key": "22F199",
+            "command": "22F199",
+            "response_prefix": "62F199",
+            "name": "Fecha Programación",
+            "short_name": "Fecha Prog",
+            "special_decoder": "ascii",
+            "validation_status": "unverified",
+            "access_mode": "read_only",
+        })
+        prof = self.db.resolve_vehicle_profile("musso_custom")
+        self.assertEqual(len(prof["signals"]), 50)
+
+        sid = self.db.create_session("musso_custom", "demo", "ELM327", "CAN")
+        self.db.log_raw_bus(sid, "22F190", "7E8 03 7F 22 31", status="nrc")
+        self.db.log_telemetry_batch(sid, [{"signal_key": "010C", "value": 820, "unit": "RPM", "raw_hex": "0C D0"}])
+        self.db.close_session(sid)
+
+        raw_logs = self.db.get_session_raw_logs(sid)
+        samples = self.db.get_session_samples(sid)
+        self.assertEqual(len(raw_logs), 1)
+        self.assertEqual(len(samples), 1)
+
+        out = self.db.export_catalog_json(self.catalog_path)
+        self.assertTrue(os.path.exists(out))
+        with open(out, "r", encoding="utf-8") as fh:
+            cat = json.load(fh)
+        self.assertIn("musso_custom", cat["vehicles"])
+        self.assertIn("31", cat["nrc_descriptions"])
+        self.assertIn("P0299", cat["dtc_descriptions"])
+
+        ok, _ = self.db.delete_vehicle("musso_custom")
+        self.assertTrue(ok)
+
+
+class TestHTTPServerEndpoints(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.db_path = os.path.join(cls.tmp.name, "http_test.db")
+        cls.catalog_path = os.path.join(cls.tmp.name, "catalog.json")
+        cls.db = StudioDB(db_path=cls.db_path)
+        cls.db.seed_defaults(custom_views_path=os.path.join(cls.tmp.name, "missing.json"))
+        cls.db.export_catalog_json(cls.catalog_path)
+        cls.bridge = OBDBridge(db=cls.db)
+
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+        cls.server.studio_db = cls.db
+        cls.server.studio_bridge = cls.bridge
+        cls.server.catalog_path = cls.catalog_path
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.bridge.disconnect()
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.tmp.cleanup()
+
+    def test_backward_compat_and_multi_vehicle_endpoints(self):
+        # 1. Backward compatible /api/pids & /api/status
+        st, body = _http_json(f"{self.base_url}/api/pids")
+        self.assertEqual(st, 200)
+        self.assertGreaterEqual(len(body["sensors"]), 38)
+
+        # 2. Vehicles CRUD + Clone + Modules + Signals + Functions + Configs
+        st, vlist = _http_json(f"{self.base_url}/api/vehicles")
+        self.assertEqual(st, 200)
+        self.assertEqual(vlist["active_slug"], "ssangyong_musso_2022_d22dtr")
+
+        st, created = _http_json(
+            f"{self.base_url}/api/vehicles",
+            method="POST",
+            payload={"slug": "test_truck", "name": "Test Truck", "extends_slug": "generic_diesel"},
+        )
+        self.assertEqual(st, 201)
+        self.assertEqual(created["vehicle"]["slug"], "test_truck")
+
+        st, cloned = _http_json(
+            f"{self.base_url}/api/vehicles/test_truck/clone",
+            method="POST",
+            payload={"new_slug": "test_truck_v2", "name": "Test Truck V2"},
+        )
+        self.assertEqual(st, 201)
+
+        st, mod = _http_json(
+            f"{self.base_url}/api/vehicles/test_truck_v2/modules",
+            method="POST",
+            payload={"code": "ABS", "name": "ABS Module", "tx_id": "7D0", "rx_id": "7D8", "protocol": "uds_iso14229"},
+        )
+        self.assertEqual(st, 201)
+        self.assertEqual(mod["module"]["code"], "ABS")
+
+        st, sig = _http_json(
+            f"{self.base_url}/api/vehicles/test_truck_v2/signals",
+            method="POST",
+            payload={
+                "signal_key": "221234",
+                "command": "221234",
+                "response_prefix": "621234",
+                "name": "Presión Aux",
+                "short_name": "Aux",
+                "bix": 0,
+                "bit_len": 16,
+                "mul": 0.1,
+                "round_digits": 1,
+            },
+        )
+        self.assertEqual(st, 201)
+
+        # Verificar test-decode
+        st, dec = _http_json(
+            f"{self.base_url}/api/signals/test-decode",
+            method="POST",
+            payload={
+                "vehicle_slug": "test_truck_v2",
+                "signal_key": "221234",
+                "raw": "7E8 05 62 12 34 04 D2",
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(dec["ok"])
+        self.assertEqual(dec["value"], 123.4)
+
+        # Verificar catalog.json regenerado con el vehículo clonado
+        with open(self.catalog_path, "r", encoding="utf-8") as fh:
+            cat = json.load(fh)
+        self.assertIn("test_truck_v2", cat["vehicles"])
+
+        # Limpiar vehículo temporal
+        st, _ = _http_json(f"{self.base_url}/api/vehicles/test_truck_v2", method="DELETE")
+        self.assertEqual(st, 200)
+        st, _ = _http_json(f"{self.base_url}/api/vehicles/test_truck", method="DELETE")
+        self.assertEqual(st, 200)
+
+    def test_demo_scanner_discover_exec_and_session_logs(self):
+        # Conectar en modo demo
+        st, conn = _http_json(
+            f"{self.base_url}/api/connect",
+            method="POST",
+            payload={"mode": "demo", "vehicle_slug": "ssangyong_musso_2022_d22dtr"},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(conn["ok"])
+        session_id = conn["obd"]["active_session_id"]
+        self.assertIsNotNone(session_id)
+
+        # Esperar al menos un ciclo del poller demo
+        time.sleep(0.25)
+
+        st, tel = _http_json(f"{self.base_url}/api/telemetry")
+        self.assertEqual(st, 200)
+        self.assertEqual(tel["status"]["mode"], "demo")
+        self.assertIn("010C", tel["latest"])
+
+        # Descubrimiento de ECUs en modo demo
+        st, disc = _http_json(
+            f"{self.base_url}/api/scanner/discover-ecus",
+            method="POST",
+            payload={"timeout_ms": 300},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(disc["ok"])
+        self.assertEqual(disc["vin"], "KPA2022MUSSOD2201")
+        rx_ids = [e["rx_id"] for e in disc["ecus"]]
+        self.assertIn("7E8", rx_ids)
+        self.assertIn("7E9", rx_ids)
+
+        # Descubrimiento ampliado 11-bit (detecta ABS 7D0 -> 7D8 y persiste en perfil)
+        st, disc_std = _http_json(
+            f"{self.base_url}/api/scanner/discover-ecus",
+            method="POST",
+            payload={"scan_mode": "standard_can_11bit", "timeout_ms": 200},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(disc_std["ok"])
+        self.assertEqual(disc_std["scan_mode"], "standard_can_11bit")
+        std_rx = [e["rx_id"] for e in disc_std["ecus"]]
+        self.assertIn("7D8", std_rx)
+
+        # Descubrimiento 29-bit y KWP2000 sobre API
+        st, disc_29 = _http_json(
+            f"{self.base_url}/api/scanner/discover-ecus",
+            method="POST",
+            payload={"scan_mode": "can_29bit", "timeout_ms": 200},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(disc_29["ok"])
+        self.assertIn("18DAF110", [e["rx_id"] for e in disc_29["ecus"]])
+
+        st, disc_kwp = _http_json(
+            f"{self.base_url}/api/scanner/discover-ecus",
+            method="POST",
+            payload={"scan_mode": "kwp2000_legacy", "timeout_ms": 200},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(disc_kwp["ok"])
+        self.assertIn("10", [e["rx_id"] for e in disc_kwp["ecus"]])
+
+        # Ejecutar función UDS Musso ident
+        st, ident = _http_json(
+            f"{self.base_url}/api/scanner/exec",
+            method="POST",
+            payload={"function_code": "musso_ecu_ident"},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(ident["ok"])
+        decoded_vals = {
+            item["signal_key"]: item["value"]
+            for r in ident["results"]
+            for item in r["decoded"]
+            if item["type"] == "signal"
+        }
+        self.assertEqual(decoded_vals.get("22F190"), "KPA2022MUSSOD2201")
+        self.assertEqual(decoded_vals.get("22F187"), "DCM62AP-SY22")
+
+        # Ejecutar función UDS DTC read (1902AF)
+        st, udtd = _http_json(
+            f"{self.base_url}/api/scanner/exec",
+            method="POST",
+            payload={"function_code": "musso_uds_dtc_read"},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(udtd["ok"])
+        dtc_items = [
+            item["data"]
+            for r in udtd["results"]
+            for item in r["decoded"]
+            if item["type"] == "uds_dtcs"
+        ]
+        self.assertEqual(len(dtc_items), 1)
+        self.assertEqual(dtc_items[0]["dtcs"][0]["code"], "P0299")
+
+        # Verificar raw_bus_logs y export de sesión
+        st, raw_res = _http_json(f"{self.base_url}/api/sessions/{session_id}/raw")
+        self.assertEqual(st, 200)
+        self.assertGreater(len(raw_res["logs"]), 5)
+
+        st, exp = _http_json(f"{self.base_url}/api/sessions/{session_id}/export")
+        self.assertEqual(st, 200)
+        self.assertGreater(len(exp["telemetry_samples"]), 0)
+
+        st, _ = _http_json(f"{self.base_url}/api/disconnect", method="POST", payload={})
+        self.assertEqual(st, 200)
+
+    def test_demo_scanner_readiness_diesel_and_gasoline(self):
+        # 1. Diesel / Musso
+        st, conn = _http_json(
+            f"{self.base_url}/api/connect",
+            method="POST",
+            payload={"mode": "demo", "vehicle_slug": "ssangyong_musso_2022_d22dtr"},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(conn["ok"])
+        session_id = conn["obd"]["active_session_id"]
+
+        st, rd = _http_json(
+            f"{self.base_url}/api/scanner/readiness",
+            method="POST",
+            payload={"include_mode06": True, "include_mode09": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(rd["ok"])
+        self.assertEqual(rd["ignition_type"], "compression")
+        self.assertEqual(rd["fuel_type"], "Diesel")
+        self.assertEqual(rd["fuel_type_code"], 4)
+        self.assertTrue(rd["mil_on"])
+        self.assertEqual(rd["dtc_count"], 1)
+        self.assertIn("pm_filter", rd["readiness"]["since_clear"]["monitors"])
+        self.assertEqual(rd["post_clear_history"]["0121"], 42)
+        self.assertEqual(rd["post_clear_history"]["0130"], 30)
+        self.assertEqual(rd["post_clear_history"]["0131"], 500)
+        self.assertEqual(rd["post_clear_history"]["014D"], 85)
+        self.assertEqual(rd["post_clear_history"]["014E"], 1000)
+        self.assertGreaterEqual(len(rd["mode06"]["results"]), 2)
+        self.assertEqual(rd["mode09"]["cvns"], ["A34F91C2"])
+        self.assertEqual(len(rd["mode09"]["ipt_counters"]), 16)
+
+        # Verificar que las transacciones se registraron en raw_bus_logs
+        st, raw_res = _http_json(f"{self.base_url}/api/sessions/{session_id}/raw")
+        self.assertEqual(st, 200)
+        logged_cmds = {row["command"] for row in raw_res["logs"]}
+        for expected_cmd in ("0101", "0141", "0151", "0600", "0906", "0908"):
+            self.assertIn(expected_cmd, logged_cmds)
+
+        # 2. Cambiar a generic_gasoline y verificar Spark + Gasoline
+        st, sel = _http_json(
+            f"{self.base_url}/api/vehicles/select",
+            method="POST",
+            payload={"slug": "generic_gasoline"},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(sel["ok"])
+
+        st, rd_gas = _http_json(f"{self.base_url}/api/scanner/readiness")
+        self.assertEqual(st, 200)
+        self.assertTrue(rd_gas["ok"])
+        self.assertEqual(rd_gas["ignition_type"], "spark")
+        self.assertEqual(rd_gas["fuel_type"], "Gasoline")
+        self.assertIn("catalyst", rd_gas["readiness"]["since_clear"]["monitors"])
+        self.assertEqual(rd_gas["mode09"]["cvns"], ["4B821904"])
+
+        st, _ = _http_json(f"{self.base_url}/api/disconnect", method="POST", payload={})
+        self.assertEqual(st, 200)
+
+
+class TestStandardBlock1Decoders(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp.name, "block1.db")
+        self.db = StudioDB(db_path=self.db_path)
+        self.db.seed_defaults(custom_views_path=os.path.join(self.tmp.name, "missing.json"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_decode_im_readiness_spark_and_compression(self):
+        # Spark: MIL ON, 2 DTCs (0x82), continuous all supported (0x07), EVAP+O2+EGR supported (0xA4), EVAP incomplete (0x04)
+        spark = decode_im_readiness(["82", "07", "A4", "04"], ["00", "07", "A4", "20"])
+        self.assertTrue(spark["ok"])
+        self.assertTrue(spark["mil_on"])
+        self.assertEqual(spark["dtc_count"], 2)
+        self.assertEqual(spark["ignition_type"], "spark")
+        sc_m = spark["since_clear"]["monitors"]
+        self.assertTrue(sc_m["misfire"]["ready"])
+        self.assertEqual(sc_m["evap_system"]["status"], "not_ready")
+        self.assertEqual(sc_m["o2_sensor"]["status"], "ready")
+        self.assertEqual(sc_m["catalyst"]["status"], "na")
+        tc_m = spark["this_cycle"]["monitors"]
+        self.assertEqual(spark["this_cycle"]["ignition_type"], "spark")
+        self.assertEqual(tc_m["o2_sensor"]["status"], "not_ready")
+
+        # Compression / Diesel: MIL OFF, 0 DTCs, continuous+compression bit (0x0F), NMHC+Boost+PM+EGR (0xC9), PM pending (0x40)
+        diesel = decode_im_readiness(["41", "01", "00", "0F", "C9", "40"], ["41", "41", "00", "0F", "C9", "00"])
+        self.assertTrue(diesel["ok"])
+        self.assertFalse(diesel["mil_on"])
+        self.assertEqual(diesel["dtc_count"], 0)
+        self.assertEqual(diesel["ignition_type"], "compression")
+        dm = diesel["since_clear"]["monitors"]
+        self.assertEqual(dm["nmhc_catalyst"]["status"], "ready")
+        self.assertEqual(dm["boost_pressure"]["status"], "ready")
+        self.assertEqual(dm["pm_filter"]["status"], "not_ready")
+        self.assertEqual(dm["egr_vvt"]["status"], "ready")
+        self.assertEqual(dm["nox_scr_monitor"]["status"], "na")
+        self.assertEqual(diesel["this_cycle"]["monitors"]["pm_filter"]["status"], "ready")
+
+    def test_decode_mode06_results_and_supported_mids(self):
+        bm = decode_mode06_results(["46", "00", "C0", "00", "00", "01"])
+        self.assertTrue(bm["ok"])
+        self.assertEqual(bm["supported_mids"], ["01", "02", "20"])
+
+        # Record 1: MID 01, TID 05, UASID 10 (ms * 1), val=45, min=0, max=120 -> PASS
+        # Record 2: MID 21, TID 80, UASID 81 (signed count * 1), val=-5 (0xFFFB), min=0, max=100 -> FAIL
+        res = decode_mode06_results([
+            "46",
+            "01", "05", "10", "00", "2D", "00", "00", "00", "78",
+            "21", "80", "81", "FF", "FB", "00", "00", "00", "64",
+        ])
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(res["results"]), 2)
+        r0, r1 = res["results"]
+        self.assertEqual((r0["mid"], r0["tid"], r0["uasid"]), ("01", "05", "10"))
+        self.assertEqual((r0["value"], r0["min"], r0["max"], r0["passed"]), (45, 0, 120, True))
+        self.assertEqual((r1["mid"], r1["tid"], r1["uasid"]), ("21", "80", "81"))
+        self.assertEqual((r1["value"], r1["min"], r1["max"], r1["passed"]), (-5, 0, 100, False))
+
+    def test_decode_mode09_cvn_and_ipt(self):
+        cvn = decode_mode09_cvn(["49", "06", "02", "A3", "4F", "91", "C2", "01", "02", "03", "04"])
+        self.assertTrue(cvn["ok"])
+        self.assertEqual(cvn["count"], 2)
+        self.assertEqual(cvn["cvns"], ["A34F91C2", "01020304"])
+
+        ipt = decode_mode09_ipt(["49", "08", "04", "00", "64", "01", "00", "00", "32", "00", "40"])
+        self.assertTrue(ipt["ok"])
+        self.assertEqual(ipt["nodi"], 4)
+        self.assertEqual(len(ipt["counters"]), 4)
+        self.assertEqual(ipt["counters"][0]["code"], "OBDCOND")
+        self.assertEqual(ipt["counters"][0]["value"], 100)
+        self.assertEqual(ipt["counters"][1]["code"], "IGNCNTR")
+        self.assertEqual(ipt["counters"][1]["value"], 256)
+        self.assertEqual(ipt["counters"][2]["code"], "CATCOMP1")
+        self.assertEqual(ipt["counters"][2]["value"], 50)
+
+    def test_fuel_type_fuel_system_and_gasoline_signals(self):
+        obd2 = self.db.resolve_vehicle_profile("generic_obd2")
+        obd2_sigs = {s["signal_key"]: s for s in obd2["signals"]}
+        self.assertEqual(decode_signal(obd2_sigs["0151"], ["01"]), "Gasoline")
+        self.assertEqual(decode_signal(obd2_sigs["0151"], ["04"]), "Diesel")
+        self.assertEqual(decode_signal(obd2_sigs["0151"], ["11"]), "Hybrid Gasoline")
+        self.assertEqual(decode_signal(obd2_sigs["0103"], ["02", "00"]), "Closed loop (O2 sensor feedback)")
+        self.assertIn("Open loop", decode_signal(obd2_sigs["0103"], ["05", "00"]))
+        self.assertEqual(decode_signal(obd2_sigs["0130"], ["1E"]), 30)
+        self.assertEqual(decode_signal(obd2_sigs["014D"], ["00", "55"]), 85)
+        self.assertEqual(decode_signal(obd2_sigs["014E"], ["03", "E8"]), 1000)
+
+        gas = self.db.resolve_vehicle_profile("generic_gasoline")
+        gas_sigs = {s["signal_key"]: s for s in gas["signals"]}
+        self.assertEqual(decode_signal(gas_sigs["0106"], ["80"]), 0.0)
+        self.assertEqual(decode_signal(gas_sigs["0106"], ["83"]), 2.3)
+        self.assertEqual(decode_signal(gas_sigs["0107"], ["7E"]), -1.6)
+        self.assertEqual(decode_signal(gas_sigs["0108"], ["00"]), -100.0)
+        self.assertEqual(decode_signal(gas_sigs["010E"], ["9A"]), 13.0)
+        self.assertEqual(decode_signal(gas_sigs["0114"], ["8C", "80"]), 0.7)
+        self.assertEqual(decode_signal(gas_sigs["0124"], ["80", "00", "80", "00"]), 1.0)
+
+        obd2_funcs = {f["code"]: f for f in obd2["functions"]}
+        self.assertIn("im_readiness", obd2_funcs)
+        self.assertIn("mode06_monitors", obd2_funcs)
+        self.assertIn("0906", obd2_funcs["ecu_identification"]["commands"])
+        self.assertIn("0908", obd2_funcs["ecu_identification"]["commands"])
+
+        gas_funcs = {f["code"]: f for f in gas["functions"]}
+        for pid in ("0103", "0106", "0107", "010E", "0114", "0124"):
+            self.assertIn(pid, gas_funcs["live_fuel_ignition"]["watch_ids"])
+
+
+class TestStandardBlock3Uds(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp.name, "block3.db")
+        self.db = StudioDB(db_path=self.db_path)
+        self.db.seed_defaults(custom_views_path=os.path.join(self.tmp.name, "missing.json"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_iso14229_ident_dids_and_read_ecu_ident_sheet(self):
+        expected_dids = {
+            "F180", "F181", "F182", "F186", "F187", "F188",
+            "F189", "F18A", "F18B", "F18C", "F190", "F191",
+            "F192", "F194", "F195", "F197", "F19D", "F19E",
+        }
+        self.assertEqual(set(ISO14229_IDENT_DIDS.keys()), expected_dids)
+
+        sent_cmds = []
+
+        def fake_tx(cmd, _t=400):
+            c = cmd.strip().upper()
+            sent_cmds.append(c)
+            if c.startswith("AT") or c == "1003":
+                return "7E8 06 50 03 00 32 01 F4" if c == "1003" else "OK"
+            if c == "22F186":
+                return "7E8 04 62 F1 86 03"
+            if c == "22F18B":
+                return "7E8 07 62 F1 8B 20 22 04 18"
+            if c == "22F190":
+                return "7E8 10 14 62 F1 90 4B 50 41\n7E8 21 32 30 32 32 4D 55 53\n7E8 22 53 4F 44 32 32 30 31"
+            if c == "22F187":
+                return "7E8 10 0F 62 F1 87 44 43 4D\n7E8 21 36 32 41 50 2D 53 59\n7E8 22 32 32 00 00 00 00 00"
+            return "7E8 03 7F 22 31"
+
+        res = read_ecu_ident_sheet(
+            fake_tx,
+            {"code": "ECM", "tx_id": "7E0", "rx_id": "7E8"},
+            session_cmd="1003",
+        )
+        self.assertTrue(res["ok"])
+        self.assertIn("1003", sent_cmds)
+        self.assertEqual(res["supported_count"], 4)
+        self.assertEqual(res["unsupported_count"], 14)
+        self.assertEqual(res["values"]["F186"], "Extended Diagnostic Session (0x03)")
+        self.assertEqual(res["values"]["F18B"], "20 22 04 18")
+        self.assertEqual(res["values"]["F190"], "KPA2022MUSSOD2201")
+        self.assertEqual(res["values"]["F187"], "DCM62AP-SY22")
+        f182 = next(d for d in res["dids"] if d["did"] == "F182")
+        self.assertFalse(f182["ok"])
+        self.assertEqual(f182["nrc"]["nrc"], "31")
+
+    def test_decode_uds_snapshot_and_extended_data(self):
+        # 59 04 P0299 (02 99 00) status 2F, rec 01, 3 DIDs: F40C (26 48 -> 2450), F40D (52 -> 82), F405 (84 -> 92)
+        snap = decode_uds_snapshot([
+            "59", "04", "02", "99", "00", "2F",
+            "01", "03",
+            "F4", "0C", "26", "48",
+            "F4", "0D", "52",
+            "F4", "05", "84",
+        ])
+        self.assertTrue(snap["ok"])
+        self.assertEqual(snap["code"], "P0299")
+        self.assertEqual(snap["status_hex"], "2F")
+        self.assertEqual(len(snap["records"]), 1)
+        items = {it["did"]: it for it in snap["records"][0]["items"]}
+        self.assertEqual(items["F40C"]["value"], 2450)
+        self.assertEqual(items["F40D"]["value"], 82)
+        self.assertEqual(items["F405"]["value"], 92)
+
+        # Snapshot usando signal_catalog custom DID 221234 (2 bytes / 10.0)
+        custom_snap = decode_uds_snapshot(
+            ["59", "04", "02", "99", "00", "2F", "01", "01", "12", "34", "01", "F4"],
+            signal_catalog=[{
+                "signal_key": "221234",
+                "command": "221234",
+                "name": "Rail Custom",
+                "unit": "bar",
+                "bix": 0,
+                "bit_len": 16,
+                "div": 10.0,
+                "min_bytes": 2,
+            }],
+        )
+        self.assertTrue(custom_snap["ok"])
+        self.assertEqual(custom_snap["records"][0]["items"][0]["value"], 50.0)
+        self.assertEqual(custom_snap["records"][0]["items"][0]["unit"], "bar")
+
+        # 59 06 P0299 (02 99 00) status 2F, rec 01 data 03 0A 01
+        ext = decode_uds_extended_data(["59", "06", "02", "99", "00", "2F", "01", "03", "0A", "01"])
+        self.assertTrue(ext["ok"])
+        self.assertEqual(ext["code"], "P0299")
+        self.assertEqual(ext["records"][0]["record_number"], "01")
+        self.assertEqual(ext["records"][0]["data_hex"], "03 0A 01")
+        self.assertEqual(ext["records"][0]["bytes"], [3, 10, 1])
+
+    def test_sweep_uds_dids_and_record_captured_dids_protects_verified(self):
+        bad = sweep_uds_dids(lambda c, t=0: "NO DATA", None, start_did="F190", end_did="F180", delay_ms=0)
+        self.assertFalse(bad["ok"])
+
+        def fake_sweep_tx(cmd, _t=400):
+            c = cmd.strip().upper()
+            if c.startswith("AT"):
+                return "OK"
+            if c == "22F180":
+                return "7E8 10 0B 62 F1 80 42 4F 4F\n7E8 21 54 2D 4F 4B 31 00 00"
+            if c == "22F181":
+                return "7E8 07 62 F1 81 41 50 50 31"
+            if c == "22F186":
+                return "7E8 04 62 F1 86 01"
+            return "7E8 03 7F 22 31"
+
+        sw = sweep_uds_dids(
+            fake_sweep_tx,
+            {"code": "ECM", "tx_id": "7E0", "rx_id": "7E8"},
+            start_did="F180",
+            end_did="F186",
+            delay_ms=0,
+            max_count=256,
+        )
+        self.assertTrue(sw["ok"])
+        self.assertEqual(sw["scanned_count"], 7)
+        self.assertEqual(sw["hit_count"], 3)
+        self.assertEqual(sw["nrc_count"], 4)
+        self.assertEqual([h["did"] for h in sw["hits"]], ["F180", "F181", "F186"])
+        self.assertEqual(sw["hits"][0]["ascii_preview"], "BOOT-OK1")
+
+        # Truncate cap test (>256 requested capped at 256)
+        sw_cap = sweep_uds_dids(
+            lambda c, t=0: "OK" if c.startswith("AT") else "7E8 03 7F 22 31",
+            {"code": "ECM", "tx_id": "7E0", "rx_id": "7E8"},
+            start_did="F000",
+            end_did="F200",
+            delay_ms=0,
+            max_count=500,
+        )
+        self.assertTrue(sw_cap["ok"])
+        self.assertTrue(sw_cap["truncated"])
+        self.assertEqual(sw_cap["scanned_count"], 256)
+        self.assertEqual(sw_cap["end_did"], "F0FF")
+
+        # Verified signal protection in SQLite
+        slug = "ssangyong_musso_2022_d22dtr"
+        self.db.upsert_signal(slug, {
+            "signal_key": "22F180",
+            "module_code": "ECM",
+            "command": "22F180",
+            "response_prefix": "62F180",
+            "name": "Boot Verificado Manual",
+            "short_name": "BootVer",
+            "special_decoder": "ascii",
+            "validation_status": "verified",
+            "access_mode": "read_only",
+            "source": "user",
+        })
+
+        rec = self.db.record_captured_dids(slug, "ECM", sw["hits"])
+        self.assertTrue(rec["ok"])
+        self.assertIn("22F180", rec["skipped_verified"])
+        self.assertIn("22F181", rec["inserted"])
+        self.assertIn("22F186", rec["inserted"])
+
+        prof = self.db.resolve_vehicle_profile(slug)
+        sigs = {s["signal_key"]: s for s in prof["signals"]}
+        self.assertEqual(sigs["22F180"]["validation_status"], "verified")
+        self.assertEqual(sigs["22F180"]["name"], "Boot Verificado Manual")
+        self.assertEqual(sigs["22F180"]["source"], "user")
+        self.assertEqual(sigs["22F181"]["validation_status"], "captured")
+        self.assertEqual(sigs["22F181"]["access_mode"], "read_only")
+        self.assertEqual(sigs["22F181"]["source"], "did_sweep")
+
+
+class TestIntegrationServerBlock3(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.db_path = os.path.join(cls.tmp.name, "int3.db")
+        cls.catalog_path = os.path.join(cls.tmp.name, "catalog.json")
+        cls.db = StudioDB(db_path=cls.db_path)
+        cls.db.seed_defaults(custom_views_path=os.path.join(cls.tmp.name, "missing_views.json"))
+        cls.db.export_catalog_json(cls.catalog_path)
+        cls.bridge = OBDBridge(db=cls.db)
+
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+        cls.server.studio_db = cls.db
+        cls.server.studio_bridge = cls.bridge
+        cls.server.catalog_path = cls.catalog_path
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.bridge.disconnect()
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.tmp.cleanup()
+
+    def test_block3_http_endpoints_and_koeo_guard(self):
+        st, conn = _http_json(
+            f"{self.base_url}/api/connect",
+            method="POST",
+            payload={"mode": "demo", "vehicle_slug": "ssangyong_musso_2022_d22dtr"},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(conn["ok"])
+        session_id = conn["obd"]["active_session_id"]
+
+        # 1. Ident Sheet (F180..F19E)
+        st, sheet = _http_json(
+            f"{self.base_url}/api/scanner/ident-sheet",
+            method="POST",
+            payload={"module_code": "ECM"},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(sheet["ok"])
+        self.assertEqual(sheet["values"]["F190"], "KPA2022MUSSOD2201")
+        self.assertEqual(sheet["values"]["F180"], "BOOT-DCM62-100")
+        self.assertEqual(sheet["values"]["F181"], "APP-D22DTR-2204")
+        self.assertEqual(sheet["values"]["F186"], "Extended Diagnostic Session (0x03)")
+        self.assertEqual(sheet["values"]["F197"], "Delphi DCM6.2AP")
+        self.assertEqual(sheet["values"]["F19E"], "ODX_DCM62AP_Q200")
+
+        # 2. Module DTCs Detailed (19 02 + 19 04 + 19 06)
+        st, dtcs_res = _http_json(
+            f"{self.base_url}/api/scanner/module-dtcs",
+            method="POST",
+            payload={"module_code": "ECM", "include_details": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(dtcs_res["ok"])
+        self.assertEqual(len(dtcs_res["dtcs"]), 1)
+        d0 = dtcs_res["dtcs"][0]
+        self.assertEqual(d0["code"], "P0299")
+        self.assertTrue(d0["snapshot"]["ok"])
+        snap_items = {it["did"]: it for it in d0["snapshot"]["records"][0]["items"]}
+        self.assertEqual(snap_items["F40C"]["value"], 2450)
+        self.assertEqual(snap_items["F40D"]["value"], 82)
+        self.assertTrue(d0["extended_data"]["ok"])
+        self.assertEqual(d0["extended_data"]["records"][0]["data_hex"], "03 0A 01")
+
+        # 3. Clear Module DTCs KOEO guard (010C > 0 RPM -> blocked unless force=True)
+        st, clr_blocked = _http_json(
+            f"{self.base_url}/api/scanner/module-clear-dtcs",
+            method="POST",
+            payload={"module_code": "ECM", "force": False},
+        )
+        self.assertEqual(st, 200)
+        self.assertFalse(clr_blocked["ok"])
+        self.assertTrue(clr_blocked["koeo_warning"])
+        self.assertGreater(clr_blocked["rpm"], 0)
+
+        # Force clear -> 54
+        st, clr_ok = _http_json(
+            f"{self.base_url}/api/scanner/module-clear-dtcs",
+            method="POST",
+            payload={"module_code": "ECM", "force": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(clr_ok["ok"])
+        self.assertIn("54", clr_ok["message"])
+
+        # Re-read DTCs -> 0
+        st, dtcs_after = _http_json(
+            f"{self.base_url}/api/scanner/module-dtcs",
+            method="POST",
+            payload={"module_code": "ECM", "include_details": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(len(dtcs_after["dtcs"]), 0)
+
+        # 4. DID Sweep + save_to_catalog
+        st, sweep_res = _http_json(
+            f"{self.base_url}/api/scanner/did-sweep",
+            method="POST",
+            payload={
+                "module_code": "ECM",
+                "start_did": "F180",
+                "end_did": "F19F",
+                "delay_ms": 0,
+                "max_count": 64,
+                "save_to_catalog": True,
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(sweep_res["ok"])
+        self.assertEqual(sweep_res["scanned_count"], 32)
+        self.assertGreaterEqual(sweep_res["hit_count"], 15)
+        self.assertGreater(sweep_res["nrc_count"], 0)
+        self.assertIn("22F180", sweep_res["saved_catalog"]["inserted"])
+
+        with open(self.catalog_path, "r", encoding="utf-8") as fh:
+            cat_json = json.load(fh)
+        musso_sigs = {
+            s["signal_key"]: s
+            for s in cat_json["vehicles"]["ssangyong_musso_2022_d22dtr"]["signals"]
+        }
+        self.assertEqual(musso_sigs["22F180"]["validation_status"], "captured")
+        self.assertEqual(musso_sigs["22F180"]["source"], "did_sweep")
+        self.assertEqual(musso_sigs["010C"]["validation_status"], "verified")
+
+        # Verify raw_bus_logs contains 22F180, 1904, 1906, 14FFFFFF
+        st, raw_res = _http_json(f"{self.base_url}/api/sessions/{session_id}/raw")
+        self.assertEqual(st, 200)
+        logged_cmds = {row["command"] for row in raw_res["logs"]}
+        self.assertIn("22F180", logged_cmds)
+        self.assertIn("14FFFFFF", logged_cmds)
+
+        st, _ = _http_json(f"{self.base_url}/api/disconnect", method="POST", payload={})
+        self.assertEqual(st, 200)
+
+
+class TestBlock4AutoDetectAndReplay(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.db_path = os.path.join(cls.tmp.name, "int4.db")
+        cls.catalog_path = os.path.join(cls.tmp.name, "catalog.json")
+        cls.db = StudioDB(db_path=cls.db_path)
+        cls.db.seed_defaults(custom_views_path=os.path.join(cls.tmp.name, "missing_views.json"))
+        cls.db.export_catalog_json(cls.catalog_path)
+        cls.bridge = OBDBridge(db=cls.db)
+
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+        cls.server.studio_db = cls.db
+        cls.server.studio_bridge = cls.bridge
+        cls.server.catalog_path = cls.catalog_path
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.bridge.disconnect()
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.tmp.cleanup()
+
+    def test_vin_pattern_schema_migration_upsert_and_catalog(self):
+        musso = self.db.resolve_vehicle_profile("ssangyong_musso_2022_d22dtr")
+        self.assertEqual(musso["vin_pattern"], "KPA,KPT")
+
+        with open(self.catalog_path, "r", encoding="utf-8") as fh:
+            cat = json.load(fh)
+        self.assertEqual(cat["vehicles"]["ssangyong_musso_2022_d22dtr"]["vin_pattern"], "KPA,KPT")
+
+        upserted = self.db.upsert_vehicle({
+            "slug": "custom_vw_amarok",
+            "name": "VW Amarok V6",
+            "fuel_type": "diesel",
+            "vin_pattern": "WV1,8AW",
+            "extends_slug": "generic_diesel",
+        })
+        self.assertEqual(upserted["vin_pattern"], "WV1,8AW")
+        upserted2 = self.db.upsert_vehicle({
+            "slug": "custom_vw_amarok",
+            "vin_pattern": "WV1,8AW,WV2",
+        })
+        self.assertEqual(upserted2["vin_pattern"], "WV1,8AW,WV2")
+
+        # Safe migration from legacy schema lacking vehicles.vin_pattern and diagnostic_sessions.vin
+        import sqlite3
+        legacy_db_path = os.path.join(self.tmp.name, "legacy.db")
+        conn = sqlite3.connect(legacy_db_path)
+        try:
+            with conn:
+                conn.executescript("""
+                    CREATE TABLE vehicles (
+                        slug TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        make TEXT,
+                        model TEXT,
+                        year INTEGER,
+                        engine TEXT,
+                        fuel_type TEXT NOT NULL DEFAULT 'universal',
+                        extends_slug TEXT,
+                        default_protocol TEXT NOT NULL DEFAULT 'obd2_j1979',
+                        description TEXT,
+                        is_builtin INTEGER NOT NULL DEFAULT 0,
+                        is_active INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    INSERT INTO vehicles VALUES (
+                        'ssangyong_musso_2022_d22dtr', 'Musso', 'SsangYong', 'Musso', 2022,
+                        'D22DTR', 'diesel', 'generic_diesel', 'uds_iso14229', '', 1, 1, '2025-01-01', '2025-01-01'
+                    );
+                    CREATE TABLE diagnostic_sessions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        vehicle_slug TEXT,
+                        connection_id INTEGER,
+                        mode TEXT NOT NULL,
+                        adapter_version TEXT,
+                        protocol TEXT,
+                        status TEXT NOT NULL DEFAULT 'active',
+                        started_at TEXT NOT NULL,
+                        ended_at TEXT,
+                        summary_json TEXT NOT NULL DEFAULT '{}'
+                    );
+                """)
+        finally:
+            conn.close()
+        migrated = StudioDB(db_path=legacy_db_path)
+        migrated.seed_defaults(custom_views_path=os.path.join(self.tmp.name, "missing_views.json"))
+        m_musso = migrated.resolve_vehicle_profile("ssangyong_musso_2022_d22dtr")
+        self.assertEqual(m_musso["vin_pattern"], "KPA,KPT")
+
+    def test_match_vehicle_profile_cascade(self):
+        profiles = {v["slug"]: v for v in self.db.list_vehicles()}
+
+        r_vin = match_vehicle_profile(profiles, vin="KPA2022MUSSOD2201", fuel_type_code=1)
+        self.assertEqual(r_vin["slug"], "ssangyong_musso_2022_d22dtr")
+        self.assertEqual(r_vin["confidence"], "vin_pattern")
+
+        r_vin2 = match_vehicle_profile(profiles, vin="KPT99887766554433")
+        self.assertEqual(r_vin2["slug"], "ssangyong_musso_2022_d22dtr")
+        self.assertEqual(r_vin2["confidence"], "vin_pattern")
+
+        r_diesel = match_vehicle_profile(profiles, vin="1HGCM82633A004352", fuel_type_code=4, ignition_type="spark")
+        self.assertEqual(r_diesel["slug"], "generic_diesel")
+        self.assertEqual(r_diesel["confidence"], "fuel_type")
+
+        r_gas = match_vehicle_profile(profiles, vin="1HGCM82633A004352", fuel_type_code=1)
+        self.assertEqual(r_gas["slug"], "generic_gasoline")
+        self.assertEqual(r_gas["confidence"], "fuel_type")
+
+        r_hyb = match_vehicle_profile(profiles, fuel_type_code=17)
+        self.assertEqual(r_hyb["slug"], "generic_gasoline")
+        self.assertEqual(r_hyb["confidence"], "fuel_type")
+
+        r_ign_comp = match_vehicle_profile(profiles, ignition_type="compression")
+        self.assertEqual(r_ign_comp["slug"], "generic_diesel")
+        self.assertEqual(r_ign_comp["confidence"], "ignition_type")
+
+        r_ign_spark = match_vehicle_profile(profiles, ignition_type="spark")
+        self.assertEqual(r_ign_spark["slug"], "generic_gasoline")
+        self.assertEqual(r_ign_spark["confidence"], "ignition_type")
+
+        r_fb = match_vehicle_profile(profiles)
+        self.assertEqual(r_fb["slug"], "generic_obd2")
+        self.assertEqual(r_fb["confidence"], "fallback")
+
+    def test_http_auto_detect_and_session_replay(self):
+        # 1. Connect in demo as generic_obd2 -> auto-detect should detect gasoline (0151=01) and update session VIN
+        st, conn = _http_json(
+            f"{self.base_url}/api/connect",
+            method="POST",
+            payload={"mode": "demo", "vehicle_slug": "generic_obd2"},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(conn["ok"])
+        demo_sid = conn["obd"]["active_session_id"]
+
+        st, det = _http_json(
+            f"{self.base_url}/api/scanner/auto-detect",
+            method="POST",
+            payload={"apply_profile": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(det["ok"])
+        self.assertEqual(det["vin"], "1HGCM82633A004352")
+        self.assertEqual(det["fuel_type_code"], 1)
+        self.assertEqual(det["ignition_type"], "spark")
+        self.assertEqual(det["matched_slug"], "generic_gasoline")
+        self.assertEqual(det["confidence"], "fuel_type")
+        self.assertTrue(det["applied"])
+
+        st, sess_after = _http_json(f"{self.base_url}/api/sessions/{demo_sid}")
+        self.assertEqual(st, 200)
+        self.assertEqual(sess_after["session"]["vin"], "1HGCM82633A004352")
+
+        _http_json(f"{self.base_url}/api/disconnect", method="POST", payload={})
+
+        # 2. Seed a recorded SQLite session and play it back via POST /api/sessions/<id>/replay
+        rec_sid = self.db.create_session(
+            vehicle_slug="generic_obd2",
+            mode="live",
+            adapter_version="ELM327 v1.5",
+            protocol="ISO 15765-4 CAN (11 bit, 500 kbaud)",
+        )
+        vin_hex = " ".join(f"{ord(c):02X}" for c in "KPA2022MUSSOD2201")
+        part_hex = " ".join(f"{ord(c):02X}" for c in "DCM62AP-SY22")
+        # Build ATH1 multi-frame for 0902 (49 02 01 + 17 bytes = 20 bytes)
+        p_vin = ["49", "02", "01"] + [f"{ord(c):02X}" for c in "KPA2022MUSSOD2201"]
+        vin_ath1 = "\n".join([
+            f"7E8 10 14 {' '.join(p_vin[:6])}",
+            f"7E8 21 {' '.join(p_vin[6:13])}",
+            f"7E8 22 {' '.join(p_vin[13:20])} 00 00 00",
+        ])
+        p_part = ["62", "F1", "87"] + [f"{ord(c):02X}" for c in "DCM62AP-SY22"]
+        part_ath1 = "\n".join([
+            f"7E8 10 0F {' '.join(p_part[:6])}",
+            f"7E8 21 {' '.join(p_part[6:13])}",
+            f"7E8 22 {' '.join(p_part[13:])} 00 00 00 00 00",
+        ])
+        recorded_entries = [
+            ("ECM", "010C", "7E8 04 41 0C 0C 80 00 00 00"),
+            ("ECM", "010C", "7E8 04 41 0C 1F 40 00 00 00"),
+            ("ECM", "0105", "7E8 03 41 05 7A 00 00 00 00"),
+            ("ECM", "0101", "7E8 06 41 01 81 0F EB 00 00"),
+            ("ECM", "0141", "7E8 06 41 41 00 0F EB 20 00"),
+            ("ECM", "0151", "7E8 03 41 51 04 00 00 00 00"),
+            ("ECM", "0902", vin_ath1),
+            ("ECM", "22F187", part_ath1),
+            ("ECM", "1902AF", "7E8 07 59 02 AF 02 99 00 2F"),
+        ]
+        for mod, cmd, raw in recorded_entries:
+            self.db.log_raw_bus(rec_sid, cmd, raw, module_code=mod, tx_id="7DF", rx_id="7E8")
+        self.db.log_telemetry_batch(rec_sid, [
+            {"signal_key": "0123", "value": 310.5, "unit": "bar", "raw_hex": "0C 21"},
+        ])
+        self.db.close_session(rec_sid)
+
+        st, rep = _http_json(
+            f"{self.base_url}/api/sessions/{rec_sid}/replay",
+            method="POST",
+            payload={"replay_readonly": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["obd"]["mode"], "replay")
+        self.assertEqual(rep["obd"]["replay_session_id"], rec_sid)
+        self.assertIsNone(rep["obd"]["active_session_id"])
+
+        # Sequential cycling on send_raw for (ECM, 010C)
+        st, r1 = _http_json(f"{self.base_url}/api/raw", method="POST", payload={"cmd": "010C"})
+        self.assertEqual(st, 200)
+        self.assertIn("0C 80", r1["raw"])
+        st, r2 = _http_json(f"{self.base_url}/api/raw", method="POST", payload={"cmd": "010C"})
+        self.assertEqual(st, 200)
+        self.assertIn("1F 40", r2["raw"])
+
+        # Readiness & exec_function in replay mode
+        st, rd = _http_json(
+            f"{self.base_url}/api/scanner/readiness",
+            method="POST",
+            payload={"include_mode06": False, "include_mode09": False},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(rd["ok"])
+        self.assertEqual(rd["ignition_type"], "compression")
+        self.assertEqual(rd["fuel_type_code"], 4)
+
+        st, ex = _http_json(
+            f"{self.base_url}/api/scanner/exec",
+            method="POST",
+            payload={"module_code": "ECM", "commands": ["22F187"]},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(ex["ok"])
+        self.assertEqual(ex["results"][0]["cmd"], "22F187")
+        self.assertEqual(bytes.fromhex("".join(ex["results"][0]["frames"][0]["payload"][3:])).decode("ascii"), "DCM62AP-SY22")
+
+        # Auto-detect during replay resolves Musso from replayed 0902 KPA...
+        st, det_rep = _http_json(
+            f"{self.base_url}/api/scanner/auto-detect",
+            method="POST",
+            payload={"apply_profile": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(det_rep["matched_slug"], "ssangyong_musso_2022_d22dtr")
+        self.assertEqual(det_rep["confidence"], "vin_pattern")
+
+        # Ensure original session raw_bus_logs count was NOT overwritten or inflated
+        st, rec_after = _http_json(f"{self.base_url}/api/sessions/{rec_sid}")
+        self.assertEqual(st, 200)
+        self.assertEqual(rec_after["session"]["raw_count"], len(recorded_entries))
+
+        _http_json(f"{self.base_url}/api/disconnect", method="POST", payload={})
+
+
+class TestCloudAndPortableJsonl(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.db_path = os.path.join(cls.tmp.name, "nested", "cloud_test.db")
+        cls.catalog_path = os.path.join(cls.tmp.name, "catalog.json")
+        cls.db = StudioDB(db_path=cls.db_path)
+        cls.db.seed_defaults(custom_views_path=os.path.join(cls.tmp.name, "missing_views.json"))
+        cls.db.export_catalog_json(cls.catalog_path)
+        cls.bridge = OBDBridge(db=cls.db)
+
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+        cls.server.studio_db = cls.db
+        cls.server.studio_bridge = cls.bridge
+        cls.server.catalog_path = cls.catalog_path
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.bridge.disconnect()
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.tmp.cleanup()
+
+    def test_obd_db_path_env_override_and_parent_dir_creation(self):
+        nested_db = os.path.join(self.tmp.name, "env_dir", "sub", "override.db")
+        prev = os.environ.get("OBD_DB_PATH")
+        try:
+            os.environ["OBD_DB_PATH"] = nested_db
+            env_db = StudioDB()
+            self.assertEqual(env_db.db_path, nested_db)
+            self.assertTrue(os.path.isfile(nested_db))
+        finally:
+            if prev is None:
+                os.environ.pop("OBD_DB_PATH", None)
+            else:
+                os.environ["OBD_DB_PATH"] = prev
+
+    def test_import_jsonl_session_raw_bus_buffer_and_raw_bus_logs_formats(self):
+        # 1. RawBusBuffer format
+        raw_bus_buffer_lines = "\n".join([
+            json.dumps({
+                "ts": 1700000000.5,
+                "iso_time": "2026-01-01T12:00:00Z",
+                "module_code": "ECM",
+                "tx_id": "7E0",
+                "rx_id": "7E8",
+                "cmd": "010C",
+                "raw": "7E8 04 41 0C 0C 80 00 00 00",
+                "assembled_hex": "41 0C 0C 80",
+                "nrc": None,
+                "latency_ms": 18,
+            }),
+            json.dumps({
+                "ts": 1700000001.0,
+                "iso_time": "2026-01-01T12:00:01Z",
+                "module_code": "ECM",
+                "tx_id": "7E0",
+                "rx_id": "7E8",
+                "cmd": "22F180",
+                "raw": "7E8 03 7F 22 31 00 00 00 00",
+                "assembled_hex": "7F 22 31",
+                "nrc": {"nrc": "31", "description": "Request out of range"},
+                "latency_ms": 25,
+            }),
+        ])
+        res1 = self.db.import_jsonl_session(
+            raw_bus_buffer_lines,
+            filename="buffer_capture.jsonl",
+            vehicle_slug="generic_obd2",
+            vin="1HGCM82633A004352",
+        )
+        self.assertTrue(res1["ok"])
+        self.assertEqual(res1["imported_count"], 2)
+        sess1 = self.db.get_session(res1["session_id"])
+        self.assertEqual(sess1["mode"], "imported_jsonl")
+        self.assertEqual(sess1["status"], "closed")
+        self.assertEqual(sess1["vin"], "1HGCM82633A004352")
+        self.assertEqual(json.loads(sess1["summary_json"]), {
+            "filename": "buffer_capture.jsonl",
+            "imported_count": 2,
+        })
+        logs1 = self.db.get_session_raw_logs(res1["session_id"])
+        self.assertEqual(len(logs1), 2)
+        self.assertEqual(logs1[0]["command"], "010C")
+        self.assertEqual(logs1[0]["raw_response"], "7E8 04 41 0C 0C 80 00 00 00")
+        self.assertEqual(logs1[1]["status"], "nrc")
+        self.assertEqual(logs1[1]["parsed"]["negative_responses"][0]["nrc"], "31")
+        self.assertEqual(logs1[1]["parsed"]["latency_ms"], 25)
+
+        # 2. raw_bus_logs format ({request_cmd, raw_response, ok, ...})
+        raw_bus_logs_lines = "\n".join([
+            json.dumps({
+                "request_cmd": "0105",
+                "raw_response": "7E8 03 41 05 7A 00 00 00 00",
+                "ok": True,
+                "module_code": "ECM",
+                "tx_id": "7DF",
+                "rx_id": "7E8",
+            }),
+            json.dumps({
+                "request_cmd": "0123",
+                "raw_response": "NO DATA",
+                "ok": False,
+            }),
+        ])
+        res2 = self.db.import_jsonl_session(raw_bus_logs_lines, filename="external.jsonl")
+        self.assertTrue(res2["ok"])
+        self.assertEqual(res2["imported_count"], 2)
+        logs2 = self.db.get_session_raw_logs(res2["session_id"])
+        self.assertEqual(logs2[0]["command"], "0105")
+        self.assertEqual(logs2[0]["status"], "ok")
+        self.assertEqual(logs2[1]["command"], "0123")
+        self.assertEqual(logs2[1]["status"], "error")
+
+        # 3. Empty or invalid JSONL raises ValueError
+        with self.assertRaises(ValueError):
+            self.db.import_jsonl_session("   \nnot-json\n{\"foo\":\"bar\"}\n")
+
+    def test_http_export_and_import_jsonl_roundtrip(self):
+        # Create and populate a session
+        sid = self.db.create_session(vehicle_slug="generic_obd2", mode="live", vin="KPA2022MUSSOD2201")
+        self.db.log_raw_bus(sid, "010C", "7E8 04 41 0C 0C 80 00 00 00", module_code="ECM", tx_id="7DF", rx_id="7E8")
+        self.db.log_raw_bus(sid, "0105", "7E8 03 41 05 78 00 00 00 00", module_code="ECM", tx_id="7DF", rx_id="7E8")
+        self.db.close_session(sid)
+
+        # GET /api/sessions/<id>/export?format=jsonl
+        with urlopen(f"{self.base_url}/api/sessions/{sid}/export?format=jsonl", timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertTrue(resp.headers.get("Content-Type", "").startswith("application/x-ndjson"))
+            self.assertIn(f'filename="obd2_session_{sid}.jsonl"', resp.headers.get("Content-Disposition", ""))
+            jsonl_body = resp.read().decode("utf-8")
+
+        exported_lines = [json.loads(line) for line in jsonl_body.splitlines() if line.strip()]
+        self.assertEqual(len(exported_lines), 2)
+        self.assertEqual(exported_lines[0]["command"], "010C")
+        self.assertEqual(exported_lines[1]["command"], "0105")
+
+        # POST /api/sessions/import-jsonl
+        st, imp = _http_json(
+            f"{self.base_url}/api/sessions/import-jsonl",
+            method="POST",
+            payload={
+                "content": jsonl_body,
+                "filename": f"obd2_session_{sid}.jsonl",
+                "vehicle_slug": "ssangyong_musso_2022_d22dtr",
+                "vin": "KPA2022MUSSOD2201",
+            },
+        )
+        self.assertEqual(st, 201)
+        self.assertTrue(imp["ok"])
+        self.assertEqual(imp["imported_count"], 2)
+        imp_sid = imp["session_id"]
+        self.assertNotEqual(imp_sid, sid)
+
+        # Imported session is immediately playable in Replay
+        st, rep = _http_json(
+            f"{self.base_url}/api/sessions/{imp_sid}/replay",
+            method="POST",
+            payload={"replay_readonly": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["raw_count"], 2)
+
+        st, raw_res = _http_json(f"{self.base_url}/api/raw", method="POST", payload={"cmd": "010C"})
+        self.assertEqual(st, 200)
+        self.assertIn("0C 80", raw_res["raw"])
+        _http_json(f"{self.base_url}/api/disconnect", method="POST", payload={})
+
+        # Empty content returns 400
+        st, bad = _http_json(
+            f"{self.base_url}/api/sessions/import-jsonl",
+            method="POST",
+            payload={"content": "   ", "filename": "empty.jsonl"},
+        )
+        self.assertEqual(st, 400)
+        self.assertFalse(bad["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()
