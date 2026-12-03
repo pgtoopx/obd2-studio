@@ -3,6 +3,8 @@
 A universal, installable **PWA (Progressive Web App)** and cross-platform Python Wi-Fi bridge for **OBD-II vehicle diagnostics**, real-time sensor monitoring, DTC inspection, and custom dashboard creation.
 
 - **Live Static App (GitHub Pages):** [https://pgtoopx.github.io/obd2-studio/](https://pgtoopx.github.io/obd2-studio/)
+- **Cloud SQLite Server (Cloudflare):** `https://obd2.cognifycl.online`
+- **Android APK (`mobile/`):** [mobile/dist/obd2-studio-debug.apk](mobile/dist/obd2-studio-debug.apk) (see [mobile/README.md](mobile/README.md) and [AGENTS.md](AGENTS.md))
 
 ## Transport Compatibility Matrix
 
@@ -10,8 +12,8 @@ A universal, installable **PWA (Progressive Web App)** and cross-platform Python
 | :--- | :---: | :--- | :--- |
 | **Bluetooth BLE (4.0/5.0)** | **Yes** (Web Bluetooth) | Android, Windows, Linux, macOS (Chrome / Edge) | Zero installation. Ideal for Vgate iCar Pro BLE, Veepeak BLE+, OBDLink CX. |
 | **USB / Serial / BT Classic COM** | **Yes** (Web Serial) | Windows, Linux, macOS (Chrome / Edge Desktop) | Works like ESP32 web flashers (`/dev/ttyUSB0`, `/dev/rfcomm0`, `COMx`). |
-| **Wi-Fi ELM327 (`192.168.0.10:35000`)** | Via **Local Bridge** | Windows & Linux (`start_windows.bat` / `start_linux.sh`) | Browsers cannot open raw TCP sockets; the zero-dependency Python bridge relays TCP to HTTP. |
-| **Demo Simulator** | **Yes** (Client-Side JS) | All modern browsers | Simulates a SsangYong Musso 2.2 warming up after intake reassembly & coolant refill. |
+| **Wi-Fi ELM327 (`192.168.0.10:35000`)** | Via **Local Bridge** or **Android APK** | Windows/Linux (`server.py`) & Android (`ElmTcpPlugin`) | Browsers cannot open raw TCP sockets; use the Android APK (`mobile/`) for direct phone-to-dongle TCP or `server.py` on desktop. |
+| **Demo & SQLite Replay** | **Yes** (Client-Side JS / SQLite) | All modern browsers & Android APK | Simulates vehicles or replays saved `.jsonl` / SQLite `raw_bus_logs` sessions offline. |
 
 ## Quick Start
 
