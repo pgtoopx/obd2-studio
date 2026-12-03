@@ -127,7 +127,9 @@ jobs:
         run: |
           if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
             mkdir -p "$HOME/.android"
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 -d > "$HOME/.android/debug.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 -d > mobile/android/debug.keystore
+            cp mobile/android/debug.keystore "$HOME/.android/debug.keystore"
+            keytool -list -keystore mobile/android/debug.keystore -storepass android -alias androiddebugkey
             echo "Restored persistent debug.keystore from ANDROID_KEYSTORE_BASE64"
           else
             echo "ANDROID_KEYSTORE_BASE64 not set; Gradle will use default debug.keystore"
