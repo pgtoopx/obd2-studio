@@ -2058,5 +2058,256 @@ class TestBugFixRegressions(unittest.TestCase):
             tmp.cleanup()
 
 
+class TestSettingsMaintainersBackendCRUD(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.db_path = os.path.join(cls.tmp.name, "maintainers.db")
+        cls.catalog_path = os.path.join(cls.tmp.name, "catalog.json")
+        cls.db = StudioDB(db_path=cls.db_path)
+        cls.db.seed_defaults(custom_views_path=os.path.join(cls.tmp.name, "missing.json"))
+        cls.db.export_catalog_json(cls.catalog_path)
+        cls.bridge = OBDBridge(db=cls.db)
+
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+        cls.server.studio_db = cls.db
+        cls.server.studio_bridge = cls.bridge
+        cls.server.catalog_path = cls.catalog_path
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.bridge.disconnect()
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.tmp.cleanup()
+
+    def test_db_function_config_and_session_crud(self):
+        self.db.create_vehicle({
+            "slug": "maint_db_veh",
+            "name": "Maint DB Vehicle",
+            "extends_slug": "generic_diesel",
+            "fuel_type": "diesel",
+        })
+        fn = self.db.upsert_function("maint_db_veh", {
+            "code": "custom_fn_1",
+            "name": "Custom Fn 1",
+            "commands": ["22F190"],
+            "watch_ids": [],
+        })
+        self.assertEqual(fn["code"], "custom_fn_1")
+        self.assertTrue(self.db.delete_function("maint_db_veh", "custom_fn_1"))
+        self.assertFalse(self.db.delete_function("maint_db_veh", "custom_fn_1"))
+
+        cfg = self.db.upsert_config("maint_db_veh", "dpf", {"soot_warn_pct": 60, "regen_temp_min_c": 575})
+        self.assertEqual(cfg["config_key"], "dpf")
+        self.assertTrue(self.db.delete_config("maint_db_veh", "dpf"))
+        self.assertFalse(self.db.delete_config("maint_db_veh", "dpf"))
+
+        sid = self.db.create_session("maint_db_veh", "demo", "ELM327", "CAN", vin="TESTVIN123")
+        self.db.log_raw_bus(sid, "010C", "7E8 04 41 0C 0C 80")
+        self.db.log_telemetry_batch(sid, [{"signal_key": "010C", "value": 800, "unit": "RPM", "raw_hex": "0C 80"}])
+        self.db.close_session(sid, summary={"existing_key": 42})
+
+        upd = self.db.update_session(sid, {
+            "label": "Prueba taller",
+            "notes": "Sin fugas",
+            "vin": "KPA2022UPDATED001",
+            "status": "closed",
+        })
+        self.assertIsNotNone(upd)
+        self.assertEqual(upd["vin"], "KPA2022UPDATED001")
+        summary_parsed = json.loads(upd["summary_json"])
+        self.assertEqual(summary_parsed["existing_key"], 42)
+        self.assertEqual(summary_parsed["label"], "Prueba taller")
+        self.assertEqual(summary_parsed["notes"], "Sin fugas")
+
+        self.assertIsNone(self.db.update_session(999999, {"label": "Missing"}))
+        with self.assertRaises(ValueError):
+            self.db.update_session(sid, {"vehicle_slug": "nonexistent_slug"})
+
+        self.assertTrue(self.db.delete_session(sid))
+        self.assertIsNone(self.db.get_session(sid))
+        self.assertEqual(self.db.get_session_raw_logs(sid), [])
+        self.assertEqual(self.db.get_session_samples(sid), [])
+        self.assertFalse(self.db.delete_session(sid))
+        self.db.delete_vehicle("maint_db_veh")
+
+    def test_http_functions_configs_connections_and_sessions_put_delete(self):
+        # Crear vehículo derivado de generic_diesel
+        st, _ = _http_json(
+            f"{self.base_url}/api/vehicles",
+            method="POST",
+            payload={"slug": "maint_http_veh", "name": "Maint HTTP Vehicle", "extends_slug": "generic_diesel"},
+        )
+        self.assertEqual(st, 201)
+
+        # 1. Functions PUT / DELETE
+        st, fn_res = _http_json(
+            f"{self.base_url}/api/vehicles/maint_http_veh/functions/dpf_check_fn",
+            method="PUT",
+            payload={
+                "name": "Chequeo DPF Custom",
+                "category": "aftertreatment",
+                "module_code": "ECM",
+                "function_type": "preset",
+                "commands": ["22F190", "017A"],
+                "watch_ids": ["017A", "017C_IN"],
+                "safety_level": "read_only",
+                "validation_status": "verified",
+                "description": "Lectura rápida de DPF",
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(fn_res["ok"])
+        self.assertEqual(fn_res["function"]["code"], "dpf_check_fn")
+        self.assertEqual(fn_res["function"]["commands"], ["22F190", "017A"])
+
+        # Partial PUT updates name without wiping commands
+        st, fn_upd = _http_json(
+            f"{self.base_url}/api/vehicles/maint_http_veh/functions/dpf_check_fn",
+            method="PUT",
+            payload={"name": "Chequeo DPF Editado"},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(fn_upd["function"]["name"], "Chequeo DPF Editado")
+        self.assertEqual(fn_upd["function"]["commands"], ["22F190", "017A"])
+
+        # Inherited function delete returns 400
+        st, inh_fn_del = _http_json(
+            f"{self.base_url}/api/vehicles/maint_http_veh/functions/ecu_identification",
+            method="DELETE",
+        )
+        self.assertEqual(st, 400)
+        self.assertFalse(inh_fn_del["ok"])
+
+        st, fn_del = _http_json(
+            f"{self.base_url}/api/vehicles/maint_http_veh/functions/dpf_check_fn",
+            method="DELETE",
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(fn_del["ok"])
+
+        st, fn_del_missing = _http_json(
+            f"{self.base_url}/api/vehicles/maint_http_veh/functions/dpf_check_fn",
+            method="DELETE",
+        )
+        self.assertEqual(st, 404)
+
+        # 2. Configs PUT / DELETE (including DPF + catalog export)
+        st, cfg_res = _http_json(
+            f"{self.base_url}/api/vehicles/maint_http_veh/configs/dpf",
+            method="PUT",
+            payload={
+                "value": {
+                    "soot_warn_pct": 55,
+                    "soot_crit_pct": 85,
+                    "regen_temp_min_c": 580,
+                    "soot_pid": "018C",
+                    "temp_pid": "017C_IN",
+                    "status_pid": "221100",
+                }
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(cfg_res["ok"])
+        self.assertEqual(cfg_res["config"]["value"]["regen_temp_min_c"], 580)
+
+        with open(self.catalog_path, "r", encoding="utf-8") as fh:
+            cat = json.load(fh)
+        self.assertEqual(cat["vehicles"]["maint_http_veh"]["configs"]["dpf"]["soot_crit_pct"], 85)
+
+        st, cfg_del = _http_json(
+            f"{self.base_url}/api/vehicles/maint_http_veh/configs/dpf",
+            method="DELETE",
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(cfg_del["ok"])
+
+        st, cfg_del_missing = _http_json(
+            f"{self.base_url}/api/vehicles/maint_http_veh/configs/dpf",
+            method="DELETE",
+        )
+        self.assertEqual(st, 404)
+
+        # 3. Connections PUT / DELETE
+        st, conn_created = _http_json(
+            f"{self.base_url}/api/connections",
+            method="POST",
+            payload={
+                "name": "Taller Test Wi-Fi",
+                "transport": "wifi_tcp",
+                "host": "192.168.0.10",
+                "port": 35000,
+                "vehicle_slug": "maint_http_veh",
+                "is_default": 0,
+            },
+        )
+        self.assertEqual(st, 201)
+        conn_id = conn_created["connection"]["id"]
+
+        st, conn_upd = _http_json(
+            f"{self.base_url}/api/connections/{conn_id}",
+            method="PUT",
+            payload={
+                "name": "Taller Test Wi-Fi Editada",
+                "host": "192.168.0.25",
+                "port": 35001,
+                "is_default": 1,
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(conn_upd["ok"])
+        self.assertEqual(conn_upd["connection"]["name"], "Taller Test Wi-Fi Editada")
+        self.assertEqual(conn_upd["connection"]["host"], "192.168.0.25")
+        self.assertEqual(conn_upd["connection"]["is_default"], 1)
+
+        st, conn_missing = _http_json(
+            f"{self.base_url}/api/connections/999999",
+            method="PUT",
+            payload={"name": "Nope"},
+        )
+        self.assertEqual(st, 404)
+
+        st, conn_del = _http_json(f"{self.base_url}/api/connections/{conn_id}", method="DELETE")
+        self.assertEqual(st, 200)
+        self.assertTrue(conn_del["ok"])
+
+        # 4. Sessions PUT / DELETE
+        sid = self.db.create_session("maint_http_veh", "demo", "ELM327", "CAN", vin="VINORIG01")
+        self.db.log_raw_bus(sid, "0105", "7E8 03 41 05 7A")
+        self.db.log_telemetry_batch(sid, [{"signal_key": "0105", "value": 82, "unit": "°C", "raw_hex": "7A"}])
+
+        st, ses_upd = _http_json(
+            f"{self.base_url}/api/sessions/{sid}",
+            method="PUT",
+            payload={"label": "Sesión HTTP", "notes": "Termostato OK", "vin": "VINHTTP99", "status": "closed"},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(ses_upd["ok"])
+        self.assertEqual(ses_upd["session"]["vin"], "VINHTTP99")
+        self.assertEqual(ses_upd["session"]["status"], "closed")
+        self.assertEqual(json.loads(ses_upd["session"]["summary_json"])["label"], "Sesión HTTP")
+
+        st, ses_del = _http_json(f"{self.base_url}/api/sessions/{sid}", method="DELETE")
+        self.assertEqual(st, 200)
+        self.assertTrue(ses_del["ok"])
+
+        st, ses_after = _http_json(f"{self.base_url}/api/sessions/{sid}")
+        self.assertEqual(st, 404)
+        st, ses_upd_after = _http_json(f"{self.base_url}/api/sessions/{sid}", method="PUT", payload={"label": "X"})
+        self.assertEqual(st, 404)
+        st, ses_del_after = _http_json(f"{self.base_url}/api/sessions/{sid}", method="DELETE")
+        self.assertEqual(st, 404)
+
+        # Cleanup vehicle
+        st, _ = _http_json(f"{self.base_url}/api/vehicles/maint_http_veh", method="DELETE")
+        self.assertEqual(st, 200)
+
+
 if __name__ == "__main__":
     unittest.main()

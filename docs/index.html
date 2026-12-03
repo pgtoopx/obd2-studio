@@ -183,9 +183,22 @@
     html.theme-light .bg-red-950\/40,
     html.theme-light .bg-red-950\/60,
     html.theme-light .bg-red-950\/95 { background-color: #fef2f2 !important; }
+    html.theme-light .bg-slate-900\/70,
+    html.theme-light .bg-slate-900\/50 {
+      background-color: #ffffff !important;
+    }
+    html.theme-light .bg-slate-950\/50,
+    html.theme-light .bg-slate-950\/75 {
+      background-color: #f8fafc !important;
+    }
+    html.theme-light .hover\:bg-slate-900\/50:hover,
+    html.theme-light .hover\:bg-slate-900\/60:hover {
+      background-color: #f1f5f9 !important;
+    }
     html.theme-light .bg-purple-950\/60 { background-color: #f5f3ff !important; }
     html.theme-light input,
-    html.theme-light select {
+    html.theme-light select,
+    html.theme-light textarea {
       background-color: #ffffff !important;
       border-color: #94a3b8 !important;
       color: #0f172a !important;
@@ -193,6 +206,27 @@
     html.theme-light #selDpfProfile {
       background-color: transparent !important;
       border-color: transparent !important;
+    }
+
+    /* Compact Workshop UI mode & optional Min/Max badge visibility */
+    html.compact-ui .glass-card {
+      padding: 0.75rem !important;
+    }
+    html.compact-ui #intakeLevelsGrid {
+      gap: 0.5rem !important;
+    }
+    html.compact-ui #intakeLevelsGrid > div,
+    html.compact-ui #thermalMiniGrid > div,
+    html.compact-ui #allSensorsGrid > div {
+      padding: 0.55rem !important;
+    }
+    html.compact-ui table th,
+    html.compact-ui table td {
+      padding-top: 0.3rem !important;
+      padding-bottom: 0.3rem !important;
+    }
+    html.hide-minmax-badges [id^="mm_"] {
+      display: none !important;
     }
   </style>
 </head>
@@ -248,6 +282,9 @@
             </button>
             <button onclick="toggleTheme()" id="btnThemeToggle" class="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold text-slate-400 hover:text-sky-300 hover:bg-slate-800/80 transition" title="Cambiar entre tema Oscuro (Taller) y Claro (Exterior)" aria-label="Cambiar tema claro u oscuro">
               <span id="themeIcon">☀️</span>
+            </button>
+            <button onclick="openSettingsModal()" id="btnSettings" class="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold text-slate-400 hover:text-sky-300 hover:bg-slate-800/80 transition" title="Configuraciones y Mantenedores" aria-label="Configuraciones">
+              ⚙️
             </button>
           </div>
 
@@ -1435,6 +1472,16 @@
           <option value="verified">verified</option>
         </select>
       </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label for="modKeepaliveCmd" class="block text-[11px] text-slate-300 mb-0.5">Keepalive CMD</label>
+          <input id="modKeepaliveCmd" aria-label="Comando keepalive UDS" type="text" value="3E80" placeholder="ej: 3E80" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono uppercase" />
+        </div>
+        <div>
+          <label for="modCanBaud" class="block text-[11px] text-slate-300 mb-0.5">CAN Baud (kbps)</label>
+          <input id="modCanBaud" aria-label="Velocidad CAN en kbps" type="number" value="500" min="1" max="2000" placeholder="500" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono" />
+        </div>
+      </div>
       <input id="modNotes" aria-label="Notas del módulo ECU" type="text" placeholder="Notas / DIDs de descubrimiento (opcional)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white" />
       <div class="flex justify-end gap-2 pt-2">
         <button onclick="closeModuleModal()" class="min-h-[40px] px-3 py-2 rounded-xl bg-slate-800 text-slate-200">Cancelar</button>
@@ -1550,6 +1597,31 @@
           </div>
         </div>
 
+        <details id="sigThresholdsDetails" class="rounded-xl bg-slate-950/60 border border-slate-800">
+          <summary class="cursor-pointer select-none px-3 py-2 font-semibold text-slate-300 text-[11px] flex items-center justify-between hover:text-white">
+            <span>Umbrales de Alerta (opcional)</span>
+            <span class="text-[10px] text-slate-400 font-mono">warn_low / crit_low / warn_high / crit_high</span>
+          </summary>
+          <div class="px-3 pb-3 pt-1 grid grid-cols-2 sm:grid-cols-4 gap-2 border-t border-slate-800/80">
+            <div>
+              <label for="sigWarnLow" class="text-[11px] text-slate-300">warn_low</label>
+              <input id="sigWarnLow" type="number" step="any" placeholder="--" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono" />
+            </div>
+            <div>
+              <label for="sigCritLow" class="text-[11px] text-slate-300">crit_low</label>
+              <input id="sigCritLow" type="number" step="any" placeholder="--" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono" />
+            </div>
+            <div>
+              <label for="sigWarnHigh" class="text-[11px] text-slate-300">warn_high</label>
+              <input id="sigWarnHigh" type="number" step="any" placeholder="--" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono" />
+            </div>
+            <div>
+              <label for="sigCritHigh" class="text-[11px] text-slate-300">crit_high</label>
+              <input id="sigCritHigh" type="number" step="any" placeholder="--" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono" />
+            </div>
+          </div>
+        </details>
+
         <!-- Caja de prueba de decodificación -->
         <div class="p-3 rounded-xl bg-slate-950 border border-sky-500/30 space-y-2">
           <div class="font-bold text-sky-300">Probar Decodificación (Test Decode)</div>
@@ -1638,6 +1710,314 @@
       <div class="flex justify-end gap-2 pt-2">
         <button onclick="closeQuickAddModal()" class="min-h-[40px] px-3 py-1.5 rounded-lg text-xs bg-slate-800 text-slate-200">Cancelar</button>
         <button onclick="confirmQuickAdd()" class="min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950">Agregar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL CENTRO DE CONFIGURACIONES Y MANTENEDORES -->
+  <div id="settingsModal" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="fixed inset-0" onclick="closeSettingsModal()" aria-hidden="true"></div>
+    <div class="relative w-full max-w-5xl max-h-[92vh] bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl flex flex-col overflow-hidden z-10">
+      <!-- Sticky Header -->
+      <div class="px-4 sm:px-5 py-3 border-b border-slate-800 bg-slate-900/95 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-lg shrink-0">⚙️</div>
+          <div class="min-w-0">
+            <h2 id="settingsModalTitle" class="text-sm sm:text-base font-bold text-white truncate">Configuraciones y Mantenedores</h2>
+            <p class="text-[11px] text-slate-400 truncate">Preferencias del escáner, alertas acústicas, red y CRUD multi-vehículo</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-2 w-full sm:w-auto justify-end">
+          <input id="settingsSectionSearch" type="search" oninput="filterSettingsSections(this.value)" placeholder="Filtrar sección..." aria-label="Filtrar secciones de configuración" class="flex-1 sm:w-48 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-sky-500" />
+          <button type="button" onclick="closeSettingsModal()" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar configuraciones">
+            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Body: Sidebar Nav + Scrollable Content -->
+      <div class="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+        <nav id="settingsNavList" aria-label="Secciones de configuración" class="w-full md:w-60 shrink-0 bg-slate-950/70 border-b md:border-b-0 md:border-r border-slate-800 p-2 md:p-3 flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto">
+          <button type="button" id="setNav_appearance" onclick="switchSettingsSection('appearance')" data-keywords="apariencia tema claro oscuro pantalla wake lock compacto" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 bg-sky-500 text-slate-950">
+            <span>🎨</span><span class="whitespace-nowrap">Apariencia y Pantalla</span>
+          </button>
+          <button type="button" id="setNav_audio" onclick="switchSettingsSection('audio')" data-keywords="sonido audio alertas alarma volumen tono dtc dpf temperatura bateria" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
+            <span>🔔</span><span class="whitespace-nowrap">Sonidos y Alertas</span>
+          </button>
+          <button type="button" id="setNav_telemetry_network" onclick="switchSettingsSection('telemetry_network')" data-keywords="telemetria red polling demo cloud bridge wifi ble serial baud" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
+            <span>📡</span><span class="whitespace-nowrap">Telemetría y Red</span>
+          </button>
+          <button type="button" id="setNav_vehicles" onclick="switchSettingsSection('vehicles')" data-keywords="vehiculos perfiles clonar herencia vin" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
+            <span>🚘</span><span class="whitespace-nowrap">Vehículos</span>
+          </button>
+          <button type="button" id="setNav_modules" onclick="switchSettingsSection('modules')" data-keywords="modulos ecu can tx rx keepalive baud protocolo" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
+            <span>🧩</span><span class="whitespace-nowrap">Módulos ECU</span>
+          </button>
+          <button type="button" id="setNav_signals" onclick="switchSettingsSection('signals')" data-keywords="senales pids dids formulas decode umbrales" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
+            <span>📊</span><span class="whitespace-nowrap">Señales y PIDs</span>
+          </button>
+          <button type="button" id="setNav_functions" onclick="switchSettingsSection('functions')" data-keywords="funciones presets comandos uds diagnostico" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
+            <span>⚡</span><span class="whitespace-nowrap">Funciones del Vehículo</span>
+          </button>
+          <button type="button" id="setNav_configs" onclick="switchSettingsSection('configs')" data-keywords="configs configuraciones dpf hollín soot regeneracion json" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
+            <span>🛡️</span><span class="whitespace-nowrap">Configs &amp; DPF</span>
+          </button>
+          <button type="button" id="setNav_connections" onclick="switchSettingsSection('connections')" data-keywords="conexiones guardadas wifi ble serial demo default" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
+            <span>🔌</span><span class="whitespace-nowrap">Conexiones Guardadas</span>
+          </button>
+          <button type="button" id="setNav_data_backup" onclick="switchSettingsSection('data_backup')" data-keywords="sesiones datos respaldo backup json indexeddb sqlite version" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
+            <span>💾</span><span class="whitespace-nowrap">Sesiones, Datos y Respaldo</span>
+          </button>
+        </nav>
+
+        <div id="settingsContentPane" class="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-5 text-xs">
+          <!-- 1. APARIENCIA Y PANTALLA -->
+          <section id="setSec_appearance" class="space-y-4">
+            <div>
+              <h3 class="text-sm sm:text-base font-bold text-white">🎨 Apariencia y Pantalla</h3>
+              <p class="text-[11px] text-slate-400">Personalice el contraste visual para taller interior o luz solar directa y el comportamiento de pantalla.</p>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button type="button" id="setThemeCardDark" onclick="setAppTheme('dark')" class="p-3.5 rounded-2xl border text-left transition bg-slate-950 border-sky-500/60 ring-1 ring-sky-500/40 space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="font-bold text-white text-sm">🌙 Modo Oscuro (Taller)</span>
+                  <span id="setThemeBadgeDark" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/40">Activo</span>
+                </div>
+                <p class="text-[11px] text-slate-400">Fondo oscuro de bajo deslumbramiento ideal para cabina nocturna o taller.</p>
+                <div class="flex gap-1.5 pt-1">
+                  <span class="w-6 h-3 rounded bg-slate-950 border border-slate-700"></span>
+                  <span class="w-6 h-3 rounded bg-slate-900 border border-slate-700"></span>
+                  <span class="w-6 h-3 rounded bg-sky-500"></span>
+                </div>
+              </button>
+              <button type="button" id="setThemeCardLight" onclick="setAppTheme('light')" class="p-3.5 rounded-2xl border text-left transition bg-slate-950/60 border-slate-800 hover:border-slate-700 space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="font-bold text-white text-sm">☀️ Modo Claro (Exterior)</span>
+                  <span id="setThemeBadgeLight" class="hidden px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/40">Activo</span>
+                </div>
+                <p class="text-[11px] text-slate-400">Alto contraste sobre fondo claro para visibilidad bajo luz solar intensa.</p>
+                <div class="flex gap-1.5 pt-1">
+                  <span class="w-6 h-3 rounded bg-slate-100 border border-slate-300"></span>
+                  <span class="w-6 h-3 rounded bg-white border border-slate-300"></span>
+                  <span class="w-6 h-3 rounded bg-sky-600"></span>
+                </div>
+              </button>
+            </div>
+
+            <div class="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
+              <label class="flex items-start justify-between gap-3 cursor-pointer">
+                <div>
+                  <div class="font-bold text-slate-200 flex items-center gap-2">
+                    <span>💡 Mantener pantalla encendida (Wake Lock)</span>
+                    <span id="setWakeLockStatus" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">Inactivo</span>
+                  </div>
+                  <div class="text-[11px] text-slate-400 mt-0.5">Evita que el dispositivo apague la pantalla durante sesiones de diagnóstico activas.</div>
+                </div>
+                <input id="setKeepScreenAwake" type="checkbox" onchange="updateAppSetting('keepScreenAwake', this.checked)" class="mt-0.5 accent-sky-400 w-4 h-4 shrink-0" />
+              </label>
+
+              <div class="border-t border-slate-800/80 pt-3">
+                <label class="flex items-start justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div class="font-bold text-slate-200">📐 Modo compacto de taller</div>
+                    <div class="text-[11px] text-slate-400 mt-0.5">Reduce márgenes y relleno de tarjetas y tablas para mostrar más sensores en pantalla.</div>
+                  </div>
+                  <input id="setCompactUi" type="checkbox" onchange="updateAppSetting('compactUi', this.checked)" class="mt-0.5 accent-sky-400 w-4 h-4 shrink-0" />
+                </label>
+              </div>
+
+              <div class="border-t border-slate-800/80 pt-3">
+                <label class="flex items-start justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div class="font-bold text-slate-200">📈 Mostrar indicadores Mín / Máx en tarjetas</div>
+                    <div class="text-[11px] text-slate-400 mt-0.5">Muestra u oculta los picos mínimos y máximos registrados en el Monitor en Vivo.</div>
+                  </div>
+                  <input id="setShowMinMaxBadges" type="checkbox" onchange="updateAppSetting('showMinMaxBadges', this.checked)" class="mt-0.5 accent-sky-400 w-4 h-4 shrink-0" />
+                </label>
+              </div>
+            </div>
+          </section>
+
+          <!-- 2. SONIDOS Y ALERTAS -->
+          <section id="setSec_audio" class="hidden space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm sm:text-base font-bold text-white">🔔 Sonidos y Alertas Acústicas</h3>
+                <p class="text-[11px] text-slate-400">Configure volumen, tono, umbrales térmicos/eléctricos y eventos que disparan alertas sonoras.</p>
+              </div>
+              <button type="button" onclick="testSettingsAudio()" class="min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition shadow">
+                🔊 Probar sonido
+              </button>
+            </div>
+
+            <div class="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
+              <label class="flex items-center justify-between gap-3 cursor-pointer">
+                <div>
+                  <div class="font-bold text-slate-200">Activar alertas acústicas</div>
+                  <div class="text-[11px] text-slate-400">Sincronizado con el botón de campana en la barra superior.</div>
+                </div>
+                <input id="setAudioEnabled" type="checkbox" onchange="updateAppSetting('audioEnabled', this.checked)" class="accent-amber-400 w-4 h-4 shrink-0" />
+              </label>
+
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 border-t border-slate-800/80 pt-3">
+                <div>
+                  <div class="flex items-center justify-between mb-1">
+                    <label for="setAudioVolume" class="font-semibold text-slate-300">Volumen</label>
+                    <span id="setAudioVolumeLabel" class="font-mono font-bold text-amber-300">25%</span>
+                  </div>
+                  <input id="setAudioVolume" type="range" min="0.05" max="1" step="0.05" value="0.25" oninput="updateAppSetting('audioVolume', Number(this.value))" class="w-full accent-amber-400" />
+                </div>
+                <div>
+                  <label for="setAudioTone" class="block font-semibold text-slate-300 mb-1">Perfil de tono</label>
+                  <select id="setAudioTone" onchange="updateAppSetting('audioTone', this.value)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white">
+                    <option value="soft">Suave (Sine)</option>
+                    <option value="workshop">Taller (Triangle)</option>
+                    <option value="critical">Crítico (Sawtooth)</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="setAudioCooldownSec" class="block font-semibold text-slate-300 mb-1">Intervalo entre avisos (seg)</label>
+                  <input id="setAudioCooldownSec" type="number" min="1" max="60" value="5" onchange="updateAppSetting('audioCooldownSec', Number(this.value))" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
+                </div>
+              </div>
+            </div>
+
+            <div class="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
+              <div class="font-bold text-slate-200">Umbrales y Eventos Disparadores</div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label for="setAlertEctWarn" class="block text-[11px] text-slate-300 mb-1">Alerta ECT Advertencia (°C)</label>
+                  <input id="setAlertEctWarn" type="number" min="60" max="130" step="1" value="96" onchange="updateAppSetting('alertEctWarn', Number(this.value))" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
+                </div>
+                <div>
+                  <label for="setAlertEctCrit" class="block text-[11px] text-slate-300 mb-1">Alerta ECT Crítica (°C)</label>
+                  <input id="setAlertEctCrit" type="number" min="70" max="140" step="1" value="103" onchange="updateAppSetting('alertEctCrit', Number(this.value))" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
+                </div>
+                <div>
+                  <label for="setAlertBatLow" class="block text-[11px] text-slate-300 mb-1">Alerta Batería Baja (V)</label>
+                  <input id="setAlertBatLow" type="number" min="9" max="14" step="0.1" value="11.8" onchange="updateAppSetting('alertBatLow', Number(this.value))" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-slate-800/80 pt-3">
+                <label class="flex items-center gap-2.5 cursor-pointer text-slate-200">
+                  <input id="setAlertOnDtc" type="checkbox" onchange="updateAppSetting('alertOnDtc', this.checked)" class="accent-amber-400 w-4 h-4" />
+                  <span>Sonar al detectar nuevos DTCs en escaneo</span>
+                </label>
+                <label class="flex items-center gap-2.5 cursor-pointer text-slate-200">
+                  <input id="setAlertOnDpfRegen" type="checkbox" onchange="updateAppSetting('alertOnDpfRegen', this.checked)" class="accent-amber-400 w-4 h-4" />
+                  <span>Sonar al iniciar regeneración activa DPF</span>
+                </label>
+              </div>
+            </div>
+          </section>
+
+          <!-- 3. TELEMETRÍA Y RED -->
+          <section id="setSec_telemetry_network" class="hidden space-y-4">
+            <div>
+              <h3 class="text-sm sm:text-base font-bold text-white">📡 Telemetría, Automatización y Red</h3>
+              <p class="text-[11px] text-slate-400">Frecuencia de muestreo, automatización al conectar, URLs de backend y valores predeterminados del adaptador.</p>
+            </div>
+
+            <div class="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
+              <div class="font-bold text-slate-200">Muestreo y Automatización</div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label for="setPollIntervalMs" class="block text-[11px] text-slate-300 mb-1">Polling Adaptador Vivo (ms)</label>
+                  <input id="setPollIntervalMs" type="number" min="200" max="3000" step="50" value="450" onchange="updateAppSetting('pollIntervalMs', Number(this.value))" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
+                </div>
+                <div>
+                  <label for="setDemoPollIntervalMs" class="block text-[11px] text-slate-300 mb-1">Polling Modo Demo (ms)</label>
+                  <input id="setDemoPollIntervalMs" type="number" min="200" max="3000" step="50" value="500" onchange="updateAppSetting('demoPollIntervalMs', Number(this.value))" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
+                </div>
+                <div>
+                  <label for="setDpfProfileId" class="block text-[11px] text-slate-300 mb-1">Calibración DPF base</label>
+                  <select id="setDpfProfileId" onchange="updateAppSetting('dpfProfileId', this.value)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"></select>
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-slate-800/80 pt-3">
+                <label class="flex items-center gap-2.5 cursor-pointer text-slate-200">
+                  <input id="setAutoDetectOnConnect" type="checkbox" onchange="updateAppSetting('autoDetectOnConnect', this.checked)" class="accent-sky-400 w-4 h-4" />
+                  <span>Auto-detectar vehículo/combustible al conectar</span>
+                </label>
+                <label class="flex items-center gap-2.5 cursor-pointer text-slate-200">
+                  <input id="setAutoRecordOnConnect" type="checkbox" onchange="updateAppSetting('autoRecordOnConnect', this.checked)" class="accent-emerald-400 w-4 h-4" />
+                  <span>Iniciar grabación CSV (IndexedDB) automáticamente</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="font-bold text-slate-200">Red, Cloud Sync y Bridge Local</div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button type="button" onclick="testCloudConnection()" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">🩺 Probar Conexión</button>
+                  <button type="button" onclick="syncProfilesFromCloud()" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">🔄 Sync Perfiles</button>
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label for="setCloudUrl" class="block text-[11px] text-slate-300 mb-1">URL Backend SQLite / Cloud</label>
+                  <input id="setCloudUrl" type="url" placeholder="https://obd2.cognifycl.online" onchange="updateAppSetting('cloudUrl', this.value)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
+                </div>
+                <div>
+                  <label for="setBridgeUrl" class="block text-[11px] text-slate-300 mb-1">URL Wi-Fi Bridge Local</label>
+                  <input id="setBridgeUrl" type="url" placeholder="http://127.0.0.1:8080" onchange="updateAppSetting('bridgeUrl', this.value)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
+                </div>
+              </div>
+              <div id="setCloudTestResult" class="hidden text-[11px] font-mono p-2.5 rounded-xl bg-slate-900 border border-slate-800"></div>
+            </div>
+
+            <div class="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
+              <div class="font-bold text-slate-200">Valores Predeterminados del Adaptador</div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label for="setDefaultWifiIp" class="block text-[11px] text-slate-300 mb-1">IP Wi-Fi predeterminada</label>
+                  <input id="setDefaultWifiIp" type="text" placeholder="192.168.0.10" onchange="updateAppSetting('defaultWifiIp', this.value)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
+                </div>
+                <div>
+                  <label for="setDefaultWifiPort" class="block text-[11px] text-slate-300 mb-1">Puerto TCP predeterminado</label>
+                  <input id="setDefaultWifiPort" type="number" min="1" max="65535" placeholder="35000" onchange="updateAppSetting('defaultWifiPort', Number(this.value))" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
+                </div>
+                <div>
+                  <label for="setDefaultSerialBaud" class="block text-[11px] text-slate-300 mb-1">Baudrate Serial</label>
+                  <select id="setDefaultSerialBaud" onchange="updateAppSetting('defaultSerialBaud', Number(this.value))" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono">
+                    <option value="38400">38400</option>
+                    <option value="115200">115200</option>
+                    <option value="9600">9600</option>
+                    <option value="230400">230400</option>
+                  </select>
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label for="setDefaultBleFilter" class="block text-[11px] text-slate-300 mb-1">Filtro nombre BLE</label>
+                  <input id="setDefaultBleFilter" type="text" placeholder="ej: V-LINK" onchange="updateAppSetting('defaultBleFilter', this.value)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
+                </div>
+                <div>
+                  <label for="setDefaultBleServiceUuid" class="block text-[11px] text-slate-300 mb-1">BLE Service UUID</label>
+                  <input id="setDefaultBleServiceUuid" type="text" placeholder="Opcional" onchange="updateAppSetting('defaultBleServiceUuid', this.value)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
+                </div>
+                <div>
+                  <label for="setDefaultBleNotifyUuid" class="block text-[11px] text-slate-300 mb-1">BLE Notify Char UUID</label>
+                  <input id="setDefaultBleNotifyUuid" type="text" placeholder="Opcional" onchange="updateAppSetting('defaultBleNotifyUuid', this.value)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
+                </div>
+                <div>
+                  <label for="setDefaultBleWriteUuid" class="block text-[11px] text-slate-300 mb-1">BLE Write Char UUID</label>
+                  <input id="setDefaultBleWriteUuid" type="text" placeholder="Opcional" onchange="updateAppSetting('defaultBleWriteUuid', this.value)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 4..10 DYNAMIC MAINTAINER SECTIONS -->
+          <section id="setSec_vehicles" class="hidden space-y-4"><div id="settingsVehiclesBody" class="space-y-3"></div></section>
+          <section id="setSec_modules" class="hidden space-y-4"><div id="settingsModulesBody" class="space-y-3"></div></section>
+          <section id="setSec_signals" class="hidden space-y-4"><div id="settingsSignalsBody" class="space-y-3"></div></section>
+          <section id="setSec_functions" class="hidden space-y-4"><div id="settingsFunctionsBody" class="space-y-3"></div></section>
+          <section id="setSec_configs" class="hidden space-y-4"><div id="settingsConfigsBody" class="space-y-3"></div></section>
+          <section id="setSec_connections" class="hidden space-y-4"><div id="settingsConnectionsBody" class="space-y-3"></div></section>
+          <section id="setSec_data_backup" class="hidden space-y-4"><div id="settingsDataBackupBody" class="space-y-3"></div></section>
+        </div>
       </div>
     </div>
   </div>

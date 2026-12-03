@@ -865,6 +865,49 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     return self._send_json({"ok": False, "error": "Señal no encontrada"}, 404)
                 self._refresh_catalog()
                 return self._send_json({"ok": True, "signal": updated})
+
+            if len(parts) == 5 and parts[0] == "api" and parts[1] == "vehicles" and parts[3] == "functions":
+                slug, code = parts[2], parts[4]
+                if not self._db.get_vehicle(slug):
+                    return self._send_json({"ok": False, "error": f"Vehículo '{slug}' no encontrado"}, 404)
+                profile = self._db.resolve_vehicle_profile(slug)
+                existing_fn = next(
+                    (f for f in (profile or {}).get("functions", []) if f.get("code") == code),
+                    None,
+                )
+                merged_fn = {**(existing_fn or {}), **body, "code": code}
+                fn = self._db.upsert_function(slug, merged_fn)
+                self._refresh_catalog()
+                return self._send_json({"ok": True, "function": fn})
+
+            if len(parts) == 5 and parts[0] == "api" and parts[1] == "vehicles" and parts[3] == "configs":
+                slug, key = parts[2], parts[4]
+                if not self._db.get_vehicle(slug):
+                    return self._send_json({"ok": False, "error": f"Vehículo '{slug}' no encontrado"}, 404)
+                val = body.get("value", body)
+                cfg = self._db.upsert_config(slug, key, val)
+                self._refresh_catalog()
+                return self._send_json({"ok": True, "config": cfg})
+
+            if len(parts) == 3 and parts[0] == "api" and parts[1] == "connections":
+                try:
+                    conn_id = int(parts[2])
+                except ValueError:
+                    return self._send_json({"ok": False, "error": "ID de conexión inválido"}, 400)
+                updated = self._db.upsert_connection({**body, "id": conn_id})
+                if not updated:
+                    return self._send_json({"ok": False, "error": "Conexión no encontrada"}, 404)
+                return self._send_json({"ok": True, "connection": updated})
+
+            if len(parts) == 3 and parts[0] == "api" and parts[1] == "sessions":
+                try:
+                    sid = int(parts[2])
+                except ValueError:
+                    return self._send_json({"ok": False, "error": "ID de sesión inválido"}, 400)
+                updated = self._db.update_session(sid, body)
+                if not updated:
+                    return self._send_json({"ok": False, "error": "Sesión no encontrada"}, 404)
+                return self._send_json({"ok": True, "session": updated})
         except ValueError as e:
             return self._send_json({"ok": False, "error": str(e)}, 400)
         except Exception as e:
@@ -936,12 +979,68 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 )
             return self._send_json({"ok": False, "error": f"Señal '{ref}' no encontrada"}, 404)
 
+        if len(parts) == 5 and parts[0] == "api" and parts[1] == "vehicles" and parts[3] == "functions":
+            slug, code = parts[2], parts[4]
+            if not self._db.get_vehicle(slug):
+                return self._send_json({"ok": False, "error": f"Vehículo '{slug}' no encontrado"}, 404)
+            ok = self._db.delete_function(slug, code)
+            if ok:
+                self._refresh_catalog()
+                return self._send_json({"ok": True}, 200)
+            profile = self._db.resolve_vehicle_profile(slug)
+            inherited = next(
+                (f for f in (profile or {}).get("functions", []) if f.get("code") == code),
+                None,
+            )
+            if inherited and inherited.get("inherited_from") and inherited.get("inherited_from") != slug:
+                return self._send_json(
+                    {
+                        "ok": False,
+                        "error": f"La función '{code}' es heredada de '{inherited['inherited_from']}' y no pertenece directamente a '{slug}'.",
+                    },
+                    400,
+                )
+            return self._send_json({"ok": False, "error": f"Función '{code}' no encontrada"}, 404)
+
+        if len(parts) == 5 and parts[0] == "api" and parts[1] == "vehicles" and parts[3] == "configs":
+            slug, key = parts[2], parts[4]
+            if not self._db.get_vehicle(slug):
+                return self._send_json({"ok": False, "error": f"Vehículo '{slug}' no encontrado"}, 404)
+            ok = self._db.delete_config(slug, key)
+            if ok:
+                self._refresh_catalog()
+                return self._send_json({"ok": True}, 200)
+            profile = self._db.resolve_vehicle_profile(slug)
+            inherited = next(
+                (c for c in (profile or {}).get("configs_meta", []) if c.get("config_key") == key),
+                None,
+            )
+            if inherited and inherited.get("inherited_from") and inherited.get("inherited_from") != slug:
+                return self._send_json(
+                    {
+                        "ok": False,
+                        "error": f"La configuración '{key}' es heredada de '{inherited['inherited_from']}' y no pertenece directamente a '{slug}'.",
+                    },
+                    400,
+                )
+            return self._send_json({"ok": False, "error": f"Configuración '{key}' no encontrada"}, 404)
+
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "connections":
             try:
                 ok = self._db.delete_connection(int(parts[2]))
             except ValueError:
                 return self._send_json({"ok": False, "error": "ID inválido"}, 400)
             return self._send_json({"ok": ok}, 200 if ok else 404)
+
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "sessions":
+            try:
+                sid = int(parts[2])
+            except ValueError:
+                return self._send_json({"ok": False, "error": "ID de sesión inválido"}, 400)
+            ok = self._db.delete_session(sid)
+            if ok:
+                return self._send_json({"ok": True}, 200)
+            return self._send_json({"ok": False, "error": "Sesión no encontrada"}, 404)
 
         return self._send_json({"ok": False, "error": "Endpoint no encontrado"}, 404)
 

@@ -82,6 +82,7 @@ let lastDtcResult = null;
 // Audio alert
 let audioAlertsEnabled = false;
 let lastBeepTs = 0;
+let sharedAudioCtx = null;
 
 // Terminal history
 const TERM_HISTORY_KEY = "obd2_term_history";
@@ -105,12 +106,156 @@ const LOCAL_CONNECTIONS_KEY = "obd2_saved_connections";
 const AUTO_DETECT_ON_CONNECT_KEY = "obd2_auto_detect_on_connect";
 const CLOUD_URL_KEY = "obd2_cloud_url";
 const DEFAULT_CLOUD_URL = "https://obd2.cognifycl.online";
+const DEFAULT_BRIDGE_URL = "http://127.0.0.1:8080";
+const APP_SETTINGS_KEY = "obd2_app_settings";
+const THEME_STORAGE_KEY = "obd2_theme";
+const DPF_PROFILE_KEY = "obd2_active_profile";
 let savedConnections = [];
 
+const DEFAULT_APP_SETTINGS = {
+  theme: "dark",
+  keepScreenAwake: false,
+  compactUi: false,
+  showMinMaxBadges: true,
+  audioEnabled: false,
+  audioVolume: 0.25,
+  audioTone: "soft",
+  audioCooldownSec: 5,
+  alertEctWarn: 96,
+  alertEctCrit: 103,
+  alertBatLow: 11.8,
+  alertOnDtc: true,
+  alertOnDpfRegen: true,
+  pollIntervalMs: 450,
+  demoPollIntervalMs: 500,
+  autoDetectOnConnect: false,
+  autoRecordOnConnect: false,
+  dpfProfileId: "generic_diesel",
+  cloudUrl: DEFAULT_CLOUD_URL,
+  bridgeUrl: DEFAULT_BRIDGE_URL,
+  defaultWifiIp: "192.168.0.10",
+  defaultWifiPort: 35000,
+  defaultSerialBaud: 38400,
+  defaultBleFilter: "",
+  defaultBleServiceUuid: "",
+  defaultBleNotifyUuid: "",
+  defaultBleWriteUuid: "",
+};
+
+let screenWakeLock = null;
+let prevDpfState = null;
+
+function _clampNum(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+const AppSettings = {
+  data: { ...DEFAULT_APP_SETTINGS },
+
+  load() {
+    let stored = {};
+    try {
+      const raw = JSON.parse(localStorage.getItem(APP_SETTINGS_KEY) || "null");
+      if (raw && typeof raw === "object") stored = raw;
+    } catch (_) {}
+
+    const next = { ...DEFAULT_APP_SETTINGS, ...stored };
+    try {
+      const legTheme = localStorage.getItem(THEME_STORAGE_KEY);
+      if (!("theme" in stored) && (legTheme === "light" || legTheme === "dark")) {
+        next.theme = legTheme;
+      }
+      const legCloud = localStorage.getItem(CLOUD_URL_KEY);
+      if (!("cloudUrl" in stored) && legCloud) {
+        next.cloudUrl = legCloud;
+      }
+      const legAuto = localStorage.getItem(AUTO_DETECT_ON_CONNECT_KEY);
+      if (!("autoDetectOnConnect" in stored) && legAuto !== null) {
+        next.autoDetectOnConnect = legAuto === "1";
+      }
+      const legDpf = localStorage.getItem(DPF_PROFILE_KEY);
+      if (!("dpfProfileId" in stored) && legDpf) {
+        next.dpfProfileId = legDpf;
+      }
+    } catch (_) {}
+
+    this.data = this._normalize(next);
+    this._syncLegacyKeys();
+    return this.data;
+  },
+
+  _normalize(raw) {
+    const d = { ...DEFAULT_APP_SETTINGS, ...(raw || {}) };
+    d.theme = d.theme === "light" ? "light" : "dark";
+    d.keepScreenAwake = Boolean(d.keepScreenAwake);
+    d.compactUi = Boolean(d.compactUi);
+    d.showMinMaxBadges = d.showMinMaxBadges !== false;
+    d.audioEnabled = Boolean(d.audioEnabled);
+    d.audioVolume = Math.round(_clampNum(d.audioVolume, 0.05, 1.0, 0.25) * 100) / 100;
+    d.audioTone = ["soft", "workshop", "critical"].includes(d.audioTone) ? d.audioTone : "soft";
+    d.audioCooldownSec = Math.round(_clampNum(d.audioCooldownSec, 1, 60, 5));
+    d.alertEctWarn = _clampNum(d.alertEctWarn, 60, 130, 96);
+    d.alertEctCrit = Math.max(d.alertEctWarn + 1, _clampNum(d.alertEctCrit, 70, 140, 103));
+    d.alertBatLow = Math.round(_clampNum(d.alertBatLow, 9, 14.5, 11.8) * 10) / 10;
+    d.alertOnDtc = d.alertOnDtc !== false;
+    d.alertOnDpfRegen = d.alertOnDpfRegen !== false;
+    d.pollIntervalMs = Math.round(_clampNum(d.pollIntervalMs, 200, 3000, 450));
+    d.demoPollIntervalMs = Math.round(_clampNum(d.demoPollIntervalMs, 200, 3000, 500));
+    d.autoDetectOnConnect = Boolean(d.autoDetectOnConnect);
+    d.autoRecordOnConnect = Boolean(d.autoRecordOnConnect);
+    d.dpfProfileId = String(d.dpfProfileId || "generic_diesel");
+    d.cloudUrl = String(d.cloudUrl || DEFAULT_CLOUD_URL).trim().replace(/\/+$/, "") || DEFAULT_CLOUD_URL;
+    d.bridgeUrl = String(d.bridgeUrl || DEFAULT_BRIDGE_URL).trim().replace(/\/+$/, "") || DEFAULT_BRIDGE_URL;
+    d.defaultWifiIp = String(d.defaultWifiIp || "192.168.0.10").trim() || "192.168.0.10";
+    d.defaultWifiPort = Math.round(_clampNum(d.defaultWifiPort, 1, 65535, 35000));
+    d.defaultSerialBaud = Math.round(_clampNum(d.defaultSerialBaud, 1200, 1000000, 38400));
+    d.defaultBleFilter = String(d.defaultBleFilter || "").trim();
+    d.defaultBleServiceUuid = String(d.defaultBleServiceUuid || "").trim();
+    d.defaultBleNotifyUuid = String(d.defaultBleNotifyUuid || "").trim();
+    d.defaultBleWriteUuid = String(d.defaultBleWriteUuid || "").trim();
+    return d;
+  },
+
+  _syncLegacyKeys() {
+    try {
+      localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify(this.data));
+      localStorage.setItem(THEME_STORAGE_KEY, this.data.theme);
+      localStorage.setItem(CLOUD_URL_KEY, this.data.cloudUrl);
+      localStorage.setItem(AUTO_DETECT_ON_CONNECT_KEY, this.data.autoDetectOnConnect ? "1" : "0");
+      localStorage.setItem(DPF_PROFILE_KEY, this.data.dpfProfileId);
+    } catch (_) {}
+  },
+
+  get(key) {
+    return this.data[key];
+  },
+
+  set(key, val) {
+    this.data = this._normalize({ ...this.data, [key]: val });
+    this._syncLegacyKeys();
+    applyAppSettingsRuntime(key);
+    return this.data[key];
+  },
+
+  replaceAll(nextData) {
+    this.data = this._normalize(nextData);
+    this._syncLegacyKeys();
+    applyAppSettingsRuntime(null);
+    return this.data;
+  },
+
+  reset() {
+    this.data = { ...DEFAULT_APP_SETTINGS };
+    this._syncLegacyKeys();
+    applyAppSettingsRuntime(null);
+    return this.data;
+  },
+};
+
 function onAutoDetectPrefChange(checked) {
-  try {
-    localStorage.setItem(AUTO_DETECT_ON_CONNECT_KEY, checked ? "1" : "0");
-  } catch (_) {}
+  AppSettings.set("autoDetectOnConnect", Boolean(checked));
 }
 
 // Sesiones y bus crudo
@@ -118,7 +263,6 @@ let currentRawBusRows = [];
 let currentRawBusSource = { type: "client", sessionId: null };
 
 // DPF contextual
-const DPF_PROFILE_KEY = "obd2_active_profile";
 let activeVehicleProfileId = localStorage.getItem(DPF_PROFILE_KEY) || "generic_diesel";
 const dpfMonitor = new OBDCore.DpfRegenMonitor();
 
@@ -133,31 +277,18 @@ function escapeHtml(str) {
 
 function getCloudUrl() {
   const inputVal = document.getElementById("inpCloudUrl")?.value?.trim();
-  let stored = "";
-  try {
-    stored = localStorage.getItem(CLOUD_URL_KEY) || "";
-  } catch (_) {}
-  const chosen = (inputVal || stored || DEFAULT_CLOUD_URL).trim().replace(/\/+$/, "");
+  const chosen = (inputVal || AppSettings.get("cloudUrl") || DEFAULT_CLOUD_URL).trim().replace(/\/+$/, "");
   return chosen || DEFAULT_CLOUD_URL;
 }
 
 function onCloudUrlChange(val) {
   const clean = String(val || "").trim().replace(/\/+$/, "") || DEFAULT_CLOUD_URL;
-  try {
-    localStorage.setItem(CLOUD_URL_KEY, clean);
-  } catch (_) {}
-  const inp = document.getElementById("inpCloudUrl");
-  if (inp && inp.value !== clean) inp.value = clean;
+  AppSettings.set("cloudUrl", clean);
 }
 
 function initCloudUrlInput() {
   const inp = document.getElementById("inpCloudUrl");
-  let stored = "";
-  try {
-    stored = localStorage.getItem(CLOUD_URL_KEY) || "";
-  } catch (_) {}
-  const val = (stored || DEFAULT_CLOUD_URL).trim().replace(/\/+$/, "");
-  if (inp) inp.value = val;
+  if (inp) inp.value = AppSettings.get("cloudUrl") || DEFAULT_CLOUD_URL;
 }
 
 function getApiPrefix() {
@@ -176,7 +307,7 @@ function getApiPrefix() {
     return "";
   }
   const b = document.getElementById("inpBridgeUrl")?.value?.trim();
-  return b || "http://127.0.0.1:8080";
+  return b || AppSettings.get("bridgeUrl") || DEFAULT_BRIDGE_URL;
 }
 
 async function apiFetchJson(path, opts = {}) {
@@ -191,14 +322,18 @@ async function apiFetchJson(path, opts = {}) {
 // =========================================================
 // TEMA CLARO / OSCURO, HERO DESCONECTADO & DIÁLOGOS IN-APP
 // =========================================================
-const THEME_STORAGE_KEY = "obd2_theme";
 let emptySkeletonsExpanded = false;
 let connAlertTimer = null;
 
 function applyTheme(theme) {
   const isLight = theme === "light";
+  const resolved = isLight ? "light" : "dark";
   document.documentElement.classList.toggle("theme-light", isLight);
-  try { localStorage.setItem(THEME_STORAGE_KEY, isLight ? "light" : "dark"); } catch (_) {}
+  AppSettings.data.theme = resolved;
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, resolved);
+    localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify(AppSettings.data));
+  } catch (_) {}
 
   const meta = document.getElementById("metaThemeColor");
   if (meta) meta.setAttribute("content", isLight ? "#f1f5f9" : "#090d16");
@@ -211,20 +346,209 @@ function applyTheme(theme) {
     btn.setAttribute("aria-pressed", String(isLight));
   }
 
+  _syncSettingsThemeCards(resolved);
   drawThermalChart();
   if (activeTab === "custom_views") updateCustomViewValues();
   redrawActiveRecordingChart();
 }
 
 function initTheme() {
-  let saved = "dark";
-  try { saved = localStorage.getItem(THEME_STORAGE_KEY) || "dark"; } catch (_) {}
-  applyTheme(saved === "light" ? "light" : "dark");
+  applyTheme(AppSettings.get("theme") === "light" ? "light" : "dark");
 }
 
 function toggleTheme() {
   const isLight = document.documentElement.classList.contains("theme-light");
   applyTheme(isLight ? "dark" : "light");
+}
+
+function setAppTheme(theme) {
+  applyTheme(theme);
+}
+
+function _syncSettingsThemeCards(theme) {
+  const isLight = theme === "light";
+  const darkCard = document.getElementById("setThemeCardDark");
+  const lightCard = document.getElementById("setThemeCardLight");
+  const darkBadge = document.getElementById("setThemeBadgeDark");
+  const lightBadge = document.getElementById("setThemeBadgeLight");
+  if (darkCard) {
+    darkCard.className = !isLight
+      ? "p-3.5 rounded-2xl border text-left transition bg-slate-950 border-sky-500/60 ring-1 ring-sky-500/40 space-y-2"
+      : "p-3.5 rounded-2xl border text-left transition bg-slate-950/60 border-slate-800 hover:border-slate-700 space-y-2";
+  }
+  if (lightCard) {
+    lightCard.className = isLight
+      ? "p-3.5 rounded-2xl border text-left transition bg-slate-950 border-sky-500/60 ring-1 ring-sky-500/40 space-y-2"
+      : "p-3.5 rounded-2xl border text-left transition bg-slate-950/60 border-slate-800 hover:border-slate-700 space-y-2";
+  }
+  darkBadge?.classList.toggle("hidden", isLight);
+  lightBadge?.classList.toggle("hidden", !isLight);
+}
+
+function syncDisplayPreferences() {
+  document.documentElement.classList.toggle("compact-ui", Boolean(AppSettings.get("compactUi")));
+  document.documentElement.classList.toggle("hide-minmax-badges", !AppSettings.get("showMinMaxBadges"));
+}
+
+async function syncScreenWakeLock() {
+  const want = Boolean(AppSettings.get("keepScreenAwake"));
+  const badge = document.getElementById("setWakeLockStatus");
+  const supported = Boolean(typeof navigator !== "undefined" && navigator.wakeLock && typeof navigator.wakeLock.request === "function");
+
+  if (!supported) {
+    if (badge) {
+      badge.innerText = "No soportado";
+      badge.className = "px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700";
+    }
+    return;
+  }
+
+  const shouldHold = want && transportType !== "disconnected" && document.visibilityState === "visible";
+  if (shouldHold) {
+    if (!screenWakeLock) {
+      try {
+        screenWakeLock = await navigator.wakeLock.request("screen");
+        screenWakeLock.addEventListener("release", () => {
+          screenWakeLock = null;
+          _updateWakeLockBadge();
+        });
+      } catch (_) {
+        screenWakeLock = null;
+      }
+    }
+  } else if (screenWakeLock) {
+    try {
+      await screenWakeLock.release();
+    } catch (_) {}
+    screenWakeLock = null;
+  }
+  _updateWakeLockBadge();
+}
+
+function _updateWakeLockBadge() {
+  const badge = document.getElementById("setWakeLockStatus");
+  if (!badge) return;
+  const supported = Boolean(typeof navigator !== "undefined" && navigator.wakeLock && typeof navigator.wakeLock.request === "function");
+  if (!supported) {
+    badge.innerText = "No soportado";
+    badge.className = "px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700";
+    return;
+  }
+  if (screenWakeLock) {
+    badge.innerText = "Activo";
+    badge.className = "px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/40";
+  } else if (AppSettings.get("keepScreenAwake")) {
+    badge.innerText = "Listo (al conectar)";
+    badge.className = "px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/20 text-sky-300 border border-sky-500/40";
+  } else {
+    badge.innerText = "Inactivo";
+    badge.className = "px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700";
+  }
+}
+
+function prefillConnectionModalDefaults() {
+  const setVal = (id, v) => {
+    const el = document.getElementById(id);
+    if (el && v !== undefined && v !== null) el.value = String(v);
+  };
+  setVal("inpCloudUrl", AppSettings.get("cloudUrl"));
+  setVal("inpBridgeUrl", AppSettings.get("bridgeUrl"));
+  setVal("inpIp", AppSettings.get("defaultWifiIp"));
+  setVal("inpPort", AppSettings.get("defaultWifiPort"));
+  setVal("inpBaud", AppSettings.get("defaultSerialBaud"));
+  setVal("inpBleDeviceFilter", AppSettings.get("defaultBleFilter"));
+  setVal("inpBleServiceUuid", AppSettings.get("defaultBleServiceUuid"));
+  setVal("inpBleNotifyUuid", AppSettings.get("defaultBleNotifyUuid"));
+  setVal("inpBleWriteUuid", AppSettings.get("defaultBleWriteUuid"));
+  const chkAuto = document.getElementById("chkAutoDetectOnConnect");
+  if (chkAuto) chkAuto.checked = Boolean(AppSettings.get("autoDetectOnConnect"));
+}
+
+function applyAppSettingsRuntime(changedKey = null) {
+  syncDisplayPreferences();
+  audioAlertsEnabled = Boolean(AppSettings.get("audioEnabled"));
+  syncAudioButtonUI();
+  activeVehicleProfileId = AppSettings.get("dpfProfileId") || "generic_diesel";
+
+  if (!changedKey || changedKey === "theme") {
+    applyTheme(AppSettings.get("theme"));
+  }
+  if (!changedKey || changedKey === "keepScreenAwake") {
+    syncScreenWakeLock();
+  }
+  if (!changedKey || ["cloudUrl", "bridgeUrl", "defaultWifiIp", "defaultWifiPort", "defaultSerialBaud", "defaultBleFilter", "defaultBleServiceUuid", "defaultBleNotifyUuid", "defaultBleWriteUuid", "autoDetectOnConnect"].includes(changedKey)) {
+    prefillConnectionModalDefaults();
+  }
+  if (!changedKey || changedKey === "dpfProfileId") {
+    const selDpf = document.getElementById("selDpfProfile");
+    if (selDpf && selDpf.value !== activeVehicleProfileId) selDpf.value = activeVehicleProfileId;
+    if (activeTab === "post_assembly" && OBDCore.ProfileStore.vehicleHasDpf()) {
+      updateDpfRegenUI(activeTransport?.latest || {});
+    }
+  }
+  if ((changedKey === "pollIntervalMs" || changedKey === "demoPollIntervalMs") && transportType !== "disconnected" && activeTransport) {
+    startPolling();
+  }
+  if ((changedKey === "alertEctWarn" || changedKey === "alertEctCrit") && activeTab === "post_assembly") {
+    updatePostAssemblyUI();
+  }
+  syncSettingsControlsFromStore();
+}
+
+function syncSettingsControlsFromStore() {
+  const s = AppSettings.data;
+  const setChecked = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.checked = Boolean(val);
+  };
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el && val !== undefined && val !== null) el.value = String(val);
+  };
+  _syncSettingsThemeCards(s.theme);
+  setChecked("setKeepScreenAwake", s.keepScreenAwake);
+  _updateWakeLockBadge();
+  setChecked("setCompactUi", s.compactUi);
+  setChecked("setShowMinMaxBadges", s.showMinMaxBadges);
+
+  setChecked("setAudioEnabled", s.audioEnabled);
+  setVal("setAudioVolume", s.audioVolume);
+  const volLbl = document.getElementById("setAudioVolumeLabel");
+  if (volLbl) volLbl.innerText = `${Math.round(Number(s.audioVolume || 0.25) * 100)}%`;
+  setVal("setAudioTone", s.audioTone);
+  setVal("setAudioCooldownSec", s.audioCooldownSec);
+  setVal("setAlertEctWarn", s.alertEctWarn);
+  setVal("setAlertEctCrit", s.alertEctCrit);
+  setVal("setAlertBatLow", s.alertBatLow);
+  setChecked("setAlertOnDtc", s.alertOnDtc);
+  setChecked("setAlertOnDpfRegen", s.alertOnDpfRegen);
+
+  setVal("setPollIntervalMs", s.pollIntervalMs);
+  setVal("setDemoPollIntervalMs", s.demoPollIntervalMs);
+  setChecked("setAutoDetectOnConnect", s.autoDetectOnConnect);
+  setChecked("setAutoRecordOnConnect", s.autoRecordOnConnect);
+  const dpfSel = document.getElementById("setDpfProfileId");
+  if (dpfSel) {
+    const profiles = OBDCore.VEHICLE_PROFILES || [];
+    dpfSel.innerHTML = profiles.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === s.dpfProfileId ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("");
+  }
+  setVal("setCloudUrl", s.cloudUrl);
+  setVal("setBridgeUrl", s.bridgeUrl);
+  setVal("setDefaultWifiIp", s.defaultWifiIp);
+  setVal("setDefaultWifiPort", s.defaultWifiPort);
+  setVal("setDefaultSerialBaud", s.defaultSerialBaud);
+  setVal("setDefaultBleFilter", s.defaultBleFilter);
+  setVal("setDefaultBleServiceUuid", s.defaultBleServiceUuid);
+  setVal("setDefaultBleNotifyUuid", s.defaultBleNotifyUuid);
+  setVal("setDefaultBleWriteUuid", s.defaultBleWriteUuid);
+}
+
+function updateAppSetting(key, val) {
+  AppSettings.set(key, val);
+  if (key === "audioVolume") {
+    const volLbl = document.getElementById("setAudioVolumeLabel");
+    if (volLbl) volLbl.innerText = `${Math.round(AppSettings.get("audioVolume") * 100)}%`;
+  }
 }
 
 function toggleEmptySkeletons(forceState = null) {
@@ -262,7 +586,7 @@ function syncDisconnectedHero() {
 let activeDialogCleanup = null;
 
 function _hasOtherOpenModal() {
-  return ["connectionModal", "vehicleProfileModal", "moduleModal", "signalModal", "builderModal", "quickAddModal"]
+  return ["settingsModal", "connectionModal", "vehicleProfileModal", "moduleModal", "signalModal", "builderModal", "quickAddModal"]
     .some((id) => {
       const el = document.getElementById(id);
       return el && !el.classList.contains("hidden");
@@ -467,9 +791,11 @@ function redrawActiveRecordingChart() {
 // INICIALIZACIÓN
 // =========================================================
 async function initApp() {
+  AppSettings.load();
   initTheme();
-  registerPWA();
   initCloudUrlInput();
+  applyAppSettingsRuntime();
+  registerPWA();
   detectCapabilities();
   await OBDCore.ProfileStore.init(getApiPrefix());
   updateBackendBadge();
@@ -495,17 +821,29 @@ async function initApp() {
   await refreshSqliteSessions();
   initTerminalSuggestions();
 
-  const chkAuto = document.getElementById("chkAutoDetectOnConnect");
-  if (chkAuto) {
-    try { chkAuto.checked = localStorage.getItem(AUTO_DETECT_ON_CONNECT_KEY) === "1"; } catch (_) {}
-  }
+  const bindSettingInput = (elId, key, transform = (v) => v) => {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    el.addEventListener("change", () => AppSettings.set(key, transform(el.value)));
+  };
+  bindSettingInput("inpBridgeUrl", "bridgeUrl", (v) => String(v || "").trim());
+  bindSettingInput("inpIp", "defaultWifiIp", (v) => String(v || "").trim());
+  bindSettingInput("inpPort", "defaultWifiPort", (v) => Number(v));
+  bindSettingInput("inpBaud", "defaultSerialBaud", (v) => Number(v));
+  bindSettingInput("inpBleDeviceFilter", "defaultBleFilter", (v) => String(v || "").trim());
+  bindSettingInput("inpBleServiceUuid", "defaultBleServiceUuid", (v) => String(v || "").trim());
+  bindSettingInput("inpBleNotifyUuid", "defaultBleNotifyUuid", (v) => String(v || "").trim());
+  bindSettingInput("inpBleWriteUuid", "defaultBleWriteUuid", (v) => String(v || "").trim());
 
   const flushActive = () => {
     if (isRecordingCsv && activeRecording) {
       OBDStorage.saveRecording(activeRecording);
     }
   };
-  document.addEventListener("visibilitychange", () => { if (document.hidden) flushActive(); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) flushActive();
+    syncScreenWakeLock();
+  });
   window.addEventListener("pagehide", flushActive);
 }
 
@@ -734,14 +1072,26 @@ async function autoMatchVehicleByVin(opts = {}) {
 }
 
 let editingVehicleSlug = null;
+let cloneSourceVehicleSlug = null;
 
-function openVehicleProfileModal(editSlug = null) {
+async function refreshAfterProfileMutation(reloadViews = false) {
+  renderVehicleSelector();
+  applyActiveVehicleToUI();
+  if (reloadViews) await loadCustomViews();
+  const sm = document.getElementById("settingsModal");
+  if (sm && !sm.classList.contains("hidden") && typeof renderSettingsSection === "function") {
+    renderSettingsSection(activeSettingsSection);
+  }
+}
+
+function openVehicleProfileModal(editSlug = null, cloneFromSlug = null) {
   const modal = document.getElementById("vehicleProfileModal");
   if (!modal) return;
   const activeSlug = OBDCore.ProfileStore.getActiveVehicleSlug();
   const targetSlug = editSlug ? String(editSlug) : null;
   const editVehicle = targetSlug ? OBDCore.ProfileStore.getVehicle(targetSlug) : null;
   editingVehicleSlug = editVehicle ? editVehicle.slug : null;
+  cloneSourceVehicleSlug = !editingVehicleSlug && cloneFromSlug ? String(cloneFromSlug) : null;
 
   const isEdit = Boolean(editingVehicleSlug);
   const titleEl = document.getElementById("vehicleModalTitle");
@@ -755,7 +1105,7 @@ function openVehicleProfileModal(editSlug = null) {
 
   const extSel = document.getElementById("vpExtends");
   if (extSel) {
-    const selectedExt = isEdit ? (editVehicle.extends_slug || "") : activeSlug;
+    const selectedExt = isEdit ? (editVehicle.extends_slug || "") : (cloneSourceVehicleSlug || activeSlug);
     extSel.innerHTML = `<option value="">(Ninguno - raíz)</option>` +
       OBDCore.ProfileStore.listVehicles()
         .filter((v) => !isEdit || v.slug !== editingVehicleSlug)
@@ -766,22 +1116,23 @@ function openVehicleProfileModal(editSlug = null) {
 
   const slugEl = document.getElementById("vpSlug");
   if (slugEl) {
-    slugEl.value = isEdit ? editVehicle.slug : "";
+    slugEl.value = isEdit ? editVehicle.slug : (cloneSourceVehicleSlug ? `${cloneSourceVehicleSlug}_custom` : "");
     slugEl.disabled = isEdit;
     slugEl.classList.toggle("opacity-60", isEdit);
     slugEl.classList.toggle("cursor-not-allowed", isEdit);
   }
-  document.getElementById("vpName").value = isEdit ? (editVehicle.name || "") : "";
-  document.getElementById("vpMake").value = isEdit ? (editVehicle.make || "") : "";
-  document.getElementById("vpModel").value = isEdit ? (editVehicle.model || "") : "";
-  document.getElementById("vpYear").value = isEdit && editVehicle.year != null ? String(editVehicle.year) : "";
-  document.getElementById("vpFuel").value = isEdit ? (editVehicle.fuel_type || "universal") : "universal";
-  document.getElementById("vpEngine").value = isEdit ? (editVehicle.engine || "") : "";
-  document.getElementById("vpProtocol").value = isEdit ? (editVehicle.default_protocol || "obd2_j1979") : "obd2_j1979";
+  const cloneSrcObj = cloneSourceVehicleSlug ? OBDCore.ProfileStore.getVehicle(cloneSourceVehicleSlug) : null;
+  document.getElementById("vpName").value = isEdit ? (editVehicle.name || "") : (cloneSrcObj ? `${cloneSrcObj.name} (Copia)` : "");
+  document.getElementById("vpMake").value = isEdit ? (editVehicle.make || "") : (cloneSrcObj?.make || "");
+  document.getElementById("vpModel").value = isEdit ? (editVehicle.model || "") : (cloneSrcObj?.model || "");
+  document.getElementById("vpYear").value = isEdit && editVehicle.year != null ? String(editVehicle.year) : (cloneSrcObj?.year != null ? String(cloneSrcObj.year) : "");
+  document.getElementById("vpFuel").value = isEdit ? (editVehicle.fuel_type || "universal") : (cloneSrcObj?.fuel_type || "universal");
+  document.getElementById("vpEngine").value = isEdit ? (editVehicle.engine || "") : (cloneSrcObj?.engine || "");
+  document.getElementById("vpProtocol").value = isEdit ? (editVehicle.default_protocol || "obd2_j1979") : (cloneSrcObj?.default_protocol || "obd2_j1979");
   const vinPatEl = document.getElementById("vpVinPattern");
   if (vinPatEl) vinPatEl.value = isEdit ? (editVehicle.vin_pattern || "") : "";
   const descEl = document.getElementById("vpDescription");
-  if (descEl) descEl.value = isEdit ? (editVehicle.description || "") : "";
+  if (descEl) descEl.value = isEdit ? (editVehicle.description || "") : (cloneSrcObj?.description || "");
 
   if (!isEdit) {
     const modeEl = document.getElementById("vpMode");
@@ -803,8 +1154,11 @@ function openVehicleModal(editSlug = null) {
 
 function closeVehicleModal() {
   editingVehicleSlug = null;
+  cloneSourceVehicleSlug = null;
   document.getElementById("vehicleProfileModal")?.classList.add("hidden");
-  document.body.classList.remove("overflow-hidden");
+  if (!_hasOtherOpenModal()) {
+    document.body.classList.remove("overflow-hidden");
+  }
 }
 
 function onVehicleModalModeChange() {
@@ -842,9 +1196,7 @@ async function saveVehicleProfileModal() {
       return showConnAlert(res.error || "Error actualizando perfil.", "error");
     }
     closeVehicleModal();
-    renderVehicleSelector();
-    applyActiveVehicleToUI();
-    await loadCustomViews();
+    await refreshAfterProfileMutation(true);
     showConnAlert(`Perfil '${name}' actualizado.`, "success");
     return;
   }
@@ -856,9 +1208,9 @@ async function saveVehicleProfileModal() {
     return;
   }
 
-  const activeSlug = OBDCore.ProfileStore.getActiveVehicleSlug();
+  const sourceSlug = cloneSourceVehicleSlug || OBDCore.ProfileStore.getActiveVehicleSlug();
   const res = mode === "clone"
-    ? await OBDCore.ProfileStore.cloneVehicle(activeSlug, {
+    ? await OBDCore.ProfileStore.cloneVehicle(sourceSlug, {
         ...metadata,
         new_slug: slug,
         copy_items: document.getElementById("vpCopyItems").checked,
@@ -871,9 +1223,7 @@ async function saveVehicleProfileModal() {
 
   closeVehicleModal();
   await OBDCore.ProfileStore.setActiveVehicle(slug);
-  renderVehicleSelector();
-  applyActiveVehicleToUI();
-  await loadCustomViews();
+  await refreshAfterProfileMutation(true);
   showConnAlert(`Perfil '${name}' creado y activado.`, "success");
 }
 
@@ -904,9 +1254,7 @@ async function deleteActiveVehicleProfile() {
 
   activeLivePresetName = null;
   document.getElementById("activePresetBanner")?.classList.add("hidden");
-  renderVehicleSelector();
-  applyActiveVehicleToUI();
-  await loadCustomViews();
+  await refreshAfterProfileMutation(true);
   const activeAfter = OBDCore.ProfileStore.getActiveVehicle();
   showConnAlert(`Perfil '${v.name || v.slug}' eliminado. Activo: ${activeAfter?.name || res.fallbackSlug}.`, "success");
 }
@@ -1056,6 +1404,9 @@ async function deleteSavedConnection(connId) {
 function openConnectModal(defaultTab = null) {
   const modal = document.getElementById("connectionModal");
   if (!modal) return;
+  if (transportType === "disconnected") {
+    prefillConnectionModalDefaults();
+  }
   modal.classList.remove("hidden");
   const tabToOpen = defaultTab || (transportType !== "disconnected" ? transportType : "ble");
   switchConnTab(tabToOpen);
@@ -1069,17 +1420,25 @@ function closeConnectModal() {
   const modal = document.getElementById("connectionModal");
   if (!modal) return;
   modal.classList.add("hidden");
-  document.body.classList.remove("overflow-hidden");
+  if (!_hasOtherOpenModal()) {
+    document.body.classList.remove("overflow-hidden");
+  }
 }
 
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    closeConnectModal();
-    closeViewBuilder();
-    closeQuickAddModal();
-    closeVehicleModal();
-    closeModuleModal();
-    closeSignalModal();
+    const isOpen = (id) => {
+      const el = document.getElementById(id);
+      return el && !el.classList.contains("hidden");
+    };
+    if (isOpen("appDialogModal")) return;
+    if (isOpen("quickAddModal")) return closeQuickAddModal();
+    if (isOpen("builderModal")) return closeViewBuilder();
+    if (isOpen("signalModal")) return closeSignalModal();
+    if (isOpen("moduleModal")) return closeModuleModal();
+    if (isOpen("vehicleProfileModal")) return closeVehicleModal();
+    if (isOpen("connectionModal")) return closeConnectModal();
+    if (isOpen("settingsModal")) return closeSettingsModal();
   }
 });
 
@@ -1504,7 +1863,7 @@ function getBridgeUrl() {
   ) {
     return window.location.origin;
   }
-  return document.getElementById("inpBridgeUrl")?.value?.trim() || "http://127.0.0.1:8080";
+  return document.getElementById("inpBridgeUrl")?.value?.trim() || AppSettings.get("bridgeUrl") || DEFAULT_BRIDGE_URL;
 }
 
 function toggleBridgeHelp(forceOpen = null) {
@@ -1682,13 +2041,15 @@ async function connectMode(mode, savedConn = null) {
     }
 
     resetMinMax();
+    prevDpfState = null;
     updateConnectionHeader();
     closeConnectModal();
+    syncScreenWakeLock();
     const countBadge = document.getElementById("sensorCountBadge");
     if (countBadge) countBadge.innerText = String(getSupportedIds().length);
     renderAllSensors();
     await refreshVehicleInfo();
-    const autoDetectWanted = Boolean(document.getElementById("chkAutoDetectOnConnect")?.checked);
+    const autoDetectWanted = Boolean(document.getElementById("chkAutoDetectOnConnect")?.checked ?? AppSettings.get("autoDetectOnConnect"));
     if (autoDetectWanted) {
       await autoMatchVehicleByVin({ fromConnect: true, silentIfUnchanged: true });
     }
@@ -1696,6 +2057,9 @@ async function connectMode(mode, savedConn = null) {
     await refreshSqliteSessions();
     updateClientRawCount();
     drawThermalChart();
+    if (AppSettings.get("autoRecordOnConnect") && !isRecordingCsv) {
+      await startCsvLogging();
+    }
     startPolling();
   } finally {
     savedBtnStates.forEach(({ btn, html, disabled }) => {
@@ -1715,10 +2079,12 @@ async function disconnectOBD(silent = false) {
   }
   transportType = "disconnected";
   vehicleInfo = null;
+  prevDpfState = null;
   document.getElementById("vehicleInfoBar")?.classList.add("hidden");
   document.getElementById("replayStatusBanner")?.classList.add("hidden");
   updateConnectionHeader();
   closeConnectModal();
+  syncScreenWakeLock();
   await refreshSqliteSessions();
   if (!silent) showConnAlert("Sesión OBD-II cerrada.", "info");
 }
@@ -1850,37 +2216,80 @@ function showConnAlert(msg, type = "info") {
 // =========================================================
 // ALERTAS SONORAS & MIN/MAX
 // =========================================================
-function toggleAudioAlert() {
-  audioAlertsEnabled = !audioAlertsEnabled;
+function syncAudioButtonUI() {
   const btn = document.getElementById("btnAudio");
   const ico = document.getElementById("audioIcon");
+  const ectWarn = AppSettings.get("alertEctWarn");
+  const batLow = AppSettings.get("alertBatLow");
   if (audioAlertsEnabled) {
-    ico.innerText = "🔔";
-    btn.className = "w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold bg-amber-500/20 border border-amber-500/40 text-amber-300";
-    playBeep(880, 0.08);
-    showConnAlert("Alarma sonora activada (Refrigerante >= 96°C o Batería < 11.8V).", "info");
+    if (ico) ico.innerText = "🔔";
+    if (btn) {
+      btn.className = "w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold bg-amber-500/20 border border-amber-500/40 text-amber-300";
+      btn.title = `Alarma acústica activa (ECT >= ${ectWarn}°C o Batería < ${batLow}V)`;
+    }
   } else {
-    ico.innerText = "🔕";
-    btn.className = "w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold text-slate-400 hover:text-amber-300 hover:bg-slate-800/80 transition";
+    if (ico) ico.innerText = "🔕";
+    if (btn) {
+      btn.className = "w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold text-slate-400 hover:text-amber-300 hover:bg-slate-800/80 transition";
+      btn.title = `Alarma acústica si Refrigerante >= ${ectWarn}°C o Batería < ${batLow}V`;
+    }
   }
 }
 
-function playBeep(freq = 920, dur = 0.16) {
+function toggleAudioAlert() {
+  const next = !audioAlertsEnabled;
+  AppSettings.set("audioEnabled", next);
+  if (audioAlertsEnabled) {
+    playBeep(880, 0.09);
+    showConnAlert(
+      `Alarma sonora activada (Refrigerante >= ${AppSettings.get("alertEctWarn")}°C o Batería < ${AppSettings.get("alertBatLow")}V).`,
+      "info"
+    );
+  }
+}
+
+function playBeep(freq = 920, dur = 0.16, options = {}) {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    if (!sharedAudioCtx) {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === "suspended" && typeof sharedAudioCtx.resume === "function") {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    const ctx = sharedAudioCtx;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0.12, ctx.currentTime);
+    const tone = options.tone || AppSettings.get("audioTone") || "soft";
+    const vol = _clampNum(options.volume ?? AppSettings.get("audioVolume"), 0.05, 1.0, 0.25);
+
+    let oscType = "sine";
+    let effFreq = Number(freq) || 920;
+    let effVol = vol;
+    if (tone === "workshop") {
+      oscType = "triangle";
+      effFreq = Math.round(effFreq * 1.05);
+    } else if (tone === "critical") {
+      oscType = "sawtooth";
+      effFreq = Math.round(effFreq * 1.15);
+      effVol = Math.max(0.04, vol * 0.65);
+    }
+
+    osc.type = oscType;
+    osc.frequency.value = effFreq;
+    gain.gain.setValueAtTime(effVol, ctx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start();
     osc.stop(ctx.currentTime + dur);
   } catch (_) {}
+}
+
+function testSettingsAudio() {
+  playBeep(780, 0.12);
+  setTimeout(() => playBeep(1040, 0.16), 140);
 }
 
 function updateMinMaxStats(latest) {
@@ -1905,7 +2314,9 @@ function resetMinMax() {
 // =========================================================
 function startPolling() {
   stopPolling();
-  const interval = transportType === "demo" ? 500 : 450;
+  const interval = transportType === "demo"
+    ? _clampNum(AppSettings.get("demoPollIntervalMs"), 200, 3000, 500)
+    : _clampNum(AppSettings.get("pollIntervalMs"), 200, 3000, 450);
   pollTimer = setInterval(async () => {
     if (!activeTransport || isPolling || transportType === "disconnected") return;
     const watchIds = getWatchIdsForActiveTab();
@@ -1927,11 +2338,15 @@ function startPolling() {
       }
       document.getElementById("pollBadge").innerText = `${activeTransport.lastPollMs || "--"} ms`;
 
-      if (audioAlertsEnabled && Date.now() - lastBeepTs > 5000) {
+      const cooldownMs = _clampNum(AppSettings.get("audioCooldownSec"), 1, 60, 5) * 1000;
+      const ectWarn = AppSettings.get("alertEctWarn");
+      const ectCrit = AppSettings.get("alertEctCrit");
+      const batLow = AppSettings.get("alertBatLow");
+      if (audioAlertsEnabled && Date.now() - lastBeepTs > cooldownMs) {
         const ect = activeTransport.latest["0105"]?.value;
         const bat = activeTransport.latest["ATRV"]?.value ?? activeTransport.batteryVoltage;
-        if ((typeof ect === "number" && ect >= 96) || (typeof bat === "number" && bat > 1 && bat < 11.8)) {
-          playBeep(ect >= 103 ? 1100 : 780, 0.2);
+        if ((typeof ect === "number" && ect >= ectWarn) || (typeof bat === "number" && bat > 1 && bat < batLow)) {
+          playBeep(typeof ect === "number" && ect >= ectCrit ? 1100 : 780, 0.2);
           lastBeepTs = Date.now();
         }
       }
@@ -2195,18 +2610,21 @@ async function saveDiscoveredModule(idx) {
 }
 
 let editingModuleCode = null;
+let editingModuleVehicleSlug = null;
 
-function openModuleModal(editCode = null) {
+function openModuleModal(editCode = null, targetSlug = null) {
   const modal = document.getElementById("moduleModal");
   if (!modal) return;
+  const vSlug = targetSlug ? String(targetSlug) : OBDCore.ProfileStore.getActiveVehicleSlug();
+  editingModuleVehicleSlug = vSlug;
   const targetCode = editCode ? String(editCode).trim().toUpperCase() : null;
-  const mod = targetCode ? OBDCore.ProfileStore.getModule(targetCode) : null;
+  const mod = targetCode ? OBDCore.ProfileStore.getModule(targetCode, vSlug) : null;
   editingModuleCode = mod ? mod.code : null;
   const isEdit = Boolean(editingModuleCode);
 
   const titleEl = document.getElementById("moduleModalTitle");
   if (titleEl) {
-    titleEl.innerText = isEdit ? "Editar Módulo ECU" : "Agregar Módulo ECU";
+    titleEl.innerText = isEdit ? `Editar Módulo ECU (${vSlug})` : `Agregar Módulo ECU (${vSlug})`;
   }
 
   const codeEl = document.getElementById("modCode");
@@ -2224,6 +2642,10 @@ function openModuleModal(editCode = null) {
   document.getElementById("modRx").value = isEdit ? (mod.rx_id || mod.rx_header || "7E8") : "7E9";
   document.getElementById("modSessionCmd").value = isEdit ? (mod.session_cmd || "") : "1003";
   document.getElementById("modDiscoveryStatus").value = isEdit ? (mod.discovery_status || "assumed") : "assumed";
+  const keepaliveEl = document.getElementById("modKeepaliveCmd");
+  if (keepaliveEl) keepaliveEl.value = isEdit ? (mod.keepalive_cmd || "") : "3E80";
+  const baudEl = document.getElementById("modCanBaud");
+  if (baudEl) baudEl.value = isEdit && mod.can_baud != null ? String(mod.can_baud) : "500";
   const notesEl = document.getElementById("modNotes");
   if (notesEl) notesEl.value = isEdit ? (mod.notes || "") : "";
 
@@ -2233,8 +2655,11 @@ function openModuleModal(editCode = null) {
 
 function closeModuleModal() {
   editingModuleCode = null;
+  editingModuleVehicleSlug = null;
   document.getElementById("moduleModal")?.classList.add("hidden");
-  document.body.classList.remove("overflow-hidden");
+  if (!_hasOtherOpenModal()) {
+    document.body.classList.remove("overflow-hidden");
+  }
 }
 
 async function saveModuleFromModal() {
@@ -2242,11 +2667,14 @@ async function saveModuleFromModal() {
   const name = document.getElementById("modName").value.trim() || code;
   if (!code) return showConnAlert("Ingrese el código del módulo (ej: TCM).", "error");
   const busProtocol = document.getElementById("modBusProtocol")?.value || "ATSP6";
-  const canBaud = ["ATSP8", "ATSP9"].includes(busProtocol) ? 250 : (["ATSP3", "ATSP4", "ATSP5"].includes(busProtocol) ? 10 : 500);
+  const rawBaud = Number(document.getElementById("modCanBaud")?.value);
+  const canBaud = Number.isFinite(rawBaud) && rawBaud > 0
+    ? Math.round(rawBaud)
+    : (["ATSP8", "ATSP9"].includes(busProtocol) ? 250 : (["ATSP3", "ATSP4", "ATSP5"].includes(busProtocol) ? 10 : 500));
+  const keepaliveVal = document.getElementById("modKeepaliveCmd")?.value.trim().toUpperCase() || null;
   const notesVal = document.getElementById("modNotes")?.value.trim() || null;
-  const existing = editingModuleCode ? OBDCore.ProfileStore.getModule(editingModuleCode) : null;
+  const slug = editingModuleVehicleSlug || OBDCore.ProfileStore.getActiveVehicleSlug();
   const payload = {
-    ...(existing ? { keepalive_cmd: existing.keepalive_cmd || null } : {}),
     code,
     name,
     protocol: document.getElementById("modProtocol").value,
@@ -2254,19 +2682,20 @@ async function saveModuleFromModal() {
     tx_id: document.getElementById("modTx").value.trim().toUpperCase() || "7DF",
     rx_id: document.getElementById("modRx").value.trim().toUpperCase() || "7E8",
     session_cmd: document.getElementById("modSessionCmd").value.trim().toUpperCase() || null,
+    keepalive_cmd: keepaliveVal,
     discovery_status: document.getElementById("modDiscoveryStatus").value,
     can_baud: canBaud,
     notes: notesVal,
   };
-  const slug = OBDCore.ProfileStore.getActiveVehicleSlug();
   if (editingModuleCode) {
     const res = await OBDCore.ProfileStore.updateModule(slug, editingModuleCode, payload);
     if (!res.ok) {
       return showConnAlert(res.error || "Error actualizando módulo.", "error");
     }
+    const savedCode = editingModuleCode;
     closeModuleModal();
-    applyActiveVehicleToUI();
-    showConnAlert(`Módulo ${editingModuleCode} actualizado.`, "success");
+    await refreshAfterProfileMutation(false);
+    showConnAlert(`Módulo ${savedCode} actualizado.`, "success");
     return;
   }
   const saved = await persistModuleToProfile(slug, payload);
@@ -2279,7 +2708,7 @@ async function persistModuleToProfile(slug, modPayload) {
     showConnAlert(res.error || "Error guardando módulo.", "error");
     return false;
   }
-  applyActiveVehicleToUI();
+  await refreshAfterProfileMutation(false);
   showConnAlert(
     `Módulo ${modPayload.code} guardado ${OBDCore.ProfileStore.backendAvailable ? "en SQLite" : "localmente"}.`,
     "success"
@@ -3107,24 +3536,27 @@ function renderSignalFilterOptions() {
 }
 
 let editingSignalRef = null;
+let editingSignalVehicleSlug = null;
 
-function _findProfileSignal(ref) {
+function _findProfileSignal(ref, targetSlug = null) {
   if (!ref) return null;
   const refStr = String(ref);
-  const list = OBDCore.ProfileStore.getSignals();
+  const list = OBDCore.ProfileStore.getSignals(targetSlug || OBDCore.ProfileStore.getActiveVehicleSlug());
   return list.find((s) => s.signal_key === refStr || (s.id !== undefined && String(s.id) === refStr)) || null;
 }
 
-function openSignalModal(editRef = null) {
+function openSignalModal(editRef = null, targetSlug = null) {
   const modal = document.getElementById("signalModal");
   if (!modal) return;
-  const sig = editRef ? (_findProfileSignal(editRef) || getSignalMeta(editRef)) : null;
+  const vSlug = targetSlug ? String(targetSlug) : OBDCore.ProfileStore.getActiveVehicleSlug();
+  editingSignalVehicleSlug = vSlug;
+  const sig = editRef ? (_findProfileSignal(editRef, vSlug) || getSignalMeta(editRef)) : null;
   editingSignalRef = sig ? (sig.signal_key || String(editRef)) : null;
   const isEdit = Boolean(editingSignalRef);
 
   const titleEl = document.getElementById("signalModalTitle");
   if (titleEl) {
-    titleEl.innerText = isEdit ? "Editar Señal" : "Definir Señal & Probar Decodificador";
+    titleEl.innerText = isEdit ? `Editar Señal (${vSlug})` : `Definir Señal & Probar Decodificador (${vSlug})`;
   }
 
   const keyEl = document.getElementById("sigKey");
@@ -3182,6 +3614,21 @@ function openSignalModal(editRef = null) {
   const descEl = document.getElementById("sigDesc");
   if (descEl) descEl.value = isEdit ? (sig.description || "") : "";
 
+  const setOptNum = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = isEdit && val !== null && val !== undefined ? String(val) : "";
+  };
+  setOptNum("sigWarnLow", sig?.warn_low);
+  setOptNum("sigCritLow", sig?.crit_low);
+  setOptNum("sigWarnHigh", sig?.warn_high);
+  setOptNum("sigCritHigh", sig?.crit_high);
+  const thrDet = document.getElementById("sigThresholdsDetails");
+  if (thrDet) {
+    thrDet.open = Boolean(
+      isEdit && (sig?.warn_low != null || sig?.crit_low != null || sig?.warn_high != null || sig?.crit_high != null)
+    );
+  }
+
   document.getElementById("sigTestRaw").value = "";
   const outEl = document.getElementById("sigTestOutput");
   if (outEl) {
@@ -3195,8 +3642,18 @@ function openSignalModal(editRef = null) {
 
 function closeSignalModal() {
   editingSignalRef = null;
+  editingSignalVehicleSlug = null;
   document.getElementById("signalModal")?.classList.add("hidden");
-  document.body.classList.remove("overflow-hidden");
+  if (!_hasOtherOpenModal()) {
+    document.body.classList.remove("overflow-hidden");
+  }
+}
+
+function _readOptNumInput(id) {
+  const raw = document.getElementById(id)?.value;
+  if (raw === undefined || raw === null || String(raw).trim() === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
 }
 
 function _readSignalForm() {
@@ -3219,6 +3676,10 @@ function _readSignalForm() {
     category: document.getElementById("sigCategory").value,
     min_val: minRaw !== undefined && minRaw !== "" ? Number(minRaw) : 0,
     max_val: maxRaw !== undefined && maxRaw !== "" ? Number(maxRaw) : 100,
+    warn_low: _readOptNumInput("sigWarnLow"),
+    crit_low: _readOptNumInput("sigCritLow"),
+    warn_high: _readOptNumInput("sigWarnHigh"),
+    crit_high: _readOptNumInput("sigCritHigh"),
     description: document.getElementById("sigDesc")?.value.trim() || "",
     bix: Number(document.getElementById("sigBix").value || 0),
     bit_len: Number(document.getElementById("sigBitLen").value || 8),
@@ -3237,7 +3698,7 @@ function _readSignalForm() {
 }
 
 function refreshSignalDependentsUI() {
-  applyActiveVehicleToUI();
+  refreshAfterProfileMutation(false);
   renderCustomViewTabs();
   renderActiveCustomView();
 }
@@ -3290,16 +3751,12 @@ async function testSignalDecode() {
 async function saveSignalFromModal() {
   const sigDef = _readSignalForm();
   if (!sigDef.signal_key) return showConnAlert("El campo signal_key es obligatorio.", "error");
-  const slug = OBDCore.ProfileStore.getActiveVehicleSlug();
+  const slug = editingSignalVehicleSlug || OBDCore.ProfileStore.getActiveVehicleSlug();
 
   if (editingSignalRef) {
-    const existing = _findProfileSignal(editingSignalRef);
+    const existing = _findProfileSignal(editingSignalRef, slug);
     const payload = {
       ...(existing ? {
-        warn_low: existing.warn_low ?? null,
-        crit_low: existing.crit_low ?? null,
-        warn_high: existing.warn_high ?? null,
-        crit_high: existing.crit_high ?? null,
         enum_map: existing.enum_map ?? null,
         access_mode: existing.access_mode || "read_only",
         source: existing.source || "user",
@@ -3710,42 +4167,54 @@ function exportRawBusCsv() {
   triggerDownload(filename, csv, "text/csv;charset=utf-8;");
 }
 
-async function toggleLogging() {
+async function startCsvLogging() {
+  if (isRecordingCsv) return;
   const dot = document.getElementById("logDot");
   const lbl = document.getElementById("logLabel");
   const pill = document.getElementById("recLivePill");
   const cnt = document.getElementById("recLiveCount");
+  isRecordingCsv = true;
+  activeRecording = {
+    id: "rec_" + Date.now(),
+    startedAt: new Date().toISOString(),
+    endedAt: null,
+    transport: transportType,
+    vin: vehicleInfo?.vin || "--",
+    rows: [],
+  };
+  await OBDStorage.saveRecording(activeRecording);
+  if (dot) dot.className = "w-2 h-2 rounded-full bg-red-500 pulse-dot";
+  if (lbl) lbl.innerText = "Guardar";
+  pill?.classList.remove("hidden");
+  if (cnt) cnt.innerText = "0";
+  showConnAlert("Grabando en almacenamiento del navegador (IndexedDB)...", "info");
+  await refreshStoredRecordingsList();
+}
 
-  if (!isRecordingCsv) {
-    isRecordingCsv = true;
-    activeRecording = {
-      id: "rec_" + Date.now(),
-      startedAt: new Date().toISOString(),
-      endedAt: null,
-      transport: transportType,
-      vin: vehicleInfo?.vin || "--",
-      rows: [],
-    };
+async function stopCsvLogging() {
+  if (!isRecordingCsv) return;
+  const dot = document.getElementById("logDot");
+  const lbl = document.getElementById("logLabel");
+  const pill = document.getElementById("recLivePill");
+  isRecordingCsv = false;
+  if (dot) dot.className = "w-2 h-2 rounded-full bg-slate-500";
+  if (lbl) lbl.innerText = "CSV";
+  pill?.classList.add("hidden");
+  if (activeRecording) {
+    activeRecording.endedAt = new Date().toISOString();
     await OBDStorage.saveRecording(activeRecording);
-    dot.className = "w-2 h-2 rounded-full bg-red-500 pulse-dot";
-    lbl.innerText = "Guardar";
-    pill?.classList.remove("hidden");
-    if (cnt) cnt.innerText = "0";
-    showConnAlert("Grabando en almacenamiento del navegador (IndexedDB)...", "info");
+    const total = activeRecording.rows.length;
+    activeRecording = null;
     await refreshStoredRecordingsList();
+    showConnAlert(`Grabación guardada (${total} muestras).`, "success");
+  }
+}
+
+async function toggleLogging() {
+  if (!isRecordingCsv) {
+    await startCsvLogging();
   } else {
-    isRecordingCsv = false;
-    dot.className = "w-2 h-2 rounded-full bg-slate-500";
-    lbl.innerText = "CSV";
-    pill?.classList.add("hidden");
-    if (activeRecording) {
-      activeRecording.endedAt = new Date().toISOString();
-      await OBDStorage.saveRecording(activeRecording);
-      const total = activeRecording.rows.length;
-      activeRecording = null;
-      await refreshStoredRecordingsList();
-      showConnAlert(`Grabación guardada (${total} muestras).`, "success");
-    }
+    await stopCsvLogging();
   }
 }
 
@@ -4047,6 +4516,12 @@ async function scanDTCs() {
     return;
   }
 
+  const totalDtcs = (res.confirmed?.length || 0) + (res.pending?.length || 0) + (res.permanent?.length || 0);
+  if (totalDtcs > 0 && AppSettings.get("audioEnabled") && AppSettings.get("alertOnDtc")) {
+    playBeep(980, 0.18);
+    lastBeepTs = Date.now();
+  }
+
   const milBadge = res.mil_on
     ? `<span class="px-2.5 py-1 rounded-lg bg-red-500/20 border border-red-500/40 text-red-300 font-bold text-xs">⚠️ Check Engine (MIL): ENCENDIDO</span>`
     : `<span class="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-xs">✅ Check Engine (MIL): APAGADO</span>`;
@@ -4252,21 +4727,23 @@ function updatePostAssemblyUI() {
     const tag = document.getElementById("coolantStatusTag");
     const phase = document.getElementById("thermalPhasePill");
     const card = document.getElementById("coolantMainCard");
+    const ectWarn = AppSettings.get("alertEctWarn");
+    const ectCrit = AppSettings.get("alertEctCrit");
     bar.style.width = `${Math.min(100, Math.max(0, (v / 115) * 100))}%`;
 
-    if (v >= 103) {
+    if (v >= ectCrit) {
       bar.className = "h-full bg-red-500 transition-all duration-300";
       tag.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300";
       tag.innerText = "CRÍTICO";
       phase.className = "px-3 py-1 rounded-full text-xs font-bold bg-red-500/20 text-red-300 border border-red-500/40";
       phase.innerText = "🔥 ALERTA SOBRETEMPERATURA — Revisar circuito térmico";
       card.className = "bg-red-950/30 border border-red-500 rounded-2xl p-4 flex flex-col justify-between";
-    } else if (v >= 96) {
+    } else if (v >= ectWarn) {
       bar.className = "h-full bg-amber-400 transition-all duration-300";
       tag.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300";
       tag.innerText = "ALTO";
       phase.className = "px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40";
-      phase.innerText = "⚠️ Vigilancia Térmica (>96°C)";
+      phase.innerText = `⚠️ Vigilancia Térmica (>=${ectWarn}°C)`;
       card.className = "bg-amber-950/20 border border-amber-500/60 rounded-2xl p-4 flex flex-col justify-between";
     } else if (v >= 80) {
       bar.className = "h-full bg-emerald-400 transition-all duration-300";
@@ -4365,17 +4842,25 @@ function initDpfProfileSelector() {
 }
 
 function onDpfProfileChange(profileId) {
-  activeVehicleProfileId = profileId;
-  try { localStorage.setItem(DPF_PROFILE_KEY, profileId); } catch (_) {}
-  if (activeTab === "post_assembly" && OBDCore.ProfileStore.vehicleHasDpf()) {
-    updateDpfRegenUI(activeTransport?.latest || {});
-  }
+  AppSettings.set("dpfProfileId", profileId);
 }
 
 function updateDpfRegenUI(latest = {}) {
   const profiles = OBDCore.VEHICLE_PROFILES || [];
-  const profile = profiles.find((p) => p.id === activeVehicleProfileId) || profiles[0];
-  const evalRes = dpfMonitor.evaluate(profile, latest);
+  const baseProfile = profiles.find((p) => p.id === activeVehicleProfileId) || profiles[0];
+  const activeVeh = OBDCore.ProfileStore.getActiveVehicle();
+  const resolvedDpf = OBDCore.resolveDpfConfig
+    ? OBDCore.resolveDpfConfig(activeVeh, baseProfile)
+    : (baseProfile?.dpf || {});
+  const evalRes = dpfMonitor.evaluate({ dpf: resolvedDpf }, latest);
+
+  if (prevDpfState !== "REGENERATING" && evalRes.state === "REGENERATING") {
+    if (AppSettings.get("audioEnabled") && AppSettings.get("alertOnDpfRegen")) {
+      playBeep(1040, 0.22);
+      lastBeepTs = Date.now();
+    }
+  }
+  prevDpfState = evalRes.state;
 
   const badgeEl = document.getElementById("dpfStatusBadge");
   const iconEl = document.getElementById("dpfStatusIcon");
@@ -4384,7 +4869,7 @@ function updateDpfRegenUI(latest = {}) {
   if (iconEl && evalRes.icon) iconEl.innerText = evalRes.icon;
   if (labelEl && evalRes.label) labelEl.innerText = evalRes.label;
 
-  const tempCritical = profile?.dpf?.temp_critical ?? 750;
+  const tempCritical = resolvedDpf.temp_critical ?? 750;
   const egtSourceEl = document.getElementById("dpfEgtSource");
   if (egtSourceEl) egtSourceEl.innerText = `Sensor: ${evalRes.egtSensorName || "EGT"}`;
   const threshEl = document.getElementById("dpfThresholdVal");
@@ -4405,7 +4890,7 @@ function updateDpfRegenUI(latest = {}) {
     if (evalRes.egt === null) { egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-300"; egtTagEl.innerText = "--"; }
     else if (evalRes.egt >= tempCritical) { egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300 animate-pulse"; egtTagEl.innerText = "CRÍTICO"; }
     else if (evalRes.isRegenerating) { egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300"; egtTagEl.innerText = "QUEMADO ACTIVO"; }
-    else if (evalRes.egt >= (profile?.dpf?.temp_preheat || 450)) { egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300"; egtTagEl.innerText = "PRECALENTANDO"; }
+    else if (evalRes.egt >= (resolvedDpf.temp_preheat || 450)) { egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300"; egtTagEl.innerText = "PRECALENTANDO"; }
     else { egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/20 text-emerald-300"; egtTagEl.innerText = "NORMAL"; }
   }
   if (adviceEl && evalRes.advice) adviceEl.innerText = evalRes.advice;
@@ -4415,18 +4900,20 @@ function updateDpfRegenUI(latest = {}) {
   if (dpValEl) dpValEl.innerText = evalRes.dp !== null ? evalRes.dp : "--";
   if (dpTagEl) {
     if (evalRes.dp === null) { dpTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-400"; dpTagEl.innerText = "--"; }
-    else if (evalRes.dp > (profile?.dpf?.dp_load_warn || 60)) { dpTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300"; dpTagEl.innerText = "MUY ALTA"; }
-    else if (evalRes.dp > (profile?.dpf?.dp_idle_warn || 20)) { dpTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300"; dpTagEl.innerText = "ELEVADA"; }
+    else if (evalRes.dp > (resolvedDpf.dp_load_warn || 60)) { dpTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300"; dpTagEl.innerText = "MUY ALTA"; }
+    else if (evalRes.dp > (resolvedDpf.dp_idle_warn || 20)) { dpTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300"; dpTagEl.innerText = "ELEVADA"; }
     else { dpTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/20 text-emerald-300"; dpTagEl.innerText = "ÓPTIMA"; }
   }
 
+  const sootWarn = resolvedDpf.soot_warn_pct ?? 50;
+  const sootCrit = resolvedDpf.soot_crit_pct ?? 80;
   const sootValEl = document.getElementById("dpfSootVal");
   const sootTagEl = document.getElementById("dpfSootTag");
   if (sootValEl) sootValEl.innerText = evalRes.soot !== null ? evalRes.soot : "--";
   if (sootTagEl) {
     if (evalRes.soot === null) { sootTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-400"; sootTagEl.innerText = "--"; }
-    else if (evalRes.soot >= 80) { sootTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300"; sootTagEl.innerText = "SATURADO"; }
-    else if (evalRes.soot >= 50) { sootTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300"; sootTagEl.innerText = "MEDIO"; }
+    else if (evalRes.soot >= sootCrit) { sootTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300"; sootTagEl.innerText = "SATURADO"; }
+    else if (evalRes.soot >= sootWarn) { sootTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300"; sootTagEl.innerText = "MEDIO"; }
     else { sootTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/20 text-emerald-300"; sootTagEl.innerText = "LIMPIO"; }
   }
 
@@ -5055,7 +5542,9 @@ function editActiveCustomView() {
 
 function closeViewBuilder() {
   document.getElementById("builderModal")?.classList.add("hidden");
-  document.body.classList.remove("overflow-hidden");
+  if (!_hasOtherOpenModal()) {
+    document.body.classList.remove("overflow-hidden");
+  }
 }
 
 function renderBuilderSensorList() {
@@ -5142,7 +5631,9 @@ function openQuickAdd(sensorId) {
 
 function closeQuickAddModal() {
   document.getElementById("quickAddModal")?.classList.add("hidden");
-  document.body.classList.remove("overflow-hidden");
+  if (!_hasOtherOpenModal()) {
+    document.body.classList.remove("overflow-hidden");
+  }
 }
 
 function confirmQuickAdd() {
@@ -5243,6 +5734,1304 @@ function drawMultiSeriesChart(canvas, historyTelemetry, seriesList) {
     });
     ctx.stroke();
   });
+}
+
+// =========================================================
+// CENTRO DE CONFIGURACIONES Y MANTENEDORES (#settingsModal)
+// =========================================================
+const SETTINGS_SECTIONS = [
+  "appearance",
+  "audio",
+  "telemetry_network",
+  "vehicles",
+  "modules",
+  "signals",
+  "functions",
+  "configs",
+  "connections",
+  "data_backup",
+];
+
+let activeSettingsSection = "appearance";
+let settingsVehicleSlug = null;
+let settingsSignalSearch = "";
+let settingsSignalModuleFilter = "all";
+let editingSettingsFnCode = null;
+let settingsFnFormOpen = false;
+let editingSettingsCfgKey = null;
+let editingSettingsConnId = null;
+let settingsConnFormOpen = false;
+let editingSettingsSessionId = null;
+let cachedSettingsSessions = [];
+
+function _getSettingsTargetSlug() {
+  if (settingsVehicleSlug && OBDCore.ProfileStore.getVehicle(settingsVehicleSlug)) {
+    return settingsVehicleSlug;
+  }
+  settingsVehicleSlug = OBDCore.ProfileStore.getActiveVehicleSlug();
+  return settingsVehicleSlug;
+}
+
+function setSettingsTargetSlug(slug) {
+  settingsVehicleSlug = slug;
+  editingSettingsFnCode = null;
+  settingsFnFormOpen = false;
+  editingSettingsCfgKey = null;
+  settingsSignalModuleFilter = "all";
+  renderSettingsSection(activeSettingsSection);
+}
+
+function _renderMaintainerVehicleSelect(selectId, selectedSlug) {
+  const vehicles = OBDCore.ProfileStore.listVehicles();
+  return `
+    <div class="flex flex-wrap items-center gap-2">
+      <label for="${escapeHtml(selectId)}" class="text-[11px] font-semibold text-slate-300 shrink-0">Vehículo objetivo:</label>
+      <select id="${escapeHtml(selectId)}" onchange="setSettingsTargetSlug(this.value)" class="flex-1 min-w-[200px] max-w-md px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold text-sky-300">
+        ${vehicles.map((v) => `<option value="${escapeHtml(v.slug)}" ${v.slug === selectedSlug ? "selected" : ""}>${escapeHtml(v.name || v.slug)} (${escapeHtml(v.slug)})</option>`).join("")}
+      </select>
+    </div>`;
+}
+
+function openSettingsModal(section = null) {
+  const modal = document.getElementById("settingsModal");
+  if (!modal) return;
+  _getSettingsTargetSlug();
+  syncSettingsControlsFromStore();
+  modal.classList.remove("hidden");
+  document.body.classList.add("overflow-hidden");
+  const searchEl = document.getElementById("settingsSectionSearch");
+  if (searchEl) {
+    searchEl.value = "";
+    filterSettingsSections("");
+  }
+  switchSettingsSection(section || activeSettingsSection);
+}
+
+function closeSettingsModal() {
+  document.getElementById("settingsModal")?.classList.add("hidden");
+  if (!_hasOtherOpenModal()) {
+    document.body.classList.remove("overflow-hidden");
+  }
+}
+
+function switchSettingsSection(sectionId) {
+  const target = SETTINGS_SECTIONS.includes(sectionId) ? sectionId : "appearance";
+  activeSettingsSection = target;
+  SETTINGS_SECTIONS.forEach((sec) => {
+    const isAct = sec === target;
+    document.getElementById(`setSec_${sec}`)?.classList.toggle("hidden", !isAct);
+    const nav = document.getElementById(`setNav_${sec}`);
+    if (nav) {
+      nav.className = isAct
+        ? "shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 bg-sky-500 text-slate-950 shadow"
+        : "shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800";
+    }
+  });
+  renderSettingsSection(target);
+}
+
+function filterSettingsSections(query) {
+  const q = String(query || "").trim().toLowerCase();
+  let firstVisible = null;
+  SETTINGS_SECTIONS.forEach((sec) => {
+    const nav = document.getElementById(`setNav_${sec}`);
+    if (!nav) return;
+    const hay = `${nav.innerText} ${nav.getAttribute("data-keywords") || ""}`.toLowerCase();
+    const match = !q || hay.includes(q);
+    nav.classList.toggle("hidden", !match);
+    if (match && !firstVisible) firstVisible = sec;
+  });
+  const activeNav = document.getElementById(`setNav_${activeSettingsSection}`);
+  if (q && activeNav && activeNav.classList.contains("hidden") && firstVisible) {
+    switchSettingsSection(firstVisible);
+  }
+}
+
+function renderSettingsSection(sectionId) {
+  if (sectionId === "appearance" || sectionId === "audio" || sectionId === "telemetry_network") {
+    syncSettingsControlsFromStore();
+  } else if (sectionId === "vehicles") {
+    renderSettingsVehicles();
+  } else if (sectionId === "modules") {
+    renderSettingsModules();
+  } else if (sectionId === "signals") {
+    renderSettingsSignals();
+  } else if (sectionId === "functions") {
+    renderSettingsFunctions();
+  } else if (sectionId === "configs") {
+    renderSettingsConfigs();
+  } else if (sectionId === "connections") {
+    renderSettingsConnections();
+  } else if (sectionId === "data_backup") {
+    renderSettingsDataBackup();
+  }
+}
+
+async function testCloudConnection() {
+  const box = document.getElementById("setCloudTestResult");
+  const cloudUrl = (document.getElementById("setCloudUrl")?.value || AppSettings.get("cloudUrl")).trim().replace(/\/+$/, "");
+  const isSameOrigin = window.location.protocol !== "file:" && !window.location.hostname.endsWith("github.io") && !window.OBDTransports?.isCapacitorNative?.();
+  const target = (isSameOrigin && (!cloudUrl || cloudUrl === window.location.origin))
+    ? ""
+    : cloudUrl;
+  if (box) {
+    box.classList.remove("hidden");
+    box.className = "text-[11px] font-mono p-2.5 rounded-xl bg-slate-900 border border-sky-500/40 text-sky-300";
+    box.innerText = `Probando conexión con ${target || window.location.origin}/api/status...`;
+  }
+  const t0 = performance.now();
+  try {
+    const resp = await fetchWithTimeout(`${target}/api/status`, { cache: "no-store" }, 4000);
+    const ms = Math.round(performance.now() - t0);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (box) {
+      box.className = "text-[11px] font-mono p-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/40 text-emerald-300";
+      box.innerText = `OK (${ms} ms) • SQLite: ${data.sqlite ? "Activo" : "No"} • Vehículo activo: ${data.active_vehicle || "--"}`;
+    }
+  } catch (e) {
+    if (box) {
+      box.className = "text-[11px] font-mono p-2.5 rounded-xl bg-red-950/30 border border-red-500/40 text-red-300";
+      box.innerText = `Error conectando a ${target || window.location.origin}: ${e.message}`;
+    }
+  }
+}
+
+// --- 4. VEHÍCULOS ---
+function renderSettingsVehicles() {
+  const box = document.getElementById("settingsVehiclesBody");
+  if (!box) return;
+  const vehicles = OBDCore.ProfileStore.listVehicles();
+  const activeSlug = OBDCore.ProfileStore.getActiveVehicleSlug();
+  box.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h3 class="text-sm sm:text-base font-bold text-white">🚘 Mantenedor de Vehículos (${vehicles.length})</h3>
+        <p class="text-[11px] text-slate-400">Active, edite metadatos, clone perfiles con herencia o administre sus módulos y señales.</p>
+      </div>
+      <button type="button" onclick="openVehicleProfileModal()" class="min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition">
+        + Nuevo / Clonar Vehículo
+      </button>
+    </div>
+    <div class="space-y-2.5">
+      ${vehicles.map((v) => {
+        const isActive = v.slug === activeSlug;
+        const isRoot = v.slug === "generic_obd2";
+        return `
+          <div class="p-3.5 rounded-2xl bg-slate-950/70 border ${isActive ? "border-sky-500/60" : "border-slate-800"} flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div class="min-w-0 space-y-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-bold text-white text-sm">${escapeHtml(v.name || v.slug)}</span>
+                ${isActive ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/40">Activo</span>` : ""}
+                <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300">${escapeHtml(v.slug)}</span>
+                ${v.is_builtin ? `<span class="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-400">Base</span>` : `<span class="px-2 py-0.5 rounded text-[10px] bg-emerald-500/15 text-emerald-300">Personalizado</span>`}
+              </div>
+              <div class="text-[11px] font-mono text-slate-400 flex flex-wrap gap-x-3 gap-y-0.5">
+                <span>${escapeHtml([v.make, v.model, v.year].filter(Boolean).join(" ") || "Sin marca/modelo")}</span>
+                <span>Motor: <strong class="text-slate-200">${escapeHtml(v.engine || "--")}</strong></span>
+                <span>Combustible: <strong class="text-slate-200">${escapeHtml(v.fuel_type || "universal")}</strong></span>
+                <span>Hereda: <strong class="text-slate-200">${escapeHtml(v.extends_slug || "raíz")}</strong></span>
+                <span>${(v.modules || []).length} mód • ${(v.signals || []).length} señ • ${(v.functions || []).length} func</span>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+              ${!isActive ? `<button type="button" onclick="activateVehicleFromSettings('${escapeHtml(v.slug)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">✓ Activar</button>` : ""}
+              <button type="button" onclick="manageVehicleInSettings('${escapeHtml(v.slug)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30">🧩 Administrar</button>
+              <button type="button" onclick="openVehicleProfileModal('${escapeHtml(v.slug)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">✏️ Editar</button>
+              <button type="button" onclick="openVehicleProfileModal(null, '${escapeHtml(v.slug)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30">🧬 Clonar</button>
+              ${!isRoot ? `<button type="button" onclick="deleteVehicleFromSettings('${escapeHtml(v.slug)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30">🗑️</button>` : ""}
+            </div>
+          </div>`;
+      }).join("")}
+    </div>`;
+}
+
+async function activateVehicleFromSettings(slug) {
+  await onActiveVehicleChange(slug);
+  settingsVehicleSlug = slug;
+  renderSettingsVehicles();
+}
+
+function manageVehicleInSettings(slug) {
+  settingsVehicleSlug = slug;
+  switchSettingsSection("modules");
+}
+
+async function deleteVehicleFromSettings(slug) {
+  const v = OBDCore.ProfileStore.getVehicle(slug);
+  if (!v) return;
+  if (slug === "generic_obd2") {
+    return showConnAlert("No se puede eliminar el perfil raíz 'generic_obd2'.", "error");
+  }
+  const confirmed = await showAppConfirm(
+    `¿Eliminar el perfil "${v.name || slug}" (${slug})?`,
+    { title: "Eliminar Vehículo", confirmLabel: "Eliminar", danger: true }
+  );
+  if (!confirmed) return;
+  const res = await OBDCore.ProfileStore.deleteVehicle(slug);
+  if (!res.ok) return showConnAlert(res.error || "No se pudo eliminar el vehículo.", "error");
+  if (settingsVehicleSlug === slug) settingsVehicleSlug = OBDCore.ProfileStore.getActiveVehicleSlug();
+  await refreshAfterProfileMutation(true);
+  showConnAlert(`Perfil '${v.name || slug}' eliminado.`, "success");
+}
+
+// --- 5. MÓDULOS ECU ---
+function renderSettingsModules() {
+  const box = document.getElementById("settingsModulesBody");
+  if (!box) return;
+  const slug = _getSettingsTargetSlug();
+  const mods = OBDCore.ProfileStore.getModules(slug);
+  box.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h3 class="text-sm sm:text-base font-bold text-white">🧩 Mantenedor de Módulos ECU (${mods.length})</h3>
+        <p class="text-[11px] text-slate-400">Edite direcciones CAN TX/RX, protocolo de bus ELM327, keepalive y velocidad baud.</p>
+      </div>
+      <button type="button" onclick="openModuleModal(null, '${escapeHtml(slug)}')" class="min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition">
+        + Agregar Módulo
+      </button>
+    </div>
+    <div class="p-3 rounded-2xl bg-slate-950/60 border border-slate-800">
+      ${_renderMaintainerVehicleSelect("setModVehicleSel", slug)}
+    </div>
+    <div class="space-y-2">
+      ${mods.length ? mods.map((m) => {
+        const isInherited = m.inherited_from && m.inherited_from !== slug;
+        return `
+          <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div class="min-w-0 space-y-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-mono font-bold">${escapeHtml(m.code)}</span>
+                <span class="font-bold text-white">${escapeHtml(m.name)}</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300">${escapeHtml(m.discovery_status || "assumed")}</span>
+                ${isInherited ? `<span class="px-2 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 text-amber-300 border border-amber-500/30">heredado de ${escapeHtml(m.inherited_from)}</span>` : ""}
+              </div>
+              <div class="text-[11px] font-mono text-slate-400 flex flex-wrap gap-x-3 gap-y-0.5">
+                <span>TX→RX: <strong class="text-slate-200">${escapeHtml(m.tx_id || "7DF")} → ${escapeHtml(m.rx_id || "*")}</strong></span>
+                <span>Proto: <strong class="text-slate-200">${escapeHtml(m.protocol || "obd2_j1979")}</strong></span>
+                <span>Bus: <strong class="text-sky-300">${escapeHtml(m.bus_protocol || "ATSP6")}</strong></span>
+                <span>Sesión: <strong class="text-slate-200">${escapeHtml(m.session_cmd || "--")}</strong></span>
+                <span>Keepalive: <strong class="text-slate-200">${escapeHtml(m.keepalive_cmd || "--")}</strong></span>
+                <span>Baud: <strong class="text-slate-200">${escapeHtml(m.can_baud || 500)} kbps</strong></span>
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" onclick="openModuleModal('${escapeHtml(m.code)}', '${escapeHtml(slug)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">✏️ Editar</button>
+              <button type="button" onclick="deleteModuleFromSettings('${escapeHtml(slug)}', '${escapeHtml(m.code)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30">🗑️</button>
+            </div>
+          </div>`;
+      }).join("") : `<div class="p-4 text-center text-slate-400 rounded-xl bg-slate-950/60 border border-slate-800">Sin módulos configurados para este vehículo.</div>`}
+    </div>`;
+}
+
+async function deleteModuleFromSettings(slug, moduleCode) {
+  const mod = OBDCore.ProfileStore.getModule(moduleCode, slug);
+  if (!mod) return;
+  if (OBDCore.ProfileStore.backendAvailable && mod.inherited_from && mod.inherited_from !== slug) {
+    return showConnAlert(`El módulo '${mod.code}' es heredado de '${mod.inherited_from}'. Selecciónelo para eliminarlo.`, "info");
+  }
+  const confirmed = await showAppConfirm(
+    `¿Eliminar el módulo ECU "${mod.name || mod.code}" (${mod.code}) de '${slug}'?`,
+    { title: "Eliminar Módulo ECU", confirmLabel: "Eliminar", danger: true }
+  );
+  if (!confirmed) return;
+  const res = await OBDCore.ProfileStore.deleteModule(slug, mod.code);
+  if (!res.ok) return showConnAlert(res.error || "No se pudo eliminar el módulo.", "error");
+  await refreshAfterProfileMutation(false);
+  showConnAlert(`Módulo ${mod.code} eliminado.`, "success");
+}
+
+// --- 6. SEÑALES Y PIDS ---
+function renderSettingsSignals() {
+  const box = document.getElementById("settingsSignalsBody");
+  if (!box) return;
+  const slug = _getSettingsTargetSlug();
+  const allSigs = OBDCore.ProfileStore.getSignals(slug);
+  const mods = OBDCore.ProfileStore.getModules(slug);
+  const q = settingsSignalSearch.trim().toLowerCase();
+  const filtered = allSigs.filter((s) => {
+    if (settingsSignalModuleFilter !== "all" && (s.module_code || "ECM") !== settingsSignalModuleFilter) return false;
+    if (q) {
+      const hay = `${s.signal_key} ${s.command} ${s.name} ${s.short_name} ${s.module_code}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  box.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h3 class="text-sm sm:text-base font-bold text-white">📊 Mantenedor de Señales y PIDs (${filtered.length}/${allSigs.length})</h3>
+        <p class="text-[11px] text-slate-400">Administre PIDs SAE J1979 y DIDs UDS, fórmulas declarativas y umbrales de alerta.</p>
+      </div>
+      <button type="button" onclick="openSignalModal(null, '${escapeHtml(slug)}')" class="min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition">
+        + Nueva Señal / Test Decode
+      </button>
+    </div>
+    <div class="p-3 rounded-2xl bg-slate-950/60 border border-slate-800 space-y-2.5">
+      ${_renderMaintainerVehicleSelect("setSigVehicleSel", slug)}
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <input id="setSigSearchInput" type="search" value="${escapeHtml(settingsSignalSearch)}" oninput="onSettingsSignalFilterChange()" placeholder="Buscar señal por clave, comando o nombre..." class="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
+        <select id="setSigModFilter" onchange="onSettingsSignalFilterChange()" class="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-200">
+          <option value="all">Todos los módulos (${allSigs.length})</option>
+          ${mods.map((m) => `<option value="${escapeHtml(m.code)}" ${settingsSignalModuleFilter === m.code ? "selected" : ""}>${escapeHtml(m.code)} — ${escapeHtml(m.name)}</option>`).join("")}
+        </select>
+      </div>
+    </div>
+    <div class="space-y-2 max-h-[46vh] overflow-y-auto pr-1">
+      ${filtered.length ? filtered.map((s) => {
+        const isInherited = s.inherited_from && s.inherited_from !== slug;
+        const formula = s.special_decoder
+          ? `decoder:${s.special_decoder}`
+          : `bix=${s.bix ?? 0}, len=${s.bit_len ?? 8}, *${s.mul ?? 1}/${s.div ?? 1}${Number(s.add_offset || 0) ? ` + (${s.add_offset})` : ""}`;
+        return `
+          <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div class="min-w-0 space-y-0.5">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono font-bold text-[11px]">${escapeHtml(s.signal_key)}</span>
+                <span class="font-bold text-white">${escapeHtml(s.name)}</span>
+                ${s.unit ? `<span class="text-slate-400 font-mono">[${escapeHtml(s.unit)}]</span>` : ""}
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300">${escapeHtml(s.module_code || "ECM")}</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-emerald-300">${escapeHtml(s.validation_status || "unverified")}</span>
+                ${isInherited ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 text-amber-300">de ${escapeHtml(s.inherited_from)}</span>` : ""}
+              </div>
+              <div class="text-[11px] font-mono text-slate-400 truncate">CMD: ${escapeHtml(s.command)} • ${escapeHtml(formula)}</div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" onclick="openSignalModal('${escapeHtml(s.signal_key)}', '${escapeHtml(slug)}')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">✏️ Editar</button>
+              <button type="button" onclick="deleteSignalFromSettings('${escapeHtml(slug)}', '${escapeHtml(s.signal_key)}')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30">🗑️</button>
+            </div>
+          </div>`;
+      }).join("") : `<div class="p-4 text-center text-slate-400 rounded-xl bg-slate-950/60 border border-slate-800">No hay señales que coincidan con el filtro.</div>`}
+    </div>`;
+}
+
+function onSettingsSignalFilterChange() {
+  const inp = document.getElementById("setSigSearchInput");
+  const modSel = document.getElementById("setSigModFilter");
+  settingsSignalSearch = inp ? inp.value : "";
+  settingsSignalModuleFilter = modSel ? modSel.value : "all";
+  const caretPos = inp ? inp.selectionStart : null;
+  renderSettingsSignals();
+  const nextInp = document.getElementById("setSigSearchInput");
+  if (nextInp && inp && document.activeElement !== nextInp) {
+    nextInp.focus();
+    if (caretPos !== null) {
+      try { nextInp.setSelectionRange(caretPos, caretPos); } catch (_) {}
+    }
+  }
+}
+
+async function deleteSignalFromSettings(slug, signalKey) {
+  const sig = _findProfileSignal(signalKey, slug);
+  if (!sig) return;
+  if (OBDCore.ProfileStore.backendAvailable && sig.inherited_from && sig.inherited_from !== slug) {
+    return showConnAlert(`La señal '${sig.signal_key}' es heredada de '${sig.inherited_from}'. Selecciónelo para eliminarla.`, "info");
+  }
+  const confirmed = await showAppConfirm(
+    `¿Eliminar la señal "${sig.name || sig.signal_key}" (${sig.signal_key}) de '${slug}'?`,
+    { title: "Eliminar Señal", confirmLabel: "Eliminar", danger: true }
+  );
+  if (!confirmed) return;
+  const res = await OBDCore.ProfileStore.deleteSignal(slug, sig.signal_key);
+  if (!res.ok) return showConnAlert(res.error || "No se pudo eliminar la señal.", "error");
+  await refreshAfterProfileMutation(false);
+  showConnAlert(`Señal ${sig.signal_key} eliminada.`, "success");
+}
+
+// --- 7. FUNCIONES DEL VEHÍCULO ---
+function renderSettingsFunctions() {
+  const box = document.getElementById("settingsFunctionsBody");
+  if (!box) return;
+  const slug = _getSettingsTargetSlug();
+  const funcs = OBDCore.ProfileStore.getFunctions(slug);
+  const editFn = editingSettingsFnCode ? funcs.find((f) => f.code === editingSettingsFnCode) : null;
+  const isEdit = Boolean(editFn);
+
+  box.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h3 class="text-sm sm:text-base font-bold text-white">⚡ Mantenedor de Funciones del Vehículo (${funcs.length})</h3>
+        <p class="text-[11px] text-slate-400">Cree o edite presets en vivo (watch_ids) y secuencias diagnósticas UDS/OBD-II.</p>
+      </div>
+      <button type="button" onclick="openSettingsFunctionEditor(null)" class="min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition">
+        + Nueva Función
+      </button>
+    </div>
+    <div class="p-3 rounded-2xl bg-slate-950/60 border border-slate-800">
+      ${_renderMaintainerVehicleSelect("setFnVehicleSel", slug)}
+    </div>
+
+    <div id="setFnEditorBox" class="${settingsFnFormOpen ? "" : "hidden"} p-4 rounded-2xl bg-slate-950/80 border border-sky-500/40 space-y-3">
+      <div class="flex items-center justify-between">
+        <span class="font-bold text-sky-300 text-xs sm:text-sm">${isEdit ? `Editar Función: ${escapeHtml(editFn.code)}` : "Nueva Función del Vehículo"}</span>
+        <button type="button" onclick="cancelSettingsFunctionEditor()" class="text-xs text-slate-400 hover:text-white">Cancelar</button>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div>
+          <label for="setFnCode" class="block text-[11px] text-slate-300 mb-1">Código (code)</label>
+          <input id="setFnCode" type="text" value="${escapeHtml(editFn?.code || "")}" ${isEdit ? "disabled" : ""} placeholder="ej: check_dpf_custom" class="w-full px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono ${isEdit ? "opacity-60 cursor-not-allowed" : ""}" />
+        </div>
+        <div class="sm:col-span-2">
+          <label for="setFnName" class="block text-[11px] text-slate-300 mb-1">Nombre visible</label>
+          <input id="setFnName" type="text" value="${escapeHtml(editFn?.name || "")}" placeholder="ej: Lectura Rápida DPF" class="w-full px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white" />
+        </div>
+      </div>
+      <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+        <div>
+          <label for="setFnCategory" class="block text-[11px] text-slate-300 mb-1">Categoría</label>
+          <input id="setFnCategory" type="text" value="${escapeHtml(editFn?.category || "diagnostics")}" placeholder="diagnostics" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono" />
+        </div>
+        <div>
+          <label for="setFnModule" class="block text-[11px] text-slate-300 mb-1">Módulo</label>
+          <input id="setFnModule" type="text" value="${escapeHtml(editFn?.module_code || "ECM")}" placeholder="ECM" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono uppercase" />
+        </div>
+        <div>
+          <label for="setFnType" class="block text-[11px] text-slate-300 mb-1">Tipo</label>
+          <select id="setFnType" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white">
+            ${["preset", "live_preset", "uds_service", "diagnostics"].map((t) => `<option value="${t}" ${(editFn?.function_type || "preset") === t ? "selected" : ""}>${t}</option>`).join("")}
+          </select>
+        </div>
+        <div>
+          <label for="setFnSafety" class="block text-[11px] text-slate-300 mb-1">Seguridad</label>
+          <select id="setFnSafety" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white">
+            ${["read_only", "koeo_required", "active_test"].map((s) => `<option value="${s}" ${(editFn?.safety_level || "read_only") === s ? "selected" : ""}>${s}</option>`).join("")}
+          </select>
+        </div>
+        <div>
+          <label for="setFnValidation" class="block text-[11px] text-slate-300 mb-1">Validación</label>
+          <select id="setFnValidation" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white">
+            ${["verified", "captured", "unverified"].map((v) => `<option value="${v}" ${(editFn?.validation_status || "unverified") === v ? "selected" : ""}>${v}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div>
+          <label for="setFnCommands" class="block text-[11px] text-slate-300 mb-1">Comandos (uno por línea o separados por coma)</label>
+          <textarea id="setFnCommands" rows="3" placeholder="22F190&#10;1902AF" class="w-full px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono">${escapeHtml((editFn?.commands || []).join("\n"))}</textarea>
+        </div>
+        <div>
+          <label for="setFnWatchIds" class="block text-[11px] text-slate-300 mb-1">Watch IDs (para live_preset, separados por coma)</label>
+          <textarea id="setFnWatchIds" rows="3" placeholder="0105, 010C, 017A" class="w-full px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono">${escapeHtml((editFn?.watch_ids || []).join(", "))}</textarea>
+        </div>
+      </div>
+      <div>
+        <label for="setFnDesc" class="block text-[11px] text-slate-300 mb-1">Descripción</label>
+        <input id="setFnDesc" type="text" value="${escapeHtml(editFn?.description || "")}" placeholder="Descripción de la función" class="w-full px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white" />
+      </div>
+      <div class="flex justify-end gap-2">
+        <button type="button" onclick="cancelSettingsFunctionEditor()" class="px-3.5 py-1.5 rounded-xl text-xs bg-slate-800 text-slate-200">Cancelar</button>
+        <button type="button" onclick="saveSettingsFunction()" class="px-4 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950">💾 Guardar Función</button>
+      </div>
+    </div>
+
+    <div class="space-y-2">
+      ${funcs.length ? funcs.map((f) => {
+        const isInherited = f.inherited_from && f.inherited_from !== slug;
+        const cmdsTxt = (f.commands || []).join(", ");
+        const watchTxt = (f.watch_ids || []).join(", ");
+        return `
+          <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div class="min-w-0 space-y-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono font-bold text-[11px]">${escapeHtml(f.code)}</span>
+                <span class="font-bold text-white">${escapeHtml(f.name)}</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300">${escapeHtml(f.module_code || "ECM")} • ${escapeHtml(f.function_type || "preset")}</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-emerald-300">${escapeHtml(f.safety_level || "read_only")}</span>
+                ${isInherited ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 text-amber-300">de ${escapeHtml(f.inherited_from)}</span>` : ""}
+              </div>
+              <div class="text-[11px] text-slate-400">${escapeHtml(f.description || "")}</div>
+              <div class="text-[10px] font-mono text-slate-400">${cmdsTxt ? `CMD: ${escapeHtml(cmdsTxt)}` : ""}${watchTxt ? `${cmdsTxt ? " • " : ""}Watch: ${escapeHtml(watchTxt)}` : ""}</div>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button type="button" onclick="runFunctionFromSettings('${escapeHtml(slug)}', '${escapeHtml(f.code)}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">▶ Probar</button>
+              <button type="button" onclick="openSettingsFunctionEditor('${escapeHtml(f.code)}')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">✏️ Editar</button>
+              <button type="button" onclick="deleteSettingsFunction('${escapeHtml(slug)}', '${escapeHtml(f.code)}')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30">🗑️</button>
+            </div>
+          </div>`;
+      }).join("") : `<div class="p-4 text-center text-slate-400 rounded-xl bg-slate-950/60 border border-slate-800">Sin funciones definidas para este vehículo.</div>`}
+    </div>`;
+}
+
+function openSettingsFunctionEditor(code = null) {
+  editingSettingsFnCode = code;
+  settingsFnFormOpen = true;
+  renderSettingsFunctions();
+}
+
+function cancelSettingsFunctionEditor() {
+  editingSettingsFnCode = null;
+  settingsFnFormOpen = false;
+  renderSettingsFunctions();
+}
+
+async function saveSettingsFunction() {
+  const slug = _getSettingsTargetSlug();
+  const code = (editingSettingsFnCode || document.getElementById("setFnCode")?.value || "").trim();
+  const name = (document.getElementById("setFnName")?.value || "").trim();
+  if (!code || !name) {
+    return showConnAlert("Ingrese código y nombre para la función.", "error");
+  }
+  const cmdsRaw = document.getElementById("setFnCommands")?.value || "";
+  const watchRaw = document.getElementById("setFnWatchIds")?.value || "";
+  const commands = cmdsRaw.split(/[\n,]+/).map((x) => x.trim().toUpperCase()).filter(Boolean);
+  const watch_ids = watchRaw.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean);
+  const payload = {
+    code,
+    name,
+    category: document.getElementById("setFnCategory")?.value.trim() || "diagnostics",
+    module_code: document.getElementById("setFnModule")?.value.trim().toUpperCase() || "ECM",
+    function_type: document.getElementById("setFnType")?.value || "preset",
+    safety_level: document.getElementById("setFnSafety")?.value || "read_only",
+    validation_status: document.getElementById("setFnValidation")?.value || "unverified",
+    commands,
+    watch_ids,
+    description: document.getElementById("setFnDesc")?.value.trim() || "",
+  };
+  const res = await OBDCore.ProfileStore.upsertFunction(slug, payload);
+  if (!res.ok) return showConnAlert(res.error || "Error guardando función.", "error");
+  editingSettingsFnCode = null;
+  settingsFnFormOpen = false;
+  await refreshAfterProfileMutation(false);
+  showConnAlert(`Función '${code}' guardada.`, "success");
+}
+
+async function runFunctionFromSettings(slug, code) {
+  if (slug !== OBDCore.ProfileStore.getActiveVehicleSlug()) {
+    await onActiveVehicleChange(slug);
+  }
+  closeSettingsModal();
+  await executeVehicleFunction(code);
+}
+
+async function deleteSettingsFunction(slug, code) {
+  const fn = OBDCore.ProfileStore.getFunction(code, slug);
+  if (!fn) return;
+  if (OBDCore.ProfileStore.backendAvailable && fn.inherited_from && fn.inherited_from !== slug) {
+    return showConnAlert(`La función '${code}' es heredada de '${fn.inherited_from}'. Selecciónelo para eliminarla.`, "info");
+  }
+  const confirmed = await showAppConfirm(
+    `¿Eliminar la función "${fn.name || code}" (${code}) de '${slug}'?`,
+    { title: "Eliminar Función", confirmLabel: "Eliminar", danger: true }
+  );
+  if (!confirmed) return;
+  const res = await OBDCore.ProfileStore.deleteFunction(slug, code);
+  if (!res.ok) return showConnAlert(res.error || "No se pudo eliminar la función.", "error");
+  if (editingSettingsFnCode === code) {
+    editingSettingsFnCode = null;
+    settingsFnFormOpen = false;
+  }
+  await refreshAfterProfileMutation(false);
+  showConnAlert(`Función '${code}' eliminada.`, "success");
+}
+
+// --- 8. CONFIGS & DPF POR VEHÍCULO ---
+function renderSettingsConfigs() {
+  const box = document.getElementById("settingsConfigsBody");
+  if (!box) return;
+  const slug = _getSettingsTargetSlug();
+  const veh = OBDCore.ProfileStore.getVehicle(slug);
+  const resolvedDpf = OBDCore.resolveDpfConfig ? OBDCore.resolveDpfConfig(veh) : (veh?.configs?.dpf || {});
+  const configsMeta = OBDCore.ProfileStore.getConfigsMeta(slug);
+  const editingMeta = editingSettingsCfgKey ? configsMeta.find((c) => c.config_key === editingSettingsCfgKey) : null;
+  const editingJsonStr = editingMeta ? JSON.stringify(editingMeta.value, null, 2) : "";
+
+  box.innerHTML = `
+    <div>
+      <h3 class="text-sm sm:text-base font-bold text-white">🛡️ Configuraciones y DPF por Vehículo</h3>
+      <p class="text-[11px] text-slate-400">Personalice umbrales/PIDs del monitor DPF y claves JSON en <code>vehicle_configs</code>.</p>
+    </div>
+    <div class="p-3 rounded-2xl bg-slate-950/60 border border-slate-800">
+      ${_renderMaintainerVehicleSelect("setCfgVehicleSel", slug)}
+    </div>
+
+    <!-- Editor Estructurado DPF -->
+    <div class="p-4 rounded-2xl bg-slate-950/75 border border-red-500/30 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div class="font-bold text-white text-xs sm:text-sm">Editor de Parámetros DPF (${escapeHtml(slug)})</div>
+          <div class="text-[11px] text-slate-400">Se guarda como clave <code>dpf</code> en <code>vehicle_configs</code> y actualiza el Monitor DPF en vivo.</div>
+        </div>
+        <button type="button" onclick="saveSettingsDpfConfig()" class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950">💾 Guardar Config DPF</button>
+      </div>
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+        <div>
+          <label for="setDpfSootWarn" class="block text-[11px] text-slate-300 mb-1">Hollín Advertencia (%)</label>
+          <input id="setDpfSootWarn" type="number" step="1" value="${escapeHtml(resolvedDpf.soot_warn_pct ?? 50)}" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono" />
+        </div>
+        <div>
+          <label for="setDpfSootCrit" class="block text-[11px] text-slate-300 mb-1">Hollín Crítico (%)</label>
+          <input id="setDpfSootCrit" type="number" step="1" value="${escapeHtml(resolvedDpf.soot_crit_pct ?? 80)}" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono" />
+        </div>
+        <div>
+          <label for="setDpfTempMin" class="block text-[11px] text-slate-300 mb-1">Temp. Regen Mín (°C)</label>
+          <input id="setDpfTempMin" type="number" step="5" value="${escapeHtml(resolvedDpf.regen_temp_min_c ?? resolvedDpf.temp_regen_active ?? 550)}" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono" />
+        </div>
+        <div>
+          <label for="setDpfSootPid" class="block text-[11px] text-slate-300 mb-1">PID Hollín (soot_pid)</label>
+          <input id="setDpfSootPid" type="text" value="${escapeHtml(resolvedDpf.soot_pid || resolvedDpf.soot_sensor_id || "018C")}" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono uppercase" />
+        </div>
+        <div>
+          <label for="setDpfTempPid" class="block text-[11px] text-slate-300 mb-1">PID Temp EGT (temp_pid)</label>
+          <input id="setDpfTempPid" type="text" value="${escapeHtml(resolvedDpf.temp_pid || (resolvedDpf.egt_sensor_ids || [])[0] || "017C_IN")}" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono uppercase" />
+        </div>
+        <div>
+          <label for="setDpfStatusPid" class="block text-[11px] text-slate-300 mb-1">PID Estado Regen (opcional)</label>
+          <input id="setDpfStatusPid" type="text" value="${escapeHtml(resolvedDpf.status_pid || "")}" placeholder="ej: 221234" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono uppercase" />
+        </div>
+      </div>
+    </div>
+
+    <!-- CRUD Genérico vehicle_configs -->
+    <div class="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
+      <div class="font-bold text-slate-200">Mantenedor Genérico <code>vehicle_configs</code></div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div>
+          <label for="setCfgKey" class="block text-[11px] text-slate-300 mb-1">Clave (config_key)</label>
+          <input id="setCfgKey" type="text" value="${escapeHtml(editingSettingsCfgKey || "")}" placeholder="ej: custom_thresholds" class="w-full px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono" />
+        </div>
+        <div class="sm:col-span-2">
+          <label for="setCfgJson" class="block text-[11px] text-slate-300 mb-1">Valor JSON</label>
+          <textarea id="setCfgJson" rows="3" placeholder='{"nota": "valor"}' class="w-full px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono">${escapeHtml(editingJsonStr)}</textarea>
+        </div>
+      </div>
+      <div class="flex justify-end gap-2">
+        <button type="button" onclick="clearSettingsGenericConfigForm()" class="px-3 py-1.5 rounded-xl text-xs bg-slate-800 text-slate-200">Limpiar</button>
+        <button type="button" onclick="saveSettingsGenericConfig()" class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">💾 Guardar Config JSON</button>
+      </div>
+      <div class="space-y-2 pt-2 border-t border-slate-800/80">
+        ${configsMeta.length ? configsMeta.map((c) => {
+          const isInherited = c.inherited_from && c.inherited_from !== slug;
+          const preview = JSON.stringify(c.value);
+          return `
+            <div class="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="font-mono font-bold text-sky-300">${escapeHtml(c.config_key)}</span>
+                  ${isInherited ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 text-amber-300">de ${escapeHtml(c.inherited_from)}</span>` : ""}
+                </div>
+                <div class="text-[11px] font-mono text-slate-400 truncate max-w-xl">${escapeHtml(preview)}</div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" onclick="editSettingsGenericConfig('${escapeHtml(c.config_key)}')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">✏️ Editar</button>
+                <button type="button" onclick="deleteSettingsGenericConfig('${escapeHtml(slug)}', '${escapeHtml(c.config_key)}')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30">🗑️</button>
+              </div>
+            </div>`;
+        }).join("") : `<div class="text-xs text-slate-400">No hay configuraciones registradas para este vehículo.</div>`}
+      </div>
+    </div>`;
+}
+
+async function saveSettingsDpfConfig() {
+  const slug = _getSettingsTargetSlug();
+  const veh = OBDCore.ProfileStore.getVehicle(slug);
+  const existing = veh?.configs?.dpf && typeof veh.configs.dpf === "object" ? { ...veh.configs.dpf } : {};
+  const regenTemp = Number(document.getElementById("setDpfTempMin")?.value || 550);
+  const tempPid = (document.getElementById("setDpfTempPid")?.value || "").trim().toUpperCase();
+  const sootPid = (document.getElementById("setDpfSootPid")?.value || "").trim().toUpperCase() || "018C";
+  const statusPid = (document.getElementById("setDpfStatusPid")?.value || "").trim().toUpperCase() || null;
+  const payload = {
+    ...existing,
+    soot_warn_pct: Number(document.getElementById("setDpfSootWarn")?.value || 50),
+    soot_crit_pct: Number(document.getElementById("setDpfSootCrit")?.value || 80),
+    regen_temp_min_c: regenTemp,
+    temp_regen_active: regenTemp,
+    soot_pid: sootPid,
+    soot_sensor_id: sootPid,
+    temp_pid: tempPid || null,
+    status_pid: statusPid,
+  };
+  const res = await OBDCore.ProfileStore.upsertConfig(slug, "dpf", payload);
+  if (!res.ok) return showConnAlert(res.error || "Error guardando configuración DPF.", "error");
+  await refreshAfterProfileMutation(false);
+  showConnAlert(`Configuración DPF guardada para '${slug}'.`, "success");
+}
+
+function editSettingsGenericConfig(key) {
+  editingSettingsCfgKey = key;
+  renderSettingsConfigs();
+}
+
+function clearSettingsGenericConfigForm() {
+  editingSettingsCfgKey = null;
+  renderSettingsConfigs();
+}
+
+async function saveSettingsGenericConfig() {
+  const slug = _getSettingsTargetSlug();
+  const key = (document.getElementById("setCfgKey")?.value || "").trim();
+  const rawJson = (document.getElementById("setCfgJson")?.value || "").trim();
+  if (!key) return showConnAlert("Ingrese una clave config_key.", "error");
+  let parsed;
+  try {
+    parsed = JSON.parse(rawJson || "{}");
+  } catch (e) {
+    return showConnAlert(`JSON inválido: ${e.message}`, "error");
+  }
+  const res = await OBDCore.ProfileStore.upsertConfig(slug, key, parsed);
+  if (!res.ok) return showConnAlert(res.error || "Error guardando configuración.", "error");
+  editingSettingsCfgKey = null;
+  await refreshAfterProfileMutation(key === "custom_views");
+  showConnAlert(`Configuración '${key}' guardada.`, "success");
+}
+
+async function deleteSettingsGenericConfig(slug, key) {
+  const meta = OBDCore.ProfileStore.getConfigsMeta(slug).find((c) => c.config_key === key);
+  if (OBDCore.ProfileStore.backendAvailable && meta?.inherited_from && meta.inherited_from !== slug) {
+    return showConnAlert(`La configuración '${key}' es heredada de '${meta.inherited_from}'. Selecciónelo para eliminarla.`, "info");
+  }
+  const confirmed = await showAppConfirm(
+    `¿Eliminar la configuración "${key}" de '${slug}'?`,
+    { title: "Eliminar Configuración", confirmLabel: "Eliminar", danger: true }
+  );
+  if (!confirmed) return;
+  const res = await OBDCore.ProfileStore.deleteConfig(slug, key);
+  if (!res.ok) return showConnAlert(res.error || "No se pudo eliminar la configuración.", "error");
+  if (editingSettingsCfgKey === key) editingSettingsCfgKey = null;
+  await refreshAfterProfileMutation(key === "custom_views");
+  showConnAlert(`Configuración '${key}' eliminada.`, "success");
+}
+
+// --- 9. CONEXIONES GUARDADAS ---
+function renderSettingsConnections() {
+  const box = document.getElementById("settingsConnectionsBody");
+  if (!box) return;
+  const vehicles = OBDCore.ProfileStore.listVehicles();
+  const editConn = editingSettingsConnId !== null
+    ? savedConnections.find((c) => String(c.id) === String(editingSettingsConnId))
+    : null;
+  const isEdit = Boolean(editConn);
+  const cfg = editConn?.config || {};
+
+  box.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h3 class="text-sm sm:text-base font-bold text-white">🔌 Mantenedor de Conexiones Guardadas (${savedConnections.length})</h3>
+        <p class="text-[11px] text-slate-400">Cree, edite, marque como predeterminada o lance cualquier perfil de conexión.</p>
+      </div>
+      <button type="button" onclick="openSettingsConnectionEditor(null)" class="min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition">
+        + Nueva Conexión
+      </button>
+    </div>
+
+    <div class="${settingsConnFormOpen ? "" : "hidden"} p-4 rounded-2xl bg-slate-950/80 border border-sky-500/40 space-y-3">
+      <div class="flex items-center justify-between">
+        <span class="font-bold text-sky-300 text-xs sm:text-sm">${isEdit ? `Editar Conexión: ${escapeHtml(editConn.name)}` : "Nueva Conexión Guardada"}</span>
+        <button type="button" onclick="cancelSettingsConnectionEditor()" class="text-xs text-slate-400 hover:text-white">Cancelar</button>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div>
+          <label for="setConnName" class="block text-[11px] text-slate-300 mb-1">Nombre</label>
+          <input id="setConnName" type="text" value="${escapeHtml(editConn?.name || "")}" placeholder="ej: Taller vLinker Wi-Fi" class="w-full px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white" />
+        </div>
+        <div>
+          <label for="setConnTransport" class="block text-[11px] text-slate-300 mb-1">Transporte</label>
+          <select id="setConnTransport" class="w-full px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white">
+            ${[["wifi_tcp", "Wi-Fi TCP"], ["webbluetooth", "BLE (WebBluetooth)"], ["webserial", "USB Serial"], ["demo", "Demo / Simulador"]].map(([val, lbl]) => `<option value="${val}" ${(editConn?.transport || "wifi_tcp") === val ? "selected" : ""}>${lbl}</option>`).join("")}
+          </select>
+        </div>
+        <div>
+          <label for="setConnVehicle" class="block text-[11px] text-slate-300 mb-1">Vehículo asociado</label>
+          <select id="setConnVehicle" class="w-full px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white">
+            <option value="">(Sin vehículo fijo)</option>
+            ${vehicles.map((v) => `<option value="${escapeHtml(v.slug)}" ${(editConn?.vehicle_slug || "") === v.slug ? "selected" : ""}>${escapeHtml(v.name || v.slug)}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div>
+          <label for="setConnHost" class="block text-[11px] text-slate-300 mb-1">Host / IP</label>
+          <input id="setConnHost" type="text" value="${escapeHtml(editConn?.host || AppSettings.get("defaultWifiIp"))}" placeholder="192.168.0.10" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono" />
+        </div>
+        <div>
+          <label for="setConnPort" class="block text-[11px] text-slate-300 mb-1">Puerto TCP</label>
+          <input id="setConnPort" type="number" value="${escapeHtml(editConn?.port ?? AppSettings.get("defaultWifiPort"))}" placeholder="35000" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono" />
+        </div>
+        <div>
+          <label for="setConnBaud" class="block text-[11px] text-slate-300 mb-1">Baudrate Serial</label>
+          <input id="setConnBaud" type="number" value="${escapeHtml(editConn?.baud_rate ?? AppSettings.get("defaultSerialBaud"))}" placeholder="38400" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono" />
+        </div>
+        <div>
+          <label for="setConnFilter" class="block text-[11px] text-slate-300 mb-1">Filtro BLE</label>
+          <input id="setConnFilter" type="text" value="${escapeHtml(editConn?.device_filter || "")}" placeholder="V-LINK" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono" />
+        </div>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <input id="setConnBleSvc" type="text" value="${escapeHtml(cfg.service_uuid || "")}" placeholder="BLE Service UUID (opcional)" class="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono" />
+        <input id="setConnBleNot" type="text" value="${escapeHtml(cfg.notify_uuid || "")}" placeholder="BLE Notify UUID (opcional)" class="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono" />
+        <input id="setConnBleWrt" type="text" value="${escapeHtml(cfg.write_uuid || "")}" placeholder="BLE Write UUID (opcional)" class="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono" />
+      </div>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <label class="flex items-center gap-2 cursor-pointer text-slate-200">
+          <input id="setConnDefault" type="checkbox" ${editConn?.is_default ? "checked" : ""} class="accent-amber-400 w-4 h-4" />
+          <span>Marcar como conexión predeterminada (⭐)</span>
+        </label>
+        <div class="flex gap-2">
+          <button type="button" onclick="cancelSettingsConnectionEditor()" class="px-3.5 py-1.5 rounded-xl text-xs bg-slate-800 text-slate-200">Cancelar</button>
+          <button type="button" onclick="saveSettingsConnection()" class="px-4 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950">💾 Guardar Conexión</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="space-y-2">
+      ${savedConnections.length ? savedConnections.map((c) => {
+        const icon = c.transport === "webbluetooth" ? "🔵" : c.transport === "webserial" ? "🔌" : c.transport === "demo" ? "🎮" : "📡";
+        const detail = c.transport === "wifi_tcp"
+          ? `${c.host || "192.168.0.10"}:${c.port || 35000}`
+          : (c.transport === "webserial" ? `${c.baud_rate || 38400} baud` : (c.device_filter ? `Filtro: ${c.device_filter}` : c.transport));
+        return `
+          <div class="p-3 rounded-xl bg-slate-950/70 border ${c.is_default ? "border-amber-500/40" : "border-slate-800"} flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div class="min-w-0 space-y-0.5">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span>${icon}</span>
+                <span class="font-bold text-white">${escapeHtml(c.name)}</span>
+                ${c.is_default ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">⭐ Predeterminada</span>` : ""}
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-sky-300">${escapeHtml(c.transport)}</span>
+              </div>
+              <div class="text-[11px] font-mono text-slate-400">
+                ${escapeHtml(detail)}${c.vehicle_slug ? ` • Vehículo: ${escapeHtml(c.vehicle_slug)}` : ""}
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button type="button" onclick="connectFromSettingsConnection('${escapeHtml(String(c.id))}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">⚡ Conectar</button>
+              <button type="button" onclick="openSettingsConnectionEditor('${escapeHtml(String(c.id))}')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">✏️ Editar</button>
+              <button type="button" onclick="deleteConnectionFromSettings('${escapeHtml(String(c.id))}')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30">🗑️</button>
+            </div>
+          </div>`;
+      }).join("") : `<div class="p-4 text-center text-slate-400 rounded-xl bg-slate-950/60 border border-slate-800">No hay conexiones guardadas.</div>`}
+    </div>`;
+}
+
+function openSettingsConnectionEditor(connId = null) {
+  editingSettingsConnId = connId;
+  settingsConnFormOpen = true;
+  renderSettingsConnections();
+}
+
+function cancelSettingsConnectionEditor() {
+  editingSettingsConnId = null;
+  settingsConnFormOpen = false;
+  renderSettingsConnections();
+}
+
+async function saveSettingsConnection() {
+  const name = (document.getElementById("setConnName")?.value || "").trim();
+  if (!name) return showConnAlert("Ingrese un nombre para la conexión.", "error");
+  const transport = document.getElementById("setConnTransport")?.value || "wifi_tcp";
+  const isDefault = Boolean(document.getElementById("setConnDefault")?.checked);
+  const payload = {
+    name,
+    transport,
+    host: transport === "wifi_tcp" ? (document.getElementById("setConnHost")?.value.trim() || "192.168.0.10") : null,
+    port: transport === "wifi_tcp" ? Number(document.getElementById("setConnPort")?.value || 35000) : null,
+    baud_rate: transport === "webserial" ? Number(document.getElementById("setConnBaud")?.value || 38400) : null,
+    device_filter: transport === "webbluetooth" ? (document.getElementById("setConnFilter")?.value.trim() || null) : null,
+    vehicle_slug: document.getElementById("setConnVehicle")?.value || null,
+    is_default: isDefault ? 1 : 0,
+    config: transport === "webbluetooth" ? {
+      service_uuid: document.getElementById("setConnBleSvc")?.value.trim() || "",
+      notify_uuid: document.getElementById("setConnBleNot")?.value.trim() || "",
+      write_uuid: document.getElementById("setConnBleWrt")?.value.trim() || "",
+    } : {},
+  };
+
+  if (OBDCore.ProfileStore.backendAvailable) {
+    try {
+      const isExistingSql = editingSettingsConnId !== null && /^\d+$/.test(String(editingSettingsConnId));
+      const res = await apiFetchJson(
+        isExistingSql ? `/api/connections/${editingSettingsConnId}` : "/api/connections",
+        { method: isExistingSql ? "PUT" : "POST", body: JSON.stringify(payload) }
+      );
+      if (!res.ok || !res.data?.ok) {
+        return showConnAlert(res.data?.error || "Error guardando conexión.", "error");
+      }
+      editingSettingsConnId = null;
+      settingsConnFormOpen = false;
+      await loadSavedConnections();
+      renderSettingsConnections();
+      showConnAlert(`Conexión '${name}' guardada en SQLite.`, "success");
+      return;
+    } catch (e) {
+      return showConnAlert(`Error guardando conexión: ${e.message}`, "error");
+    }
+  }
+
+  let list = [...savedConnections];
+  if (isDefault) list = list.map((c) => ({ ...c, is_default: 0 }));
+  const localId = editingSettingsConnId !== null ? String(editingSettingsConnId) : ("local_" + Date.now());
+  const nextObj = { ...payload, id: localId };
+  const idx = list.findIndex((c) => String(c.id) === localId);
+  if (idx >= 0) list[idx] = nextObj;
+  else list.push(nextObj);
+  savedConnections = list;
+  try { localStorage.setItem(LOCAL_CONNECTIONS_KEY, JSON.stringify(savedConnections)); } catch (_) {}
+  renderSavedConnections();
+  editingSettingsConnId = null;
+  settingsConnFormOpen = false;
+  renderSettingsConnections();
+  showConnAlert(`Conexión '${name}' guardada localmente.`, "success");
+}
+
+async function connectFromSettingsConnection(connId) {
+  closeSettingsModal();
+  await connectSavedConnection(connId);
+}
+
+async function deleteConnectionFromSettings(connId) {
+  const c = savedConnections.find((x) => String(x.id) === String(connId));
+  if (!c) return;
+  const confirmed = await showAppConfirm(
+    `¿Eliminar la conexión guardada "${c.name}"?`,
+    { title: "Eliminar Conexión", confirmLabel: "Eliminar", danger: true }
+  );
+  if (!confirmed) return;
+  await deleteSavedConnection(connId);
+  if (String(editingSettingsConnId) === String(connId)) {
+    editingSettingsConnId = null;
+    settingsConnFormOpen = false;
+  }
+  renderSettingsConnections();
+}
+
+// --- 10. SESIONES, DATOS Y RESPALDO ---
+async function renderSettingsDataBackup() {
+  const box = document.getElementById("settingsDataBackupBody");
+  if (!box) return;
+  box.innerHTML = `<div class="text-xs text-sky-300 p-4 text-center">Cargando sesiones, almacenamiento e información del sistema...</div>`;
+
+  let sessions = [];
+  if (OBDCore.ProfileStore.backendAvailable) {
+    try {
+      const res = await apiFetchJson("/api/sessions?limit=50");
+      if (res.ok && Array.isArray(res.data?.sessions)) {
+        sessions = res.data.sessions;
+      }
+    } catch (_) {}
+  }
+  cachedSettingsSessions = sessions;
+
+  const recordings = window.OBDStorage ? await OBDStorage.listRecordings() : [];
+  const totalSamples = recordings.reduce((acc, r) => acc + (r.rows?.length || 0), 0);
+
+  let appMeta = { versionName: "1.0.0", versionCode: 1, commit: "local" };
+  try {
+    const mResp = await fetchWithTimeout("./app-meta.json", { cache: "no-store" }, 1500);
+    if (mResp.ok) appMeta = { ...appMeta, ...(await mResp.json()) };
+  } catch (_) {}
+
+  const swStatus = ("serviceWorker" in navigator)
+    ? (navigator.serviceWorker.controller ? "Activo (offline listo)" : "Registrado")
+    : "No soportado";
+  const vehicles = OBDCore.ProfileStore.listVehicles();
+  const editSession = editingSettingsSessionId !== null
+    ? sessions.find((s) => s.id === editingSettingsSessionId)
+    : null;
+  let editSummary = {};
+  if (editSession?.summary_json) {
+    try { editSummary = JSON.parse(editSession.summary_json) || {}; } catch (_) {}
+  }
+
+  box.innerHTML = `
+    <div>
+      <h3 class="text-sm sm:text-base font-bold text-white">💾 Sesiones, Datos Locales y Respaldo</h3>
+      <p class="text-[11px] text-slate-400">Administre sesiones SQLite, grabaciones IndexedDB, respaldos JSON completos y restablecimiento.</p>
+    </div>
+
+    <!-- Sesiones SQLite -->
+    <div class="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="font-bold text-slate-200">🗄️ Sesiones de Diagnóstico SQLite (${sessions.length})</div>
+        <button type="button" onclick="renderSettingsDataBackup()" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">🔄 Actualizar</button>
+      </div>
+      ${editSession ? `
+        <div class="p-3 rounded-xl bg-slate-900 border border-sky-500/40 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-sky-300">Editar Sesión #${editSession.id}</span>
+            <button type="button" onclick="cancelSettingsSessionEdit()" class="text-xs text-slate-400 hover:text-white">Cancelar</button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div>
+              <label for="setSesLabel" class="block text-[11px] text-slate-300 mb-1">Etiqueta</label>
+              <input id="setSesLabel" type="text" value="${escapeHtml(editSummary.label || "")}" placeholder="ej: Revisión post-egr" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white" />
+            </div>
+            <div>
+              <label for="setSesVin" class="block text-[11px] text-slate-300 mb-1">VIN</label>
+              <input id="setSesVin" type="text" value="${escapeHtml(editSession.vin || "")}" placeholder="VIN" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-mono uppercase" />
+            </div>
+            <div>
+              <label for="setSesVehicle" class="block text-[11px] text-slate-300 mb-1">Vehículo</label>
+              <select id="setSesVehicle" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white">
+                <option value="">(Sin vehículo)</option>
+                ${vehicles.map((v) => `<option value="${escapeHtml(v.slug)}" ${editSession.vehicle_slug === v.slug ? "selected" : ""}>${escapeHtml(v.name || v.slug)}</option>`).join("")}
+              </select>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div class="sm:col-span-2">
+              <label for="setSesNotes" class="block text-[11px] text-slate-300 mb-1">Notas</label>
+              <input id="setSesNotes" type="text" value="${escapeHtml(editSummary.notes || "")}" placeholder="Observaciones del diagnóstico" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white" />
+            </div>
+            <div>
+              <label for="setSesStatus" class="block text-[11px] text-slate-300 mb-1">Estado</label>
+              <select id="setSesStatus" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white">
+                ${["active", "closed"].map((st) => `<option value="${st}" ${editSession.status === st ? "selected" : ""}>${st}</option>`).join("")}
+              </select>
+            </div>
+          </div>
+          <div class="flex justify-end gap-2">
+            <button type="button" onclick="cancelSettingsSessionEdit()" class="px-3 py-1 rounded-lg text-xs bg-slate-800 text-slate-200">Cancelar</button>
+            <button type="button" onclick="saveSettingsSessionEdit(${editSession.id})" class="px-3.5 py-1 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950">💾 Guardar Sesión</button>
+          </div>
+        </div>
+      ` : ""}
+      ${!OBDCore.ProfileStore.backendAvailable
+        ? `<div class="text-xs text-slate-400">Backend SQLite no conectado.</div>`
+        : sessions.length
+          ? `<div class="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+              ${sessions.map((s) => {
+                let sMeta = {};
+                try { sMeta = JSON.parse(s.summary_json || "{}") || {}; } catch (_) {}
+                return `
+                  <div class="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div class="min-w-0">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="font-bold text-white">#${s.id}</span>
+                        ${sMeta.label ? `<span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-bold">${escapeHtml(sMeta.label)}</span>` : ""}
+                        <span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono text-[10px]">${escapeHtml(s.vehicle_slug || "--")}</span>
+                        <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px]">${escapeHtml(s.mode)} • ${escapeHtml(s.status)}</span>
+                        ${s.vin ? `<span class="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 font-mono text-[10px]">${escapeHtml(s.vin)}</span>` : ""}
+                      </div>
+                      <div class="text-[11px] font-mono text-slate-400 mt-0.5">
+                        ${escapeHtml((s.started_at || "").slice(0, 19).replace("T", " "))} • ${s.raw_count || 0} tramas • ${s.sample_count || 0} muestras${sMeta.notes ? ` • "${escapeHtml(sMeta.notes)}"` : ""}
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <button type="button" onclick="editSettingsSession(${s.id})" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">✏️ Editar</button>
+                      <button type="button" onclick="deleteSettingsSession(${s.id})" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30">🗑️</button>
+                    </div>
+                  </div>`;
+              }).join("")}
+            </div>`
+          : `<div class="text-xs text-slate-400">No hay sesiones registradas en SQLite.</div>`}
+    </div>
+
+    <!-- IndexedDB & Limpieza -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div class="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-2.5">
+        <div class="font-bold text-slate-200">📁 Grabaciones Locales (IndexedDB)</div>
+        <div class="text-xs font-mono text-slate-400">Sesiones grabadas: <strong class="text-white">${recordings.length}</strong> • Muestras totales: <strong class="text-white">${totalSamples}</strong></div>
+        <button type="button" onclick="clearStoredRecordingsFromSettings()" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30">🗑️ Borrar Grabaciones Locales</button>
+      </div>
+
+      <div class="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-2.5">
+        <div class="font-bold text-slate-200">🧹 Limpieza y Valores de Fábrica</div>
+        <div class="flex flex-wrap gap-1.5">
+          <button type="button" onclick="clearTerminalHistoryFromSettings()" class="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">🧹 Limpiar Terminal (${termHistory.length})</button>
+          <button type="button" onclick="resetChecklistFromSettings()" class="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">☑️ Reiniciar Checklist</button>
+          <button type="button" onclick="resetAppSettingsFromUI()" class="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30">↺ Restablecer Ajustes</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Respaldo Completo JSON -->
+    <div class="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div>
+        <div class="font-bold text-white">📦 Respaldo Completo (JSON)</div>
+        <div class="text-[11px] text-slate-400">Exporta o restaura preferencias, perfiles locales personalizados, visores custom y conexiones guardadas.</div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <button type="button" onclick="exportFullBackupJson()" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">⬇️ Exportar Respaldo (JSON)</button>
+        <label class="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 cursor-pointer">
+          ⬆️ Importar Respaldo (JSON)
+          <input type="file" accept=".json" onchange="importFullBackupJson(event)" class="hidden" />
+        </label>
+      </div>
+    </div>
+
+    <!-- Info App -->
+    <div class="p-3.5 rounded-2xl bg-slate-950/60 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
+      <span>OBD2 Studio v${escapeHtml(appMeta.versionName || "1.0.0")} (build ${escapeHtml(appMeta.versionCode || 1)} • ${escapeHtml(appMeta.commit || "local")})</span>
+      <span>Modo: <strong class="${OBDCore.ProfileStore.backendAvailable ? "text-emerald-300" : "text-sky-300"}">${OBDCore.ProfileStore.backendAvailable ? "SQLite Backend" : "Offline PWA"}</strong> • SW: ${escapeHtml(swStatus)}</span>
+    </div>`;
+}
+
+function editSettingsSession(sessionId) {
+  editingSettingsSessionId = sessionId;
+  renderSettingsDataBackup();
+}
+
+function cancelSettingsSessionEdit() {
+  editingSettingsSessionId = null;
+  renderSettingsDataBackup();
+}
+
+async function saveSettingsSessionEdit(sessionId) {
+  const payload = {
+    label: document.getElementById("setSesLabel")?.value.trim() || "",
+    notes: document.getElementById("setSesNotes")?.value.trim() || "",
+    vin: document.getElementById("setSesVin")?.value.trim().toUpperCase() || null,
+    vehicle_slug: document.getElementById("setSesVehicle")?.value || null,
+    status: document.getElementById("setSesStatus")?.value || "closed",
+  };
+  try {
+    const res = await apiFetchJson(`/api/sessions/${sessionId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok || !res.data?.ok) {
+      return showConnAlert(res.data?.error || "Error actualizando sesión.", "error");
+    }
+    editingSettingsSessionId = null;
+    await refreshSqliteSessions();
+    await renderSettingsDataBackup();
+    showConnAlert(`Sesión #${sessionId} actualizada.`, "success");
+  } catch (e) {
+    showConnAlert(`Error actualizando sesión: ${e.message}`, "error");
+  }
+}
+
+async function deleteSettingsSession(sessionId) {
+  const confirmed = await showAppConfirm(
+    `¿Eliminar permanentemente la sesión SQLite #${sessionId} y todas sus tramas y muestras?`,
+    { title: "Eliminar Sesión", confirmLabel: "Eliminar", danger: true }
+  );
+  if (!confirmed) return;
+  try {
+    const res = await apiFetchJson(`/api/sessions/${sessionId}`, { method: "DELETE" });
+    if (!res.ok || !res.data?.ok) {
+      return showConnAlert(res.data?.error || "No se pudo eliminar la sesión.", "error");
+    }
+    if (editingSettingsSessionId === sessionId) editingSettingsSessionId = null;
+    await refreshSqliteSessions();
+    await renderSettingsDataBackup();
+    showConnAlert(`Sesión #${sessionId} eliminada.`, "success");
+  } catch (e) {
+    showConnAlert(`Error eliminando sesión: ${e.message}`, "error");
+  }
+}
+
+async function clearStoredRecordingsFromSettings() {
+  await clearAllStoredRecordings();
+  await renderSettingsDataBackup();
+}
+
+async function clearTerminalHistoryFromSettings() {
+  const ok = await showAppConfirm("¿Limpiar el historial de comandos de la Terminal?", {
+    title: "Limpiar historial",
+    confirmLabel: "Limpiar",
+    danger: true,
+  });
+  if (!ok) return;
+  termHistory = [];
+  termHistoryIdx = -1;
+  try { localStorage.removeItem(TERM_HISTORY_KEY); } catch (_) {}
+  renderSettingsDataBackup();
+  showConnAlert("Historial de terminal limpiado.", "success");
+}
+
+function resetChecklistFromSettings() {
+  resetChecklist();
+  showConnAlert("Checklist de taller reiniciado.", "success");
+}
+
+async function resetAppSettingsFromUI() {
+  const ok = await showAppConfirm(
+    "¿Restaurar todas las preferencias de apariencia, sonidos, polling y red a sus valores de fábrica?",
+    { title: "Restablecer Ajustes", confirmLabel: "Restablecer", danger: true }
+  );
+  if (!ok) return;
+  AppSettings.reset();
+  renderSettingsDataBackup();
+  showConnAlert("Configuraciones restauradas a valores predeterminados.", "success");
+}
+
+function exportFullBackupJson() {
+  const safeParse = (k, fallback) => {
+    try {
+      const v = JSON.parse(localStorage.getItem(k) || "null");
+      return v ?? fallback;
+    } catch (_) {
+      return fallback;
+    }
+  };
+  const backup = {
+    app: "obd2-studio",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    settings: AppSettings.data,
+    activeVehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+    localCustomProfiles: safeParse("obd2_local_custom_profiles", {}),
+    localDeletedProfiles: safeParse("obd2_local_deleted_profiles", []),
+    customViews,
+    savedConnections: safeParse(LOCAL_CONNECTIONS_KEY, savedConnections),
+    checklist: safeParse("musso_post_checklist", {}),
+    termHistory,
+  };
+  const stamp = new Date().toISOString().slice(0, 10);
+  triggerDownload(`obd2_studio_backup_${stamp}.json`, JSON.stringify(backup, null, 2), "application/json");
+  showConnAlert("Respaldo completo JSON descargado.", "success");
+}
+
+function importFullBackupJson(ev) {
+  const file = ev?.target?.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try {
+      const parsed = JSON.parse(reader.result);
+      if (!parsed || typeof parsed !== "object" || parsed.app !== "obd2-studio") {
+        throw new Error("Archivo de respaldo no reconocido.");
+      }
+      const ok = await showAppConfirm(
+        "¿Restaurar ajustes, perfiles locales, visores y conexiones desde este respaldo?",
+        { title: "Importar Respaldo", confirmLabel: "Restaurar" }
+      );
+      if (!ok) return;
+
+      if (parsed.settings && typeof parsed.settings === "object") {
+        AppSettings.replaceAll(parsed.settings);
+      }
+      if (parsed.localCustomProfiles && typeof parsed.localCustomProfiles === "object") {
+        localStorage.setItem("obd2_local_custom_profiles", JSON.stringify(parsed.localCustomProfiles));
+      }
+      if (Array.isArray(parsed.localDeletedProfiles)) {
+        localStorage.setItem("obd2_local_deleted_profiles", JSON.stringify(parsed.localDeletedProfiles));
+      }
+      if (Array.isArray(parsed.customViews)) {
+        customViews = parsed.customViews;
+        activeCustomViewId = customViews[0]?.id || null;
+        await saveCustomViews();
+      }
+      if (Array.isArray(parsed.savedConnections)) {
+        localStorage.setItem(LOCAL_CONNECTIONS_KEY, JSON.stringify(parsed.savedConnections));
+      }
+      if (parsed.checklist && typeof parsed.checklist === "object") {
+        localStorage.setItem("musso_post_checklist", JSON.stringify(parsed.checklist));
+        renderChecklist();
+      }
+      if (Array.isArray(parsed.termHistory)) {
+        termHistory = parsed.termHistory.slice(-60);
+        localStorage.setItem(TERM_HISTORY_KEY, JSON.stringify(termHistory));
+      }
+      if (parsed.activeVehicleSlug) {
+        localStorage.setItem("obd2_active_vehicle_slug", parsed.activeVehicleSlug);
+      }
+
+      await OBDCore.ProfileStore.init(getApiPrefix());
+      if (parsed.activeVehicleSlug && OBDCore.ProfileStore.getVehicle(parsed.activeVehicleSlug)) {
+        await OBDCore.ProfileStore.setActiveVehicle(parsed.activeVehicleSlug);
+      }
+      await loadSavedConnections();
+      await refreshAfterProfileMutation(true);
+      renderCustomViewTabs();
+      showConnAlert("Respaldo restaurado correctamente.", "success");
+    } catch (e) {
+      showConnAlert(`Error importando respaldo: ${e.message}`, "error");
+    } finally {
+      if (ev?.target) ev.target.value = "";
+    }
+  };
+  reader.readAsText(file);
 }
 
 window.addEventListener("DOMContentLoaded", initApp);

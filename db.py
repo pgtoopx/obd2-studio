@@ -2089,6 +2089,18 @@ class StudioDB:
                 res["watch_ids"] = json.loads(res["watch_ids_json"])
                 return res
 
+    def delete_function(self, vehicle_slug, code):
+        target_code = str(code or "").strip()
+        if not target_code:
+            return False
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "DELETE FROM vehicle_functions WHERE vehicle_slug = ? AND code = ?",
+                    (vehicle_slug, target_code),
+                )
+                return cur.rowcount > 0
+
     # --- Configuraciones ---
     def upsert_config(self, vehicle_slug, config_key, value):
         now = _utc_now()
@@ -2106,6 +2118,18 @@ class StudioDB:
                     (vehicle_slug, config_key, payload, now),
                 )
                 return {"vehicle_slug": vehicle_slug, "config_key": config_key, "value": value, "updated_at": now}
+
+    def delete_config(self, vehicle_slug, config_key):
+        target_key = str(config_key or "").strip()
+        if not target_key:
+            return False
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "DELETE FROM vehicle_configs WHERE vehicle_slug = ? AND config_key = ?",
+                    (vehicle_slug, target_key),
+                )
+                return cur.rowcount > 0
 
     # --- Conexiones ---
     def list_connections(self):
@@ -2127,15 +2151,24 @@ class StudioDB:
     def upsert_connection(self, data):
         now = _utc_now()
         name = str(data.get("name", "")).strip()
-        if not name:
+        if not name and not data.get("id"):
             raise ValueError("El campo 'name' es obligatorio")
         cfg = data.get("config", {})
         cfg_json = cfg if isinstance(cfg, str) else json.dumps(cfg, ensure_ascii=False)
         with self._lock:
             with self._connect() as conn:
-                if data.get("is_default"):
-                    conn.execute("UPDATE connections SET is_default = 0")
                 if data.get("id"):
+                    conn_id = int(data["id"])
+                    existing = conn.execute("SELECT * FROM connections WHERE id = ?", (conn_id,)).fetchone()
+                    if not existing:
+                        return None
+                    existing_d = dict(existing)
+                    eff_name = name or existing_d["name"]
+                    if not eff_name:
+                        raise ValueError("El campo 'name' es obligatorio")
+                    eff_cfg_json = cfg_json if ("config" in data or "config_json" in data) else (existing_d.get("config_json") or "{}")
+                    if data.get("is_default"):
+                        conn.execute("UPDATE connections SET is_default = 0")
                     conn.execute(
                         """
                         UPDATE connections SET
@@ -2144,20 +2177,22 @@ class StudioDB:
                         WHERE id = ?
                         """,
                         (
-                            name,
-                            data.get("transport", "wifi_tcp"),
-                            data.get("host"),
-                            data.get("port"),
-                            data.get("baud_rate"),
-                            data.get("device_filter"),
-                            data.get("vehicle_slug"),
-                            1 if data.get("is_default") else 0,
-                            cfg_json,
-                            int(data["id"]),
+                            eff_name,
+                            data.get("transport", existing_d["transport"]),
+                            data.get("host", existing_d["host"]),
+                            data.get("port", existing_d["port"]),
+                            data.get("baud_rate", existing_d["baud_rate"]),
+                            data.get("device_filter", existing_d["device_filter"]),
+                            data.get("vehicle_slug", existing_d["vehicle_slug"]),
+                            1 if data.get("is_default", existing_d["is_default"]) else 0,
+                            eff_cfg_json,
+                            conn_id,
                         ),
                     )
-                    row = conn.execute("SELECT * FROM connections WHERE id = ?", (int(data["id"]),)).fetchone()
+                    row = conn.execute("SELECT * FROM connections WHERE id = ?", (conn_id,)).fetchone()
                 else:
+                    if data.get("is_default"):
+                        conn.execute("UPDATE connections SET is_default = 0")
                     conn.execute(
                         """
                         INSERT INTO connections
@@ -2188,7 +2223,14 @@ class StudioDB:
                         ),
                     )
                     row = conn.execute("SELECT * FROM connections WHERE name = ?", (name,)).fetchone()
-                return dict(row) if row else None
+                if not row:
+                    return None
+                res = dict(row)
+                try:
+                    res["config"] = json.loads(res.get("config_json") or "{}")
+                except Exception:
+                    res["config"] = {}
+                return res
 
     def delete_connection(self, conn_id):
         with self._lock:
@@ -2243,6 +2285,97 @@ class StudioDB:
                     """,
                     (status, now, summary_json, int(session_id)),
                 )
+
+    def update_session(self, session_id, data):
+        if not session_id:
+            return None
+        sid = int(session_id)
+        payload = data or {}
+        with self._lock:
+            with self._connect() as conn:
+                existing = conn.execute(
+                    "SELECT * FROM diagnostic_sessions WHERE id = ?",
+                    (sid,),
+                ).fetchone()
+                if not existing:
+                    return None
+                existing_d = dict(existing)
+
+                sets = []
+                vals = []
+                if "vehicle_slug" in payload:
+                    v_slug = str(payload["vehicle_slug"]).strip() if payload["vehicle_slug"] else None
+                    if v_slug:
+                        v_exists = conn.execute("SELECT 1 FROM vehicles WHERE slug = ?", (v_slug,)).fetchone()
+                        if not v_exists:
+                            raise ValueError(f"Vehículo '{v_slug}' no encontrado")
+                    sets.append("vehicle_slug = ?")
+                    vals.append(v_slug)
+
+                if "vin" in payload:
+                    vin_val = str(payload["vin"]).strip() if payload["vin"] else None
+                    sets.append("vin = ?")
+                    vals.append(vin_val)
+
+                if "status" in payload and payload["status"]:
+                    sets.append("status = ?")
+                    vals.append(str(payload["status"]).strip())
+
+                has_summary_update = (
+                    "summary" in payload
+                    or "summary_json" in payload
+                    or "label" in payload
+                    or "notes" in payload
+                )
+                if has_summary_update:
+                    try:
+                        summary_obj = json.loads(existing_d.get("summary_json") or "{}")
+                        if not isinstance(summary_obj, dict):
+                            summary_obj = {}
+                    except Exception:
+                        summary_obj = {}
+
+                    if isinstance(payload.get("summary_json"), str):
+                        try:
+                            parsed_sj = json.loads(payload["summary_json"])
+                            if isinstance(parsed_sj, dict):
+                                summary_obj.update(parsed_sj)
+                        except Exception:
+                            pass
+                    if isinstance(payload.get("summary"), dict):
+                        summary_obj.update(payload["summary"])
+                    if "label" in payload:
+                        if payload["label"] is None or str(payload["label"]).strip() == "":
+                            summary_obj.pop("label", None)
+                        else:
+                            summary_obj["label"] = str(payload["label"]).strip()
+                    if "notes" in payload:
+                        if payload["notes"] is None or str(payload["notes"]).strip() == "":
+                            summary_obj.pop("notes", None)
+                        else:
+                            summary_obj["notes"] = str(payload["notes"]).strip()
+
+                    sets.append("summary_json = ?")
+                    vals.append(json.dumps(summary_obj, ensure_ascii=False))
+
+                if sets:
+                    vals.append(sid)
+                    conn.execute(
+                        f"UPDATE diagnostic_sessions SET {', '.join(sets)} WHERE id = ?",
+                        vals,
+                    )
+            return self.get_session(sid)
+
+    def delete_session(self, session_id):
+        if not session_id:
+            return False
+        sid = int(session_id)
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("DELETE FROM raw_bus_logs WHERE session_id = ?", (sid,))
+                conn.execute("DELETE FROM telemetry_samples WHERE session_id = ?", (sid,))
+                cur = conn.execute("DELETE FROM diagnostic_sessions WHERE id = ?", (sid,))
+                return cur.rowcount > 0
 
     def log_raw_bus(
         self,

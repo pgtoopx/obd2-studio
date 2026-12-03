@@ -1562,6 +1562,47 @@
     },
   ];
 
+  function resolveDpfConfig(profileOrVehicle, baseCalibration = null) {
+    const base = baseCalibration?.dpf || VEHICLE_PROFILES[0].dpf;
+    const custom = (profileOrVehicle?.configs?.dpf && typeof profileOrVehicle.configs.dpf === "object")
+      ? profileOrVehicle.configs.dpf
+      : ((profileOrVehicle?.dpf && typeof profileOrVehicle.dpf === "object") ? profileOrVehicle.dpf : {});
+    const tempRegenActive = Number(custom.regen_temp_min_c ?? custom.temp_regen_active ?? base.temp_regen_active ?? 550);
+    const defaultPreheat = custom.regen_temp_min_c !== undefined && custom.temp_preheat === undefined
+      ? Math.max(300, tempRegenActive - 100)
+      : (base.temp_preheat ?? 450);
+    const tempPreheat = Number(custom.temp_preheat ?? defaultPreheat);
+    const tempCritical = Number(custom.temp_critical ?? base.temp_critical ?? 750);
+    const tempPid = custom.temp_pid ? String(custom.temp_pid).trim().toUpperCase() : null;
+    const baseEgtIds = Array.isArray(custom.egt_sensor_ids) && custom.egt_sensor_ids.length
+      ? custom.egt_sensor_ids.map((x) => String(x).trim())
+      : [...(base.egt_sensor_ids || ["017C_IN", "017C_OUT", "0178"])];
+    const egtSensorIds = tempPid
+      ? [tempPid, ...baseEgtIds.filter((x) => x.toUpperCase() !== tempPid)]
+      : baseEgtIds;
+    const sootSensorId = String(custom.soot_pid || custom.soot_sensor_id || base.soot_sensor_id || "018C").trim();
+    const dpSensorId = String(custom.dp_sensor_id || base.dp_sensor_id || "017A").trim();
+    const statusPid = custom.status_pid ? String(custom.status_pid).trim().toUpperCase() : null;
+    return {
+      ...base,
+      ...custom,
+      egt_sensor_ids: egtSensorIds,
+      temp_pid: tempPid,
+      dp_sensor_id: dpSensorId,
+      soot_sensor_id: sootSensorId,
+      soot_pid: sootSensorId,
+      status_pid: statusPid,
+      temp_preheat: Number.isFinite(tempPreheat) ? tempPreheat : 450,
+      temp_regen_active: Number.isFinite(tempRegenActive) ? tempRegenActive : 550,
+      regen_temp_min_c: Number.isFinite(tempRegenActive) ? tempRegenActive : 550,
+      temp_critical: Number.isFinite(tempCritical) ? tempCritical : 750,
+      dp_idle_warn: Number(custom.dp_idle_warn ?? base.dp_idle_warn ?? 20),
+      dp_load_warn: Number(custom.dp_load_warn ?? base.dp_load_warn ?? 80),
+      soot_warn_pct: Number(custom.soot_warn_pct ?? 50),
+      soot_crit_pct: Number(custom.soot_crit_pct ?? 80),
+    };
+  }
+
   class DpfRegenMonitor {
     constructor() {
       this.state = "INACTIVE";
@@ -1571,15 +1612,16 @@
     }
 
     evaluate(profile, latestTelemetry = {}) {
-      const p = profile?.dpf || VEHICLE_PROFILES[0].dpf;
+      const p = resolveDpfConfig(profile);
 
       let egt = null;
       let egtSensorName = "EGT";
       for (const sid of p.egt_sensor_ids) {
         if (latestTelemetry[sid] && typeof latestTelemetry[sid].value === "number") {
           egt = latestTelemetry[sid].value;
-          const sMeta = SENSOR_CATALOG.find((x) => x.id === sid);
-          if (sMeta) egtSensorName = sMeta.short;
+          const sMeta = SENSOR_CATALOG.find((x) => x.id === sid) || ProfileStore.getSignal(sid);
+          if (sMeta) egtSensorName = sMeta.short || sMeta.short_name || sMeta.name || sid;
+          else egtSensorName = sid;
           break;
         }
       }
@@ -1590,7 +1632,15 @@
       const sootEntry = latestTelemetry[p.soot_sensor_id];
       const soot = sootEntry && typeof sootEntry.value === "number" ? sootEntry.value : null;
 
-      if (egt === null) {
+      const statusEntry = p.status_pid ? latestTelemetry[p.status_pid] : null;
+      const statusRaw = statusEntry ? statusEntry.value : null;
+      const statusForcesRegen = statusRaw !== null && statusRaw !== undefined && (
+        statusRaw === true ||
+        statusRaw === 1 ||
+        /regen|active|activo|on/i.test(String(statusRaw))
+      );
+
+      if (egt === null && !statusForcesRegen) {
         return {
           state: "NO_DATA",
           label: "Esperando sensores EGT...",
@@ -1600,10 +1650,12 @@
           egt: null,
           dp,
           soot,
+          statusValue: statusRaw,
           egtSensorName,
           activeDurationSec: 0,
           egtProgress: 0,
           tempRegenThreshold: p.temp_regen_active,
+          dpfConfig: p,
           isRegenerating: false,
         };
       }
@@ -1611,12 +1663,12 @@
       const now = Date.now();
       let newState = this.state;
 
-      if (egt >= (p.temp_regen_active || 550)) {
+      if (statusForcesRegen || (egt !== null && egt >= (p.temp_regen_active || 550))) {
         newState = "REGENERATING";
         if (this.state !== "REGENERATING") {
           this.regenStartTs = now;
         }
-      } else if (egt >= (p.temp_preheat || 450)) {
+      } else if (egt !== null && egt >= (p.temp_preheat || 450)) {
         newState = this.state === "REGENERATING" ? "COOLING" : "PREHEATING";
       } else {
         newState = "INACTIVE";
@@ -1634,7 +1686,10 @@
         this.activeDurationSec = 0;
       }
 
-      const egtProgress = Math.min(100, Math.max(0, Math.round(((egt - 150) / (p.temp_regen_active - 150)) * 100)));
+      const denom = Math.max(50, (p.temp_regen_active || 550) - 150);
+      const egtProgress = egt !== null
+        ? Math.min(100, Math.max(0, Math.round(((egt - 150) / denom) * 100)))
+        : (this.state === "REGENERATING" ? 100 : 0);
 
       const statesMeta = {
         INACTIVE: {
@@ -1642,14 +1697,14 @@
           icon: "⚪",
           badgeCls: "bg-slate-900 border-slate-700 text-slate-300",
           barColor: "bg-sky-400",
-          advice: "Temperaturas en rango estándar (<450°C). Sin post-inyección activa.",
+          advice: `Temperaturas en rango estándar (<${p.temp_preheat}°C). Sin post-inyección activa.`,
         },
         PREHEATING: {
           label: "Precalentamiento / Carga Alta",
           icon: "🟡",
           badgeCls: "bg-amber-950/60 border-amber-500/40 text-amber-300 animate-pulse",
           barColor: "bg-amber-400",
-          advice: "Elevación de temperatura EGT (450-550°C). Posible ciclo en preparación.",
+          advice: `Elevación de temperatura EGT (${p.temp_preheat}-${p.temp_regen_active}°C). Posible ciclo en preparación.`,
         },
         REGENERATING: {
           label: "🔥 REGENERACIÓN ACTIVA EN PROGRESO",
@@ -1679,10 +1734,12 @@
         egt,
         dp,
         soot,
+        statusValue: statusRaw,
         egtSensorName,
         egtProgress,
         activeDurationSec: this.activeDurationSec,
         tempRegenThreshold: p.temp_regen_active,
+        dpfConfig: p,
         isRegenerating: this.state === "REGENERATING",
       };
     }
@@ -2356,6 +2413,164 @@
       v.signals = (v.signals || []).filter((s) => s.signal_key !== refStr && String(s.id ?? "") !== refStr);
       if (v.signals.length === before) {
         return { ok: false, error: `Señal '${refStr}' no encontrada.` };
+      }
+      this.saveOfflineVehicle(v);
+      return { ok: true, vehicle: v };
+    },
+
+    async upsertFunction(slug, fnData) {
+      const code = String(fnData?.code || "").trim();
+      if (!code) return { ok: false, error: "El código de la función es obligatorio." };
+      const cleanPayload = {
+        ...fnData,
+        code,
+        name: String(fnData?.name || code).trim() || code,
+        category: String(fnData?.category || "diagnostics").trim() || "diagnostics",
+        module_code: String(fnData?.module_code || "ECM").trim().toUpperCase() || "ECM",
+        function_type: String(fnData?.function_type || "preset").trim() || "preset",
+        commands: Array.isArray(fnData?.commands) ? fnData.commands : [],
+        watch_ids: Array.isArray(fnData?.watch_ids) ? fnData.watch_ids : [],
+        safety_level: String(fnData?.safety_level || "read_only").trim() || "read_only",
+        validation_status: String(fnData?.validation_status || "unverified").trim() || "unverified",
+        description: String(fnData?.description || ""),
+      };
+      if (this.backendAvailable) {
+        try {
+          const res = await this._apiRequest(
+            `/api/vehicles/${encodeURIComponent(slug)}/functions/${encodeURIComponent(code)}`,
+            "PUT",
+            cleanPayload
+          );
+          if (!res.ok) {
+            return { ok: false, error: res.data?.error || "Error guardando función." };
+          }
+          await this.refreshVehicle(slug);
+          return { ok: true, function: res.data?.function || cleanPayload, vehicle: this.getVehicle(slug) };
+        } catch (e) {
+          return { ok: false, error: `Error de red guardando función: ${e.message}` };
+        }
+      }
+      const v = this.getVehicle(slug);
+      if (!v) return { ok: false, error: `Perfil '${slug}' no encontrado.` };
+      const list = [...(v.functions || [])];
+      const idx = list.findIndex((f) => f.code === code);
+      const nextFn = {
+        ...(idx >= 0 ? list[idx] : {}),
+        ...cleanPayload,
+        code,
+        inherited_from: slug,
+      };
+      if (idx >= 0) list[idx] = nextFn;
+      else list.push(nextFn);
+      v.functions = list;
+      this.saveOfflineVehicle(v);
+      return { ok: true, function: nextFn, vehicle: v };
+    },
+
+    async deleteFunction(slug, code) {
+      const targetCode = String(code || "").trim();
+      if (!targetCode) return { ok: false, error: "Código de función inválido." };
+      if (this.backendAvailable) {
+        try {
+          const res = await this._apiRequest(
+            `/api/vehicles/${encodeURIComponent(slug)}/functions/${encodeURIComponent(targetCode)}`,
+            "DELETE"
+          );
+          if (!res.ok) {
+            return { ok: false, error: res.data?.error || "No se pudo eliminar la función." };
+          }
+          await this.refreshVehicle(slug);
+          return { ok: true, vehicle: this.getVehicle(slug) };
+        } catch (e) {
+          return { ok: false, error: `Error de red eliminando función: ${e.message}` };
+        }
+      }
+      const v = this.getVehicle(slug);
+      if (!v) return { ok: false, error: `Perfil '${slug}' no encontrado.` };
+      const before = (v.functions || []).length;
+      v.functions = (v.functions || []).filter((f) => f.code !== targetCode);
+      if (v.functions.length === before) {
+        return { ok: false, error: `Función '${targetCode}' no encontrada.` };
+      }
+      this.saveOfflineVehicle(v);
+      return { ok: true, vehicle: v };
+    },
+
+    getConfig(configKey, slug = null) {
+      const v = this.getVehicle(slug || this.activeSlug);
+      return v?.configs?.[configKey];
+    },
+
+    getConfigsMeta(slug = null) {
+      const v = this.getVehicle(slug || this.activeSlug);
+      if (!v) return [];
+      if (Array.isArray(v.configs_meta) && v.configs_meta.length) return v.configs_meta;
+      return Object.entries(v.configs || {}).map(([config_key, value]) => ({
+        config_key,
+        value,
+        inherited_from: v.slug,
+      }));
+    },
+
+    async upsertConfig(slug, configKey, value) {
+      const key = String(configKey || "").trim();
+      if (!key) return { ok: false, error: "La clave de configuración (config_key) es obligatoria." };
+      if (this.backendAvailable) {
+        try {
+          const res = await this._apiRequest(
+            `/api/vehicles/${encodeURIComponent(slug)}/configs/${encodeURIComponent(key)}`,
+            "PUT",
+            { value }
+          );
+          if (!res.ok) {
+            return { ok: false, error: res.data?.error || "Error guardando configuración." };
+          }
+          await this.refreshVehicle(slug);
+          return { ok: true, config: res.data?.config || { config_key: key, value }, vehicle: this.getVehicle(slug) };
+        } catch (e) {
+          return { ok: false, error: `Error de red guardando configuración: ${e.message}` };
+        }
+      }
+      const v = this.getVehicle(slug);
+      if (!v) return { ok: false, error: `Perfil '${slug}' no encontrado.` };
+      v.configs = { ...(v.configs || {}), [key]: value };
+      const nowIso = new Date().toISOString();
+      const metaList = Array.isArray(v.configs_meta) ? [...v.configs_meta] : [];
+      const mIdx = metaList.findIndex((c) => c.config_key === key);
+      const nextMeta = { config_key: key, value, updated_at: nowIso, inherited_from: slug };
+      if (mIdx >= 0) metaList[mIdx] = nextMeta;
+      else metaList.push(nextMeta);
+      v.configs_meta = metaList;
+      this.saveOfflineVehicle(v);
+      return { ok: true, config: nextMeta, vehicle: v };
+    },
+
+    async deleteConfig(slug, configKey) {
+      const key = String(configKey || "").trim();
+      if (!key) return { ok: false, error: "Clave de configuración inválida." };
+      if (this.backendAvailable) {
+        try {
+          const res = await this._apiRequest(
+            `/api/vehicles/${encodeURIComponent(slug)}/configs/${encodeURIComponent(key)}`,
+            "DELETE"
+          );
+          if (!res.ok) {
+            return { ok: false, error: res.data?.error || "No se pudo eliminar la configuración." };
+          }
+          await this.refreshVehicle(slug);
+          return { ok: true, vehicle: this.getVehicle(slug) };
+        } catch (e) {
+          return { ok: false, error: `Error de red eliminando configuración: ${e.message}` };
+        }
+      }
+      const v = this.getVehicle(slug);
+      if (!v) return { ok: false, error: `Perfil '${slug}' no encontrado.` };
+      if (!v.configs || !Object.prototype.hasOwnProperty.call(v.configs, key)) {
+        return { ok: false, error: `Configuración '${key}' no encontrada.` };
+      }
+      delete v.configs[key];
+      if (Array.isArray(v.configs_meta)) {
+        v.configs_meta = v.configs_meta.filter((c) => c.config_key !== key);
       }
       this.saveOfflineVehicle(v);
       return { ok: true, vehicle: v };
@@ -3182,6 +3397,7 @@
     NRC_DESCRIPTIONS,
     BUS_PROTOCOLS,
     ISO14229_IDENT_DIDS,
+    resolveDpfConfig,
     DpfRegenMonitor,
     describeDtc,
     describeNrc,
