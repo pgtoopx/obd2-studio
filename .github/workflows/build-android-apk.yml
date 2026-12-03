@@ -1,0 +1,275 @@
+name: CI/CD — Web & Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Python tests & JS syntax check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Python test suite
+        run: python -m unittest discover -s tests -v
+
+      - name: Check JS & Service Worker syntax
+        run: |
+          node -c docs/js/obd-core.js && \
+          node -c docs/js/storage.js && \
+          node -c docs/js/transports.js && \
+          node -c docs/js/app.js && \
+          node -c docs/sw.js
+
+  build-apk:
+    name: Build & Publish Android APK
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "mobile/package-lock.json"
+
+      - name: Set up Temurin JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 35 components
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Compute deterministic version metadata
+        id: meta
+        run: |
+          VERSION_CODE=$((GITHUB_RUN_NUMBER + 10))
+          VERSION_NAME="1.0.${{ github.run_number }}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "built_at=${BUILT_AT}" >> "$GITHUB_OUTPUT"
+
+      - name: Patch Android version and write docs/app-meta.json
+        env:
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          BUILT_AT: ${{ steps.meta.outputs.built_at }}
+          RELEASE_REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          version_code = int(os.environ["VERSION_CODE"])
+          version_name = os.environ["VERSION_NAME"]
+          short_sha = os.environ["SHORT_SHA"]
+          built_at = os.environ["BUILT_AT"]
+          release_repo = os.environ["RELEASE_REPO"]
+
+          gradle_path = Path("mobile/android/app/build.gradle")
+          gradle_text = gradle_path.read_text(encoding="utf-8")
+          gradle_text, vc_count = re.subn(r"versionCode\s+\d+", f"versionCode {version_code}", gradle_text, count=1)
+          gradle_text, vn_count = re.subn(r'versionName\s+"[^"]*"', f'versionName "{version_name}"', gradle_text, count=1)
+          assert vc_count == 1 and vn_count == 1, f"Failed to patch build.gradle (vc={vc_count}, vn={vn_count})"
+          gradle_path.write_text(gradle_text, encoding="utf-8")
+
+          meta = {
+              "versionCode": version_code,
+              "versionName": version_name,
+              "commit": short_sha,
+              "builtAt": built_at,
+              "apkFilename": "obd2-studio-debug.apk",
+              "releaseRepo": release_repo,
+              "releaseTag": "latest",
+          }
+          Path("docs/app-meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - name: Restore optional persistent debug keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            mkdir -p "$HOME/.android"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 -d > "$HOME/.android/debug.keystore"
+            echo "Restored persistent debug.keystore from ANDROID_KEYSTORE_BASE64"
+          else
+            echo "ANDROID_KEYSTORE_BASE64 not set; Gradle will use default debug.keystore"
+          fi
+
+      - name: Install mobile dependencies and sync Capacitor web assets
+        working-directory: mobile
+        run: |
+          npm ci || npm install --no-audit --no-fund
+          npm run cap:sync
+
+      - name: Build Android debug APK
+        working-directory: mobile/android
+        run: |
+          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          printf "sdk.dir=%s\n" "$SDK_DIR" > local.properties
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare release artifacts in dist/
+        id: pkg
+        env:
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          BUILT_AT: ${{ steps.meta.outputs.built_at }}
+          RELEASE_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p dist
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk dist/obd2-studio-debug.apk
+          SIZE_BYTES=$(stat -c%s dist/obd2-studio-debug.apk)
+          echo "size_bytes=${SIZE_BYTES}" >> "$GITHUB_OUTPUT"
+          export SIZE_BYTES
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          repo = os.environ["RELEASE_REPO"]
+          apk_meta = {
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "versionName": os.environ["VERSION_NAME"],
+              "commit": os.environ["SHORT_SHA"],
+              "builtAt": os.environ["BUILT_AT"],
+              "sizeBytes": int(os.environ["SIZE_BYTES"]),
+              "apkFilename": "obd2-studio-debug.apk",
+              "apkUrl": f"https://github.com/{repo}/releases/download/latest/obd2-studio-debug.apk",
+          }
+          Path("dist/apk-version.json").write_text(json.dumps(apk_meta, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: obd2-studio-debug-apk
+          path: |
+            dist/obd2-studio-debug.apk
+            dist/apk-version.json
+          if-no-files-found: error
+
+      - name: Publish rolling latest GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "OBD2 Studio Android APK (v1.0.${{ github.run_number }})"
+          draft: false
+          prerelease: false
+          make_latest: true
+          body: |
+            Build automático desde `main` (`${{ steps.meta.outputs.short_sha }}`).
+
+            versionCode: ${{ steps.meta.outputs.version_code }}
+            versionName: ${{ steps.meta.outputs.version_name }}
+            commit: ${{ steps.meta.outputs.short_sha }}
+            builtAt: ${{ steps.meta.outputs.built_at }}
+            sizeBytes: ${{ steps.pkg.outputs.size_bytes }}
+          files: |
+            dist/obd2-studio-debug.apk
+            dist/apk-version.json
+
+  deploy-web:
+    name: Deploy Web & Server to nexus
+    needs: test
+    runs-on: [self-hosted, obd2-studio]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Stamp build metadata into docs/app-meta.json
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          SHORT_SHA: ${{ github.sha }}
+          RELEASE_REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          run_num = int(os.environ["VERSION_CODE"])
+          meta = {
+              "versionCode": run_num + 10,
+              "versionName": f"1.0.{run_num}",
+              "commit": os.environ["SHORT_SHA"][:7],
+              "builtAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "apkFilename": "obd2-studio-debug.apk",
+              "releaseRepo": os.environ["RELEASE_REPO"],
+              "releaseTag": "latest",
+          }
+          Path("docs/app-meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - name: Sync source into nexus-server service directory
+        run: |
+          TARGET_DIR="$HOME/proyectos/nexus-server/services/obd2-studio"
+          mkdir -p "$TARGET_DIR"
+          rsync -a --delete \
+            --exclude='.git/' \
+            --exclude='.github/' \
+            --exclude='data/' \
+            --exclude='logs/' \
+            --exclude='__pycache__/' \
+            --exclude='*.pyc' \
+            --exclude='mobile/node_modules/' \
+            --exclude='mobile/www/' \
+            --exclude='mobile/dist/' \
+            --exclude='mobile/android/.gradle/' \
+            --exclude='mobile/android/**/build/' \
+            --exclude='mobile/android/local.properties' \
+            ./ "$TARGET_DIR/"
+
+      - name: Rebuild and restart obd2-studio container
+        run: |
+          cd "$HOME/proyectos/nexus-server"
+          ./scripts/deploy.sh obd2-studio
+
+      - name: Health check local endpoint
+        run: |
+          for i in $(seq 1 15); do
+            if curl -fsS http://127.0.0.1:8085/api/status >/dev/null; then
+              echo "obd2-studio is healthy on 127.0.0.1:8085"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "obd2-studio health check failed" >&2
+          exit 1
