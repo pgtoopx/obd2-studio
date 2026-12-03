@@ -490,6 +490,7 @@ async function initApp() {
   renderAllSensors();
   renderModulesAndFunctions();
   checkLocalBridgeAvailability();
+  checkApkUpdatesAndSetLinks().catch(() => {});
   await refreshStoredRecordingsList();
   await refreshSqliteSessions();
   initTerminalSuggestions();
@@ -1135,6 +1136,215 @@ async function installPWA() {
   document.getElementById("btnInstallPwa")?.classList.add("hidden");
 }
 
+function dismissApkUpdateBanner() {
+  document.getElementById("apkUpdateBanner")?.classList.add("hidden");
+}
+
+async function fetchWithTimeout(url, opts = {}, timeoutMs = 2500) {
+  if (typeof AbortController === "undefined") {
+    return fetch(url, opts);
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...opts, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseGithubReleasePayload(payload, repo, apkFilename) {
+  if (!payload || typeof payload !== "object") return null;
+  const body = String(payload.body || "");
+  const matchLine = (key) => {
+    const m = body.match(new RegExp(`^\\s*${key}\\s*:\\s*(.+?)\\s*$`, "im"));
+    return m ? m[1].trim() : null;
+  };
+  const assets = Array.isArray(payload.assets) ? payload.assets : [];
+  const apkAsset =
+    assets.find((a) => a && a.name === apkFilename) ||
+    assets.find((a) => a && String(a.name || "").toLowerCase().endsWith(".apk"));
+
+  const vcRaw = matchLine("versionCode");
+  const sbRaw = matchLine("sizeBytes");
+  const versionCode = vcRaw && /^\d+$/.test(vcRaw) ? Number(vcRaw) : null;
+  const sizeBytes = sbRaw && /^\d+$/.test(sbRaw) ? Number(sbRaw) : (apkAsset?.size || null);
+
+  return {
+    versionCode,
+    versionName: matchLine("versionName"),
+    commit: matchLine("commit"),
+    builtAt: matchLine("builtAt") || payload.published_at || "",
+    sizeBytes,
+    apkFilename: apkAsset?.name || apkFilename,
+    apkUrl:
+      apkAsset?.browser_download_url ||
+      `https://github.com/${repo}/releases/latest/download/${apkFilename}`,
+    source: "github",
+  };
+}
+
+function formatApkMetaLabel(meta, fallbackSizeBytes = null) {
+  const parts = [];
+  const vName = meta?.versionName ? `v${meta.versionName}` : "";
+  const commit = meta?.commit && meta.commit !== "local" ? `(${meta.commit})` : "";
+  if (vName || commit) parts.push([vName, commit].filter(Boolean).join(" "));
+  const sizeNum = Number(meta?.sizeBytes || fallbackSizeBytes || 0);
+  if (Number.isFinite(sizeNum) && sizeNum > 0) {
+    parts.push(`${(sizeNum / (1024 * 1024)).toFixed(1)} MB`);
+  }
+  return parts.join(" • ") || "Última build";
+}
+
+async function checkApkUpdatesAndSetLinks() {
+  const isNative = Boolean(
+    window.OBDTransports?.isCapacitorNative?.() ||
+      window.location.protocol === "capacitor:" ||
+      window.location.protocol === "ionic:"
+  );
+  const heroBar = document.getElementById("apkHeroAssetBar");
+  if (isNative && heroBar) {
+    heroBar.classList.add("hidden");
+  }
+
+  let localMeta = {
+    versionCode: 1,
+    versionName: "1.0.0",
+    commit: "local",
+    builtAt: "",
+    apkFilename: "obd2-studio-debug.apk",
+    releaseRepo: "pgtoopx/obd2-studio",
+    releaseTag: "latest",
+  };
+
+  try {
+    const metaResp = await fetchWithTimeout("./app-meta.json", { cache: "no-store" }, 2000);
+    if (metaResp.ok) {
+      const parsed = await metaResp.json();
+      if (parsed && typeof parsed === "object") {
+        localMeta = { ...localMeta, ...parsed };
+      }
+    }
+  } catch (_) {}
+
+  const repo = localMeta.releaseRepo || "pgtoopx/obd2-studio";
+  const tag = localMeta.releaseTag || "latest";
+  const apkFilename = localMeta.apkFilename || "obd2-studio-debug.apk";
+  const defaultGithubUrl = `https://github.com/${repo}/releases/latest/download/${apkFilename}`;
+
+  let apiVersionData = null;
+  let hasStudioBackend = false;
+  let remoteMeta = null;
+
+  const prefix = getApiPrefix();
+  const isSameOriginServer =
+    !isNative &&
+    window.location.protocol !== "file:" &&
+    !window.location.hostname.endsWith("github.io");
+
+  if (isSameOriginServer || isNative || prefix) {
+    try {
+      const resp = await fetchWithTimeout(`${prefix}/api/app-version`, { cache: "no-store" }, 2500);
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && data.ok) {
+          apiVersionData = data;
+          hasStudioBackend = true;
+          if (!isNative && data.local && typeof data.local === "object") {
+            localMeta = { ...localMeta, ...data.local };
+          }
+          if (data.remote && typeof data.remote === "object") {
+            remoteMeta = data.remote;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (!remoteMeta || remoteMeta.source !== "github") {
+    try {
+      const ghResp = await fetchWithTimeout(
+        `https://api.github.com/repos/${repo}/releases/tags/${tag}`,
+        {
+          cache: "no-store",
+          headers: { Accept: "application/vnd.github+json" },
+        },
+        3500
+      );
+      if (ghResp.ok) {
+        const ghJson = await ghResp.json();
+        const parsedGh = parseGithubReleasePayload(ghJson, repo, apkFilename);
+        if (parsedGh) remoteMeta = parsedGh;
+      }
+    } catch (_) {}
+  }
+
+  const bestMeta = remoteMeta || localMeta;
+  const fallbackSize = apiVersionData?.localApkSizeBytes || null;
+  const metaText = formatApkMetaLabel(bestMeta, fallbackSize);
+
+  const apkHref = isSameOriginServer && hasStudioBackend
+    ? (apiVersionData?.downloadUrl || "./downloads/obd2-studio-debug.apk")
+    : (remoteMeta?.apkUrl || defaultGithubUrl);
+
+  const isExternalUrl = /^https?:\/\//i.test(apkHref);
+  for (const id of ["btnDownloadApkHero", "btnDownloadApkModal"]) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.setAttribute("href", apkHref);
+    el.setAttribute("download", apkFilename);
+    if (isExternalUrl || isNative) {
+      el.setAttribute("target", "_blank");
+      el.setAttribute("rel", "noopener noreferrer");
+    } else {
+      el.removeAttribute("target");
+    }
+  }
+
+  const heroMetaEl = document.getElementById("apkHeroMeta");
+  if (heroMetaEl) heroMetaEl.innerText = metaText;
+
+  const modalMetaEl = document.getElementById("apkModalMeta");
+  if (modalMetaEl) {
+    modalMetaEl.innerText = isNative
+      ? `Instalada: v${localMeta.versionName || "1.0.0"} • Última: ${metaText}`
+      : metaText;
+  }
+
+  if (isNative && remoteMeta) {
+    const localCode = Number(localMeta.versionCode || 0);
+    const remoteCode = Number(remoteMeta.versionCode || 0);
+    const localCommit = String(localMeta.commit || "").trim();
+    const remoteCommit = String(remoteMeta.commit || "").trim();
+
+    const hasNewerCode = remoteCode > 0 && remoteCode > localCode;
+    const hasNewerCommit =
+      localCode >= 1 &&
+      (!remoteCode || remoteCode >= localCode) &&
+      localCommit &&
+      localCommit !== "local" &&
+      remoteCommit &&
+      remoteCommit !== localCommit;
+
+    if (hasNewerCode || hasNewerCommit) {
+      const updateTextEl = document.getElementById("apkUpdateText");
+      const updateBtnEl = document.getElementById("btnApkUpdateNow");
+      const bannerEl = document.getElementById("apkUpdateBanner");
+      const sizeStr = Number(remoteMeta.sizeBytes) > 0
+        ? ` • ${(Number(remoteMeta.sizeBytes) / (1024 * 1024)).toFixed(1)} MB`
+        : "";
+      if (updateTextEl) {
+        updateTextEl.innerText = `v${localMeta.versionName || "1.0.0"} → v${remoteMeta.versionName || "?"}${remoteCommit ? ` (${remoteCommit})` : ""}${sizeStr}`;
+      }
+      if (updateBtnEl) {
+        updateBtnEl.setAttribute("href", remoteMeta.apkUrl || defaultGithubUrl);
+        updateBtnEl.setAttribute("download", remoteMeta.apkFilename || apkFilename);
+      }
+      bannerEl?.classList.remove("hidden");
+    }
+  }
+}
+
 function detectCapabilities() {
   const bleBtn = document.getElementById("btnConnBle");
   const serBtn = document.getElementById("btnConnSerial");
@@ -1646,12 +1856,12 @@ function toggleAudioAlert() {
   const ico = document.getElementById("audioIcon");
   if (audioAlertsEnabled) {
     ico.innerText = "🔔";
-    btn.className = "w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-sm sm:text-xs font-semibold bg-amber-500/20 border border-amber-500/40 text-amber-300";
+    btn.className = "w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold bg-amber-500/20 border border-amber-500/40 text-amber-300";
     playBeep(880, 0.08);
     showConnAlert("Alarma sonora activada (Refrigerante >= 96°C o Batería < 11.8V).", "info");
   } else {
     ico.innerText = "🔕";
-    btn.className = "w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-sm sm:text-xs font-semibold text-slate-400 hover:text-amber-300 hover:bg-slate-800/80 transition";
+    btn.className = "w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold text-slate-400 hover:text-amber-300 hover:bg-slate-800/80 transition";
   }
 }
 
@@ -1763,12 +1973,12 @@ function renderModulesAndFunctions() {
             ? "bg-sky-500/20 text-sky-300 border-sky-500/40"
             : "bg-amber-500/20 text-amber-300 border-amber-500/40";
         return `
-          <div class="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-3">
-            <div>
+          <div class="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-3 min-w-0">
+            <div class="min-w-0">
               <div class="flex items-start justify-between gap-2">
-                <div>
+                <div class="min-w-0">
                   <span class="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 font-mono text-xs font-bold">${escapeHtml(m.code)}</span>
-                  <h3 class="text-sm font-bold text-white mt-1.5">${escapeHtml(m.name)}</h3>
+                  <h3 class="text-sm font-bold text-white mt-1.5 break-words">${escapeHtml(m.name)}</h3>
                 </div>
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ${stCls}">${escapeHtml(st)}</span>
               </div>
@@ -3185,8 +3395,8 @@ async function refreshSqliteSessions() {
       return;
     }
     listEl.innerHTML = sessions.map((s) => `
-      <div class="p-3 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-        <div>
+      <div class="p-3 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs min-w-0">
+        <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
             <span class="font-bold text-white">Sesión #${s.id}</span>
             <span class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono text-[10px]">${escapeHtml(s.vehicle_slug || "--")}</span>
@@ -3197,7 +3407,7 @@ async function refreshSqliteSessions() {
             Inicio: ${escapeHtml((s.started_at || "").slice(0, 19).replace("T", " "))} • Tramas: <strong class="text-white">${s.raw_count || 0}</strong> • Muestras: <strong class="text-white">${s.sample_count || 0}</strong>
           </div>
         </div>
-        <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+        <div class="flex flex-wrap items-center gap-1.5">
           <button onclick="startSqliteReplay(${s.id})" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-purple-500 hover:bg-purple-400 text-slate-950">
             ▶ Replay
           </button>
@@ -3587,8 +3797,8 @@ async function refreshStoredRecordingsList() {
     const maxCool = rows.reduce((m, r) => (typeof r["0105"] === "number" && r["0105"] > m ? r["0105"] : m), -99);
     const maxRpm = rows.reduce((m, r) => (typeof r["010C"] === "number" && r["010C"] > m ? r["010C"] : m), 0);
     return `
-      <div class="glass-card rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
+      <div class="glass-card rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
+        <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-sm font-bold text-white">${escapeHtml(dt)}</span>
             ${isCurrent ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-500/20 text-red-300 border border-red-500/40">GRABANDO</span>` : ""}
@@ -3803,8 +4013,8 @@ function switchMainTab(tab) {
     if (mBtn) {
       mBtn.setAttribute("aria-selected", String(isActive));
       mBtn.className = isActive
-        ? "min-h-[48px] flex flex-col items-center justify-center rounded-xl text-[11px] font-bold transition bg-sky-500/20 text-sky-300 border border-sky-500/40"
-        : "min-h-[48px] flex flex-col items-center justify-center rounded-xl text-[11px] font-semibold transition text-slate-400 hover:text-slate-200";
+        ? "min-h-[44px] min-w-0 px-0.5 flex flex-col items-center justify-center rounded-xl text-[10px] sm:text-[11px] font-bold transition bg-sky-500/20 text-sky-300 border border-sky-500/40"
+        : "min-h-[44px] min-w-0 px-0.5 flex flex-col items-center justify-center rounded-xl text-[10px] sm:text-[11px] font-semibold transition text-slate-400 hover:text-slate-200";
     }
   });
   if (tab === "post_assembly") {
@@ -4329,10 +4539,10 @@ function renderAllSensors() {
       const st = s.validation_status || "verified";
       const stCls = st === "verified" ? "text-emerald-300 bg-emerald-500/15" : st === "captured" ? "text-sky-300 bg-sky-500/15" : "text-amber-300 bg-amber-500/15";
       return `
-        <div class="glass-card rounded-xl p-4 flex flex-col justify-between gap-2">
-          <div>
+        <div class="glass-card rounded-xl p-4 flex flex-col justify-between gap-2 min-w-0">
+          <div class="min-w-0">
             <div class="flex items-start justify-between gap-2">
-              <span class="text-xs font-bold text-white leading-snug">${escapeHtml(s.name)}</span>
+              <span class="text-xs font-bold text-white leading-snug min-w-0 break-words">${escapeHtml(s.name)}</span>
               <button onclick="openQuickAdd('${escapeHtml(s.id)}')" class="shrink-0 min-h-[28px] px-2.5 py-1 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 text-[11px] font-bold border border-sky-500/30">+ Visor</button>
             </div>
             <div class="flex flex-wrap items-center gap-1 mt-1">
@@ -4341,14 +4551,14 @@ function renderAllSensors() {
             </div>
             <p class="text-[11px] text-slate-400 mt-1 line-clamp-2">${escapeHtml(s.description || "")}</p>
           </div>
-          <div class="pt-2 border-t border-slate-800/80 flex items-end justify-between">
-            <div class="flex items-baseline gap-1">
+          <div class="pt-2 border-t border-slate-800/80 flex items-end justify-between gap-2">
+            <div class="flex items-baseline gap-1 min-w-0">
               <span id="all_val_${escapeHtml(s.id)}" class="text-2xl font-black font-mono text-emerald-400">${entry ? escapeHtml(entry.value) : "--"}</span>
               <span class="text-xs text-slate-400">${escapeHtml(s.unit || "")}</span>
             </div>
-            <span id="all_raw_${escapeHtml(s.id)}" class="text-[11px] font-mono text-slate-400">${entry?.raw ? "HEX: " + escapeHtml(entry.raw) : "CMD " + escapeHtml(s.pid)}</span>
+            <span id="all_raw_${escapeHtml(s.id)}" class="text-[11px] font-mono text-slate-400 truncate">${entry?.raw ? "HEX: " + escapeHtml(entry.raw) : "CMD " + escapeHtml(s.pid)}</span>
           </div>
-          <div class="pt-2 border-t border-slate-800/80 flex items-center justify-end gap-1.5">
+          <div class="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-end gap-1.5">
             <button type="button" onclick="openSignalModal('${escapeHtml(s.signal_key || s.id)}')" aria-label="Editar señal ${escapeHtml(s.name)}" title="Editar señal" class="min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-[11px] font-semibold border border-slate-700 transition">✏️ Editar</button>
             <button type="button" onclick="deleteSignalProfile('${escapeHtml(s.signal_key || s.id)}')" aria-label="Eliminar señal ${escapeHtml(s.name)}" title="Eliminar señal" class="min-h-[36px] px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 text-[11px] font-semibold border border-red-500/30 transition">🗑️ Eliminar</button>
           </div>

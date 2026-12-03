@@ -3,6 +3,7 @@ Suite de pruebas unitarias e integración para OBD2 Studio (stdlib unittest).
 Verifica paridad de decodificadores, motor ISO-TP/UDS, SQLite multi-vehículo y API REST.
 """
 
+import http.client
 import json
 import os
 import tempfile
@@ -10,6 +11,7 @@ import threading
 import time
 import unittest
 from http.server import ThreadingHTTPServer
+from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -894,6 +896,85 @@ class TestHTTPServerEndpoints(unittest.TestCase):
 
         st, _ = _http_json(f"{self.base_url}/api/disconnect", method="POST", payload={})
         self.assertEqual(st, 200)
+
+    def test_app_version_and_apk_download_endpoints(self):
+        self.assertEqual(StudioHandler.extensions_map.get(".apk"), "application/vnd.android.package-archive")
+
+        with mock.patch.dict(os.environ, {"OBD_DISABLE_REMOTE_VERSION_CHECK": "1"}):
+            st, body = _http_json(f"{self.base_url}/api/app-version")
+        self.assertEqual(st, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["downloadUrl"], "./downloads/obd2-studio-debug.apk")
+        self.assertIn("local", body)
+        self.assertIn("remote", body)
+        self.assertEqual(body["local"]["apkFilename"], "obd2-studio-debug.apk")
+        self.assertIn("hasLocalApk", body)
+
+        # Verificar parseo de metadata estructurada desde GitHub Release /releases/tags/latest
+        fake_gh_payload = json.dumps({
+            "tag_name": "latest",
+            "html_url": "https://github.com/pgtoopx/obd2-studio/releases/tag/latest",
+            "published_at": "2026-12-03T03:00:00Z",
+            "body": "versionCode: 25\nversionName: 1.0.15\ncommit: abc1234\nbuiltAt: 2026-12-03T03:00:00Z\nsizeBytes: 4700000\n",
+            "assets": [{
+                "name": "obd2-studio-debug.apk",
+                "size": 4700000,
+                "browser_download_url": "https://github.com/pgtoopx/obd2-studio/releases/download/latest/obd2-studio-debug.apk",
+            }],
+        }).encode("utf-8")
+
+        class _FakeResp:
+            def read(self):
+                return fake_gh_payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        import server as srv_mod
+        with mock.patch.dict(os.environ, {"OBD_DISABLE_REMOTE_VERSION_CHECK": "0"}):
+            with mock.patch.dict(srv_mod._remote_release_cache, {"fetched_at": 0.0, "data": None, "key": None}):
+                with mock.patch("server.urlopen", return_value=_FakeResp()):
+                    st_gh, body_gh = _http_json(f"{self.base_url}/api/app-version")
+        self.assertEqual(st_gh, 200)
+        self.assertEqual(body_gh["remote"]["versionCode"], 25)
+        self.assertEqual(body_gh["remote"]["versionName"], "1.0.15")
+        self.assertEqual(body_gh["remote"]["commit"], "abc1234")
+        self.assertEqual(body_gh["remote"]["sizeBytes"], 4700000)
+        self.assertEqual(body_gh["remote"]["source"], "github")
+
+        # 1. Cuando existe APK local en disco, responde 200 con MIME de Android APK
+        dummy_apk = os.path.join(self.tmp.name, "dummy-obd2.apk")
+        dummy_bytes = b"PK\x03\x04dummy-apk-payload"
+        with open(dummy_apk, "wb") as fh:
+            fh.write(dummy_bytes)
+
+        with mock.patch("server.get_local_apk_candidates", return_value=[dummy_apk]):
+            with urlopen(f"{self.base_url}/downloads/obd2-studio-debug.apk", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers.get("Content-Type"), "application/vnd.android.package-archive")
+                self.assertIn("obd2-studio-debug.apk", resp.headers.get("Content-Disposition", ""))
+                self.assertEqual(resp.read(), dummy_bytes)
+
+        # 2. Cuando no existe APK local (ej. despliegue Cloud), redirige 302 a GitHub Releases latest
+        missing_apk = os.path.join(self.tmp.name, "missing-obd2.apk")
+        with mock.patch("server.get_local_apk_candidates", return_value=[missing_apk]):
+            for route in ("/downloads/obd2-studio-debug.apk", "/downloads/obd2-studio.apk"):
+                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+                try:
+                    conn.request("GET", route)
+                    resp = conn.getresponse()
+                    resp.read()
+                    self.assertEqual(resp.status, 302)
+                    self.assertEqual(
+                        resp.getheader("Location"),
+                        "https://github.com/pgtoopx/obd2-studio/releases/latest/download/obd2-studio-debug.apk",
+                    )
+                    self.assertEqual(resp.getheader("Cache-Control"), "no-store")
+                finally:
+                    conn.close()
 
 
 class TestStandardBlock1Decoders(unittest.TestCase):

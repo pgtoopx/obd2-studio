@@ -1,4 +1,4 @@
-const CACHE_NAME = "obd2-studio-v11";
+const CACHE_NAME = "obd2-studio-v12";
 const LOCAL_ASSETS = [
   "./",
   "./index.html",
@@ -43,8 +43,15 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  // Nunca cachear llamadas al API del Bridge local
-  if (url.pathname.startsWith("/api/")) return;
+  // Nunca cachear llamadas al API, descargas binarias ni metadatos de versión
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname.includes("/downloads/") ||
+    url.pathname.endsWith("/app-meta.json") ||
+    url.hostname === "api.github.com"
+  ) {
+    return;
+  }
 
   event.respondWith(
     caches.match(event.request).then((cached) => {

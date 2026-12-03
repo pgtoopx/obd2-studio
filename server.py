@@ -7,8 +7,13 @@ import csv
 import io
 import json
 import os
+import re
+import shutil
+import threading
+import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
+from urllib.request import Request, urlopen
 
 from db import DEFAULT_CATALOG_PATH, DEFAULT_CUSTOM_VIEWS, get_db
 from obd_bridge import OBDBridge, connect_wifi_ssid, get_wifi_status
@@ -19,6 +24,19 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "docs")
 VIEWS_FILE = os.path.join(BASE_DIR, "custom_views.json")
 LOGS_DIR = os.environ.get("OBD_LOGS_DIR") or os.path.join(BASE_DIR, "logs")
+APP_META_PATH = os.path.join(STATIC_DIR, "app-meta.json")
+APK_RELEASE_CACHE_TTL = 300.0
+DEFAULT_APP_META = {
+    "versionCode": 1,
+    "versionName": "1.0.0",
+    "commit": "local",
+    "builtAt": "",
+    "apkFilename": "obd2-studio-debug.apk",
+    "releaseRepo": "pgtoopx/obd2-studio",
+    "releaseTag": "latest",
+}
+_remote_release_cache = {"fetched_at": 0.0, "data": None, "key": None}
+_remote_release_lock = threading.Lock()
 
 db = get_db()
 bridge = OBDBridge(db=db)
@@ -52,7 +70,158 @@ def save_views(views, active_db=None, vehicle_slug=None, catalog_path=None):
         pass
 
 
+def load_local_app_meta():
+    meta = dict(DEFAULT_APP_META)
+    if os.path.isfile(APP_META_PATH):
+        try:
+            with open(APP_META_PATH, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                meta.update(loaded)
+        except Exception:
+            pass
+    return meta
+
+
+def get_local_apk_candidates():
+    return [
+        os.path.join(STATIC_DIR, "downloads", "obd2-studio-debug.apk"),
+        os.path.join(BASE_DIR, "mobile", "dist", "obd2-studio-debug.apk"),
+    ]
+
+
+def find_local_apk_path():
+    for candidate in get_local_apk_candidates():
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _parse_release_body_metadata(body_text):
+    parsed = {}
+    if not isinstance(body_text, str):
+        return parsed
+    patterns = {
+        "versionCode": r"(?im)^\s*versionCode\s*:\s*(\d+)\s*$",
+        "versionName": r"(?im)^\s*versionName\s*:\s*([^\r\n]+?)\s*$",
+        "commit": r"(?im)^\s*commit\s*:\s*([^\r\n]+?)\s*$",
+        "builtAt": r"(?im)^\s*builtAt\s*:\s*([^\r\n]+?)\s*$",
+        "sizeBytes": r"(?im)^\s*sizeBytes\s*:\s*(\d+)\s*$",
+    }
+    for key, pattern in patterns.items():
+        m = re.search(pattern, body_text)
+        if not m:
+            continue
+        val = m.group(1).strip()
+        if key in ("versionCode", "sizeBytes"):
+            parsed[key] = int(val)
+        else:
+            parsed[key] = val
+    return parsed
+
+
+def fetch_remote_release_meta(local_meta=None):
+    if os.environ.get("OBD_DISABLE_REMOTE_VERSION_CHECK") == "1":
+        return None
+    meta = local_meta or load_local_app_meta()
+    repo = meta.get("releaseRepo") or "pgtoopx/obd2-studio"
+    tag = meta.get("releaseTag") or "latest"
+    apk_filename = meta.get("apkFilename") or "obd2-studio-debug.apk"
+    cache_key = f"{repo}:{tag}"
+    now = time.monotonic()
+
+    with _remote_release_lock:
+        if (
+            _remote_release_cache["data"] is not None
+            and _remote_release_cache["key"] == cache_key
+            and (now - _remote_release_cache["fetched_at"]) < APK_RELEASE_CACHE_TTL
+        ):
+            return dict(_remote_release_cache["data"])
+
+    api_url = f"https://api.github.com/repos/{repo}/releases/tags/{tag}"
+    req = Request(
+        api_url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "obd2-studio-server",
+        },
+    )
+    try:
+        with urlopen(req, timeout=2.5) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
+
+    assets = payload.get("assets") or []
+    apk_asset = next(
+        (a for a in assets if a.get("name") == apk_filename),
+        None,
+    ) or next(
+        (a for a in assets if str(a.get("name", "")).lower().endswith(".apk")),
+        None,
+    )
+    body_meta = _parse_release_body_metadata(payload.get("body") or "")
+    remote = {
+        "versionCode": body_meta.get("versionCode"),
+        "versionName": body_meta.get("versionName"),
+        "commit": body_meta.get("commit"),
+        "builtAt": body_meta.get("builtAt") or payload.get("published_at") or "",
+        "sizeBytes": body_meta.get("sizeBytes") or (apk_asset.get("size") if apk_asset else None),
+        "apkFilename": (apk_asset.get("name") if apk_asset else None) or apk_filename,
+        "apkUrl": (
+            (apk_asset.get("browser_download_url") if apk_asset else None)
+            or f"https://github.com/{repo}/releases/latest/download/{apk_filename}"
+        ),
+        "releaseUrl": payload.get("html_url") or f"https://github.com/{repo}/releases/tag/{tag}",
+        "tagName": payload.get("tag_name") or tag,
+        "source": "github",
+    }
+
+    with _remote_release_lock:
+        _remote_release_cache["fetched_at"] = time.monotonic()
+        _remote_release_cache["data"] = dict(remote)
+        _remote_release_cache["key"] = cache_key
+
+    return remote
+
+
+def build_app_version_payload():
+    local = load_local_app_meta()
+    local_apk_path = find_local_apk_path()
+    has_local_apk = local_apk_path is not None
+    local_apk_size = os.path.getsize(local_apk_path) if has_local_apk else None
+    repo = local.get("releaseRepo") or "pgtoopx/obd2-studio"
+    apk_filename = local.get("apkFilename") or "obd2-studio-debug.apk"
+
+    remote = fetch_remote_release_meta(local)
+    if remote is None:
+        remote = {
+            "versionCode": local.get("versionCode"),
+            "versionName": local.get("versionName"),
+            "commit": local.get("commit"),
+            "builtAt": local.get("builtAt") or "",
+            "sizeBytes": local_apk_size if local_apk_size is not None else local.get("sizeBytes"),
+            "apkFilename": apk_filename,
+            "apkUrl": f"https://github.com/{repo}/releases/latest/download/{apk_filename}",
+            "source": "local",
+        }
+
+    return {
+        "ok": True,
+        "local": local,
+        "remote": remote,
+        "hasLocalApk": has_local_apk,
+        "localApkSizeBytes": local_apk_size,
+        "downloadUrl": "./downloads/obd2-studio-debug.apk",
+    }
+
+
 class StudioHandler(SimpleHTTPRequestHandler):
+    extensions_map = {
+        **SimpleHTTPRequestHandler.extensions_map,
+        ".apk": "application/vnd.android.package-archive",
+    }
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=STATIC_DIR, **kwargs)
 
@@ -112,6 +281,36 @@ class StudioHandler(SimpleHTTPRequestHandler):
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
             pass
 
+    def _send_apk_download(self):
+        apk_path = find_local_apk_path()
+        if apk_path:
+            try:
+                size = os.path.getsize(apk_path)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.android.package-archive")
+                self.send_header("Content-Disposition", 'attachment; filename="obd2-studio-debug.apk"')
+                self.send_header("Content-Length", str(size))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                with open(apk_path, "rb") as f:
+                    shutil.copyfileobj(f, self.wfile, length=65536)
+            except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+                pass
+            return
+
+        local = load_local_app_meta()
+        repo = local.get("releaseRepo") or "pgtoopx/obd2-studio"
+        apk_filename = local.get("apkFilename") or "obd2-studio-debug.apk"
+        target_url = f"https://github.com/{repo}/releases/latest/download/{apk_filename}"
+        try:
+            self.send_response(302)
+            self.send_header("Location", target_url)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            pass
+
     def _read_json(self):
         length = int(self.headers.get("Content-Length", "0"))
         if length <= 0:
@@ -128,6 +327,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if path == "/" or path == "/index.html":
             self.path = "/index.html"
             return super().do_GET()
+
+        if path in ("/downloads/obd2-studio-debug.apk", "/downloads/obd2-studio.apk"):
+            return self._send_apk_download()
+
+        if path == "/api/app-version":
+            return self._send_json(build_app_version_payload())
 
         if path == "/api/status":
             return self._send_json({
