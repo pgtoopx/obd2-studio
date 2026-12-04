@@ -40,7 +40,6 @@ _remote_release_lock = threading.Lock()
 
 db = get_db()
 bridge = OBDBridge(db=db)
-db.export_catalog_json(DEFAULT_CATALOG_PATH)
 
 
 def load_views(active_db=None, vehicle_slug=None):
@@ -1047,6 +1046,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
 if __name__ == "__main__":
     import platform
+    db.export_catalog_json(DEFAULT_CATALOG_PATH)
     if platform.system().lower() == "windows":
         ThreadingHTTPServer.allow_reuse_address = False
     port = int(os.environ.get("OBD_WEB_PORT", "8080"))

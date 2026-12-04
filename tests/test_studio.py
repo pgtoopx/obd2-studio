@@ -3,6 +3,7 @@ Suite de pruebas unitarias e integración para OBD2 Studio (stdlib unittest).
 Verifica paridad de decodificadores, motor ISO-TP/UDS, SQLite multi-vehículo y API REST.
 """
 
+import atexit
 import http.client
 import json
 import os
@@ -14,6 +15,12 @@ from http.server import ThreadingHTTPServer
 from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+# Aislar la base de datos por defecto cuando test_studio importa server.py
+if "OBD_DB_PATH" not in os.environ:
+    _TEST_ISOLATED_DIR = tempfile.TemporaryDirectory(prefix="obd2_test_env_")
+    os.environ["OBD_DB_PATH"] = os.path.join(_TEST_ISOLATED_DIR.name, "studio_test_env.db")
+    atexit.register(_TEST_ISOLATED_DIR.cleanup)
 
 from db import StudioDB
 from obd_bridge import OBDBridge
@@ -2267,8 +2274,15 @@ class TestSettingsMaintainersBackendCRUD(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertTrue(cfg_del["ok"])
 
-        st, cfg_del_missing = _http_json(
+        st, cfg_del_inherited = _http_json(
             f"{self.base_url}/api/vehicles/maint_http_veh/configs/dpf",
+            method="DELETE",
+        )
+        self.assertEqual(st, 400)
+        self.assertFalse(cfg_del_inherited["ok"])
+
+        st, cfg_del_missing = _http_json(
+            f"{self.base_url}/api/vehicles/maint_http_veh/configs/nonexistent_cfg",
             method="DELETE",
         )
         self.assertEqual(st, 404)
@@ -2400,7 +2414,7 @@ class TestUniversalizationBaseline(unittest.TestCase):
             sent.append(c)
             if c == "0100":
                 # Bitmask para 0103, 0104, 0105, 0106, 010B, 010C, 010D, 010E, 010F, 0110, 0111, 0114
-                return "7E8 06 41 00 3E 3F 88 00"
+                return "7E8 06 41 00 3E 3F 90 00"
             if c == "0120":
                 return "7E8 06 41 20 10 00 00 00"  # 0124
             if c == "0140":
@@ -2408,7 +2422,7 @@ class TestUniversalizationBaseline(unittest.TestCase):
             if c == "0160":
                 return "NO DATA"
             if c == "020200":
-                return "7E8 04 42 02 00 01 71"  # P0171
+                return "7E8 05 42 02 00 01 71"  # P0171
             if c == "020C00":
                 return "7E8 05 42 0C 00 0C 80"  # 800 RPM
             if c == "020D00":

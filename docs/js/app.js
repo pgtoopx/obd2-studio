@@ -217,9 +217,14 @@ function applyActiveVehicleToUI() {
   }
 
   if (!activeLivePresetName) {
-    activeLiveWatchIds = OBDCore.ProfileStore.vehicleHasDpf(v)
-      ? [...DEFAULT_WATCH_IDS, ...DIESEL_EXTRA_WATCH_IDS]
-      : [...DEFAULT_WATCH_IDS];
+    const cfgWatch = Array.isArray(v?.configs?.default_watch_ids) && v.configs.default_watch_ids.length
+      ? v.configs.default_watch_ids
+      : null;
+    activeLiveWatchIds = cfgWatch
+      ? [...cfgWatch]
+      : (OBDCore.ProfileStore.vehicleHasDpf(v)
+          ? [...DEFAULT_WATCH_IDS, ...DIESEL_EXTRA_WATCH_IDS]
+          : [...DEFAULT_WATCH_IDS]);
   }
 
   if (activeTransport && typeof activeTransport.setVehicleSlug === "function") {

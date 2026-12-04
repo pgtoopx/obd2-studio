@@ -481,7 +481,23 @@
         }
       }
       if (found.size > 0) {
-        const matched = OBDCore.SENSOR_CATALOG.filter((s) => s.pid === "ATRV" || found.has(s.pid)).map((s) => s.id);
+        const matched = [];
+        const seen = new Set();
+        const profileSigs = OBDCore.ProfileStore?.getSignals ? OBDCore.ProfileStore.getSignals() : [];
+        for (const sig of profileSigs) {
+          const cmd = String(sig.command || "").trim().toUpperCase();
+          const sid = sig.signal_key;
+          if (sid && (cmd === "ATRV" || found.has(cmd)) && !seen.has(sid)) {
+            matched.push(sid);
+            seen.add(sid);
+          }
+        }
+        for (const s of OBDCore.SENSOR_CATALOG) {
+          if ((s.pid === "ATRV" || found.has(s.pid)) && !seen.has(s.id)) {
+            matched.push(s.id);
+            seen.add(s.id);
+          }
+        }
         if (matched.length) this.supportedIds = matched;
       }
     }
@@ -940,28 +956,60 @@
           const ffCode = OBDCore.decodeDtcPair(ffBytes[1], ffBytes[2]);
           if (ffCode) {
             ff = { dtc: ffCode, description: OBDCore.describeDtc(ffCode), params: {}, items: [] };
-            const queries = [
-              { qc: "020C00", qp: "0C", pid: "010C", name: "Revoluciones del Motor", short: "RPM", unit: "RPM", fn: (d) => (d.length >= 3 ? Math.round((parseInt(d[1], 16) * 256 + parseInt(d[2], 16)) / 4) : null) },
-              { qc: "020D00", qp: "0D", pid: "010D", name: "Velocidad del Vehículo", short: "Velocidad", unit: "km/h", fn: (d) => (d.length >= 2 ? parseInt(d[1], 16) : null) },
-              { qc: "020500", qp: "05", pid: "0105", name: "Temp. Refrigerante (ECT)", short: "Refrigerante", unit: "°C", fn: (d) => (d.length >= 2 ? parseInt(d[1], 16) - 40 : null) },
-              { qc: "020400", qp: "04", pid: "0104", name: "Carga Calculada del Motor", short: "Carga Motor", unit: "%", fn: (d) => (d.length >= 2 ? Math.round((parseInt(d[1], 16) * 1000) / 255) / 10 : null) },
-              { qc: "020B00", qp: "0B", pid: "010B", name: "Presión Múltiple (MAP)", short: "MAP Absoluta", unit: "kPa", fn: (d) => (d.length >= 2 ? parseInt(d[1], 16) : null) },
-              { qc: "020F00", qp: "0F", pid: "010F", name: "Temp. Aire Admisión (IAT)", short: "Aire Admisión", unit: "°C", fn: (d) => (d.length >= 2 ? parseInt(d[1], 16) - 40 : null) },
-            ];
-            for (const q of queries) {
-              const qr = await this._sendTracked(q.qc, 150);
-              const qb = OBDCore.extractDataBytes(qr, "42", q.qp);
-              const val = qb.length ? q.fn(qb) : null;
-              if (val !== null) {
-                const formatted = `${val} ${q.unit}`;
-                ff.params[q.short] = formatted;
-                ff.params[q.name] = formatted;
+            const sigMap = new Map();
+            if (OBDCore.ProfileStore?.getSignals) {
+              for (const sig of OBDCore.ProfileStore.getSignals()) {
+                if (sig?.signal_key) sigMap.set(sig.signal_key, sig);
+              }
+            }
+            const coreOrder = ["010C", "010D", "0105", "0104", "010B", "010F"];
+            const extraOrder = ["0111", "0110", "0106", "0107", "010E", "0123", "0142"];
+            const supSet = new Set(this.supportedIds || []);
+            const candidates = [...coreOrder];
+            for (const pid of extraOrder) {
+              if (sigMap.has(pid) || supSet.has(pid)) candidates.push(pid);
+            }
+            const seenPids = new Set();
+            let queriedCount = 0;
+            for (const sid of candidates) {
+              if (queriedCount >= 12) break;
+              const sigDef = sigMap.get(sid) || null;
+              const catMeta = OBDCore.CATALOG_BY_ID?.[sid] || null;
+              if (!sigDef && !catMeta) continue;
+              const cmd = String(sigDef?.command || catMeta?.pid || sid).trim().toUpperCase();
+              if (!/^01[0-9A-F]{2}$/.test(cmd)) continue;
+              const qp = cmd.slice(2);
+              if (seenPids.has(qp) || qp === "02") continue;
+              seenPids.add(qp);
+              queriedCount += 1;
+
+              const qr = await this._sendTracked(`02${qp}00`, 150);
+              const qb = OBDCore.extractDataBytes(qr, "42", qp);
+              if (qb.length < 2) continue;
+              const payload = qb.slice(1);
+              let val = null;
+              try {
+                if (sigDef) {
+                  val = OBDCore.decodeSignal(sigDef, payload, qr);
+                } else if (catMeta && payload.length >= (catMeta.min_bytes || 1) && typeof catMeta.decoder === "function") {
+                  val = catMeta.decoder(payload);
+                }
+              } catch (_) {
+                val = null;
+              }
+              if (val !== null && val !== undefined) {
+                const name = sigDef?.name || catMeta?.name || sid;
+                const short = sigDef?.short_name || catMeta?.short || sid;
+                const unit = sigDef?.unit ?? catMeta?.unit ?? "";
+                const formatted = `${val} ${unit}`.trim();
+                ff.params[short] = formatted;
+                ff.params[name] = formatted;
                 ff.items.push({
-                  pid: q.pid,
-                  name: q.name,
-                  short: q.short,
+                  pid: sid,
+                  name,
+                  short,
                   value: val,
-                  unit: q.unit,
+                  unit,
                   formatted,
                 });
               }
@@ -2974,7 +3022,23 @@
           OBDCore.parseBitmaskPids(base, bytes).forEach((p) => found.add(p));
         }
       }
-      const matched = OBDCore.SENSOR_CATALOG.filter((s) => s.pid === "ATRV" || found.has(s.pid) || found.has(s.id)).map((s) => s.id);
+      const matched = [];
+      const seen = new Set();
+      const profileSigs = OBDCore.ProfileStore?.getSignals ? OBDCore.ProfileStore.getSignals() : [];
+      for (const sig of profileSigs) {
+        const cmd = String(sig.command || "").trim().toUpperCase();
+        const sid = sig.signal_key;
+        if (sid && (cmd === "ATRV" || found.has(cmd) || found.has(sid)) && !seen.has(sid)) {
+          matched.push(sid);
+          seen.add(sid);
+        }
+      }
+      for (const s of OBDCore.SENSOR_CATALOG) {
+        if ((s.pid === "ATRV" || found.has(s.pid) || found.has(s.id)) && !seen.has(s.id)) {
+          matched.push(s.id);
+          seen.add(s.id);
+        }
+      }
       if (matched.length) this.supportedIds = matched;
     }
 

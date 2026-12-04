@@ -50,10 +50,10 @@
   ];
 
   const SENSOR_CATALOG = [
-    { id: "0105", pid: "0105", name: "Temp. Refrigerante (ECT)", short: "Refrigerante", unit: "°C", category: "cooling", min: -20, max: 120, warn_high: 96, crit_high: 103, description: "Temperatura principal del líquido refrigerante. Vital para verificar purgado sin burbujas y apertura de termostato (~82-88°C).", decoder: decTemp40, min_bytes: 1 },
+    { id: "0105", pid: "0105", name: "Temp. Refrigerante (ECT)", short: "Refrigerante", unit: "°C", category: "cooling", min: -20, max: 120, warn_high: 96, crit_high: 103, description: "Temperatura principal del líquido refrigerante y apertura de termostato (~82-88°C).", decoder: decTemp40, min_bytes: 1 },
     { id: "0167", pid: "0167", name: "Temp. Refrigerante Sensor 2", short: "ECT Auxiliar", unit: "°C", category: "cooling", min: -20, max: 120, warn_high: 96, crit_high: 103, description: "Lectura de sensor de temperatura de refrigerante extendido (PID 67).", decoder: (d) => (d.length >= 2 ? u8(d[1]) - 40 : null), min_bytes: 2 },
     { id: "015C", pid: "015C", name: "Temp. Aceite Motor", short: "Aceite", unit: "°C", category: "cooling", min: -20, max: 140, warn_high: 115, crit_high: 125, description: "Temperatura del aceite del motor. Debe subir progresivamente detrás del refrigerante.", decoder: decTemp40, min_bytes: 1 },
-    { id: "016B", pid: "016B", name: "Temp. Gases EGR (Enfriador)", short: "Temp EGR", unit: "°C", category: "cooling", min: -20, max: 450, warn_high: 320, crit_high: 400, description: "Temperatura de recirculación EGR. Si el enfriador EGR tiene aire atrapado tras vaciar coolant, puede dispararse.", decoder: decTemp6x, min_bytes: 2 },
+    { id: "016B", pid: "016B", name: "Temp. Gases EGR (Enfriador)", short: "Temp EGR", unit: "°C", category: "cooling", min: -20, max: 450, warn_high: 320, crit_high: 400, description: "Temperatura de los gases en el enfriador de recirculación EGR.", decoder: decTemp6x, min_bytes: 2 },
     { id: "010F", pid: "010F", name: "Temp. Aire Admisión (IAT)", short: "Aire Admisión", unit: "°C", category: "cooling", min: -20, max: 100, warn_high: 65, crit_high: 80, description: "Temperatura del aire entrando al motor. Confirma que el sensor IAT quedó conectado y leyendo coherente.", decoder: decTemp40, min_bytes: 1 },
     { id: "0168", pid: "0168", name: "Temp. Aire Admisión Sensor 2", short: "IAT Múltiple", unit: "°C", category: "cooling", min: -20, max: 100, warn_high: 65, crit_high: 80, description: "Sensor secundario de temperatura de aire de admisión (PID 68).", decoder: (d) => (d.length >= 2 ? u8(d[1]) - 40 : null), min_bytes: 2 },
     { id: "0177", pid: "0177", name: "Temp. Post-Intercooler (CAC)", short: "Intercooler", unit: "°C", category: "cooling", min: -20, max: 120, warn_high: 75, crit_high: 90, description: "Temperatura del aire a la salida del intercooler.", decoder: decTemp6x, min_bytes: 2 },
@@ -66,8 +66,8 @@
     { id: "0170_ACT", pid: "0170", name: "Turbo Real (Medido)", short: "Turbo Act", unit: "kPa", category: "intake_boost", min: 80, max: 280, description: "Presión real medida en el sistema de sobrealimentación.", decoder: decBoostAct, min_bytes: 5 },
     { id: "0171", pid: "0171", name: "Comando Geometría Turbo (VGT)", short: "Actuador VGT", unit: "%", category: "intake_boost", min: 0, max: 100, description: "Posición comandada al actuador electrónico de geometría variable.", decoder: decVgtPos, min_bytes: 3 },
     { id: "0110", pid: "0110", name: "Flujo Masa de Aire (MAF)", short: "MAF", unit: "g/s", category: "intake_boost", min: 0, max: 250, description: "Caudal de aire entrando por el filtro. Ralentí ~7-11 g/s.", decoder: decMaf, min_bytes: 2 },
-    { id: "012C", pid: "012C", name: "EGR Comandada", short: "EGR Cmd", unit: "%", category: "intake_boost", min: 0, max: 100, description: "Apertura ordenada a la válvula EGR tras armar la admisión.", decoder: decPct, min_bytes: 1 },
-    { id: "012D", pid: "012D", name: "Error de Posición EGR", short: "Error EGR", unit: "%", category: "intake_boost", min: -100, max: 100, warn_high: 15, warn_low: -15, description: "Desvío entre apertura EGR ordenada y real. Cercano a 0% indica montaje sano.", decoder: decEgrErr, min_bytes: 1 },
+    { id: "012C", pid: "012C", name: "EGR Comandada", short: "EGR Cmd", unit: "%", category: "intake_boost", min: 0, max: 100, description: "Porcentaje de apertura comandado a la válvula EGR.", decoder: decPct, min_bytes: 1 },
+    { id: "012D", pid: "012D", name: "Error de Posición EGR", short: "Error EGR", unit: "%", category: "intake_boost", min: -100, max: 100, warn_high: 15, warn_low: -15, description: "Desvío entre la apertura EGR comandada y la posición medida.", decoder: decEgrErr, min_bytes: 1 },
     { id: "0111", pid: "0111", name: "Posición Mariposa Admisión", short: "Mariposa", unit: "%", category: "intake_boost", min: 0, max: 100, description: "Apertura de la mariposa de admisión.", decoder: decPct, min_bytes: 1 },
     { id: "014C", pid: "014C", name: "Actuador Mariposa Comandado", short: "Cmd Mariposa", unit: "%", category: "intake_boost", min: 0, max: 100, description: "Orden enviada al cuerpo de mariposa en la admisión.", decoder: decPct, min_bytes: 1 },
 
@@ -108,7 +108,7 @@
     P0108: "Sensor MAP - Señal Alta",
     P0110: "Sensor Temperatura Aire Admisión (IAT) - Falla Circuito",
     P0112: "Sensor IAT - Señal Baja",
-    P0113: "Sensor IAT - Señal Alta (¿Desconectado tras rearmado?)",
+    P0113: "Sensor IAT - Señal Alta (circuito abierto o desconectado)",
     P0115: "Sensor Temperatura Refrigerante (ECT) - Falla Circuito",
     P0116: "Sensor ECT - Rango / Rendimiento",
     P0117: "Sensor ECT - Señal Baja (Temperatura muy alta o corto)",
@@ -117,7 +117,7 @@
     P0217: "Condición de Sobretemperatura del Motor",
     P0400: "Flujo EGR - Falla",
     P0401: "EGR - Flujo Insuficiente",
-    P0402: "EGR - Flujo Excesivo (¿Válvula quedó abierta?)",
+    P0402: "EGR - Flujo Excesivo",
     P0403: "Circuito Control Válvula EGR - Falla Eléctrica",
     P0404: "EGR - Rango / Rendimiento Control",
     P0405: "Sensor Posición EGR 'A' - Señal Baja",

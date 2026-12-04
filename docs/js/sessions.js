@@ -406,8 +406,19 @@ function captureCsvRow() {
   if (!activeRecording) return;
   const latest = activeTransport?.latest || {};
   const row = { Timestamp: new Date().toISOString() };
-  OBDCore.SENSOR_CATALOG.forEach((s) => {
-    row[s.id] = latest[s.id] ? latest[s.id].value : "";
+  const catalog = typeof getResolvedCatalog === "function" ? getResolvedCatalog() : OBDCore.SENSOR_CATALOG;
+  const seen = new Set();
+  catalog.forEach((s) => {
+    const id = s.id || s.signal_key;
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    row[id] = latest[id] ? latest[id].value : "";
+  });
+  Object.keys(latest).forEach((id) => {
+    if (!seen.has(id)) {
+      seen.add(id);
+      row[id] = latest[id] ? latest[id].value : "";
+    }
   });
   activeRecording.rows.push(row);
   const n = activeRecording.rows.length;

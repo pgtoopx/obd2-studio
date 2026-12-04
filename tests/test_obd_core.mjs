@@ -49,22 +49,22 @@ test("parseElmFrames reassembles interleaved 11-bit ISO-TP, 29-bit CAN, and ATH0
     "7E8 22 53 4F 44 32 32 30 31",
   ].join("\n");
 
-  const frames = OBDCore.parseElmFrames(interleaved);
-  const f7e8 = frames.find((f) => f.rx_id === "7E8");
-  const f7e9 = frames.find((f) => f.rx_id === "7E9");
+  const parsed = OBDCore.parseElmFrames(interleaved);
+  const f7e8 = parsed.frames.find((f) => f.rx_id === "7E8");
+  const f7e9 = parsed.frames.find((f) => f.rx_id === "7E9");
   assert.ok(f7e8);
   assert.ok(f7e9);
-  assert.equal(f7e8.data.slice(0, 3).join(" "), "49 02 01");
-  const vinChars = f7e8.data.slice(3, 20).map((h) => String.fromCharCode(parseInt(h, 16))).join("");
+  assert.equal(f7e8.payload.slice(0, 3).join(" "), "49 02 01");
+  const vinChars = f7e8.payload.slice(3, 20).map((h) => String.fromCharCode(parseInt(h, 16))).join("");
   assert.equal(vinChars, "KPA2022MUSSOD2201");
-  assert.equal(f7e9.data.join(" "), "7F 22 31");
+  assert.equal(f7e9.payload.join(" "), "7F 22 31");
 
-  const f29 = OBDCore.parseElmFrames("18DAF110 04 62 F1 90 41");
-  assert.equal(f29[0].rx_id, "18DAF110");
-  assert.equal(f29[0].data.join(" "), "62 F1 90 41");
+  const p29 = OBDCore.parseElmFrames("18DAF110 04 62 F1 90 41");
+  assert.equal(p29.frames[0].rx_id, "18DAF110");
+  assert.equal(p29.frames[0].payload.join(" "), "62 F1 90 41");
 
   const ath0 = OBDCore.parseElmFrames("00E\n0: 41 70 07 0D 80 0C\n1: A0 00 00 00 00 00 00");
-  assert.equal(ath0[0].data.slice(0, 6).join(" "), "41 70 07 0D 80 0C");
+  assert.equal(ath0.frames[0].payload.slice(0, 6).join(" "), "41 70 07 0D 80 0C");
 });
 
 test("decodeSignal matches all SENSOR_CATALOG decoders and supports bitfields/endianness/enums", () => {
@@ -149,20 +149,22 @@ test("UDS, Readiness, Mode 06, and Mode 09 decoders handle standard responses", 
   const dtcRes = OBDCore.decodeUdsDtcs(["59", "02", "FF", "02", "99", "00", "2F"]);
   assert.equal(dtcRes.ok, true);
   assert.equal(dtcRes.dtcs[0].code, "P0299");
-  assert.equal(dtcRes.dtcs[0].flags.confirmed, true);
+  assert.equal(dtcRes.dtcs[0].status_flags.confirmed, true);
 
   const snap = OBDCore.decodeUdsSnapshot([
     "59", "04", "02", "99", "00", "2F", "01", "02", "F4", "0C", "0C", "80", "F4", "05", "82",
   ]);
   assert.equal(snap.ok, true);
-  assert.equal(snap.records[0].dids.find((d) => d.did === "F40C").value, 800);
-  assert.equal(snap.records[0].dids.find((d) => d.did === "F405").value, 90);
+  assert.equal(snap.records[0].items.find((d) => d.did === "F40C").value, 800);
+  assert.equal(snap.records[0].items.find((d) => d.did === "F405").value, 90);
 
   const ext = OBDCore.decodeUdsExtendedData([
     "59", "06", "02", "99", "00", "2F", "01", "03", "02", "05",
   ]);
   assert.equal(ext.ok, true);
-  assert.equal(ext.records[0].occurrences, 3);
+  assert.equal(ext.records[0].record_number, "01");
+  assert.equal(ext.records[0].bytes[0], 3);
+  assert.equal(ext.records[0].data_hex, "03 02 05");
 
   const spark = OBDCore.decodeImReadiness(["41", "01", "82", "07", "65", "00"]);
   assert.equal(spark.ok, true);
@@ -175,7 +177,7 @@ test("UDS, Readiness, Mode 06, and Mode 09 decoders handle standard responses", 
 
   const m06 = OBDCore.decodeMode06Results(["46", "01", "01", "05", "00", "32", "00", "10", "00", "64"]);
   assert.equal(m06.ok, true);
-  assert.equal(m06.tests[0].passed, true);
+  assert.equal(m06.results[0].passed, true);
 
   const cvn = OBDCore.decodeMode09Cvn(["49", "06", "01", "12", "34", "AB", "CD"]);
   assert.equal(cvn.ok, true);
@@ -205,7 +207,7 @@ test("resolveDpfConfig, DpfRegenMonitor, and matchVehicleProfile behave universa
     { configs: { dpf: cfg } },
     { "2211AA": { value: 605 }, "017A": { value: 14 }, "018C": { value: 42 } },
   );
-  assert.equal(active.state, "ACTIVE");
+  assert.equal(active.state, "REGENERATING");
   assert.equal(active.isRegenerating, true);
 
   const profiles = [
@@ -227,4 +229,18 @@ test("resolveDpfConfig, DpfRegenMonitor, and matchVehicleProfile behave universa
     OBDCore.matchVehicleProfile(profiles, { vin: null, fuelTypeCode: null, ignitionType: null }).slug,
     "generic_obd2",
   );
+});
+
+test("catalog.json carries universal active vehicle and declarative family configs", () => {
+  const catalogJson = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, "docs", "profiles", "catalog.json"), "utf8"),
+  );
+  assert.equal(catalogJson.active_vehicle_slug, "generic_obd2");
+  assert.ok(Array.isArray(catalogJson.vehicles.generic_obd2.configs.default_watch_ids));
+  assert.ok(Array.isArray(catalogJson.vehicles.generic_obd2.configs.checklists));
+  assert.equal(catalogJson.vehicles.generic_obd2.configs.dpf, undefined);
+  assert.equal(catalogJson.vehicles.generic_gasoline.configs.dpf, undefined);
+  assert.ok(catalogJson.vehicles.generic_gasoline.configs.default_watch_ids.includes("0106"));
+  assert.equal(catalogJson.vehicles.generic_diesel.configs.dpf.temp_regen_active, 550);
+  assert.equal(catalogJson.vehicles.ssangyong_musso_2022_d22dtr.configs.dpf.temp_regen_active, 560);
 });

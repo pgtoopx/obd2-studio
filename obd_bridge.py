@@ -1698,7 +1698,7 @@ class OBDBridge:
             short = (sig_def or {}).get("short_name") or (cat_meta or {}).get("short") or sid
             unit = (sig_def or cat_meta).get("unit") or ""
             queries.append((f"02{q_pid}00", q_pid, sid, name, short, unit, sig_def, cat_meta))
-            if len(queries) >= 10:
+            if len(queries) >= 12:
                 break
         return queries
 
