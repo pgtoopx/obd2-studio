@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated_at": "2026-12-02T13:41:55.843955+00:00",
+  "generated_at": "2026-12-04T05:07:41.022679+00:00",
   "active_vehicle_slug": "ssangyong_musso_2022_d22dtr",
   "categories": [
     {
@@ -1941,9 +1941,9 @@
         "custom_views": [
           {
             "id": "cooling_bleed",
-            "name": "Purgado Refrigerante & Térmico",
+            "name": "Térmico Diésel & EGR",
             "icon": "🌡️",
-            "description": "Control estricto tras vaciar coolant y armar enfriador EGR",
+            "description": "Refrigerante, aceite, gases EGR y tiempo de funcionamiento",
             "widgets": [
               {
                 "sensor_id": "0105",
@@ -1973,9 +1973,9 @@
           },
           {
             "id": "intake_leak",
-            "name": "Hermeticidad Admisión & Turbo",
+            "name": "Admisión, Turbo VGT & DPF",
             "icon": "🌀",
-            "description": "Verifica fugas en juntas, abrazaderas de intercooler y respuesta EGR/MAP",
+            "description": "Presión de sobrealimentación, EGR, caudal MAF y carga de DPF",
             "widgets": [
               {
                 "sensor_id": "010B",
@@ -1998,20 +1998,92 @@
                 "type": "gauge"
               },
               {
-                "sensor_id": "012C",
+                "sensor_id": "017A",
                 "type": "card"
               },
               {
-                "sensor_id": "0177",
+                "sensor_id": "017C_IN",
                 "type": "card"
               },
               {
-                "sensor_id": "010F",
+                "sensor_id": "018C",
                 "type": "card"
               }
             ]
           }
-        ]
+        ],
+        "default_watch_ids": [
+          "0105",
+          "0167",
+          "015C",
+          "016B",
+          "010F",
+          "0177",
+          "0146",
+          "010B",
+          "0133",
+          "0170_CMD",
+          "0170_ACT",
+          "0171",
+          "0110",
+          "012C",
+          "012D",
+          "0111",
+          "010C",
+          "0123",
+          "0149",
+          "ATRV",
+          "0142",
+          "012F",
+          "011F",
+          "010D",
+          "0104",
+          "017A",
+          "017C_IN",
+          "017C_OUT",
+          "018C",
+          "0178"
+        ],
+        "checklists": [
+          {
+            "id": "dsl_1",
+            "text": "Verificar nivel de refrigerante, apertura de termostato (~82-88°C) y ausencia de fugas"
+          },
+          {
+            "id": "dsl_2",
+            "text": "Revisar ajuste de abrazaderas de admisión, turbo e intercooler"
+          },
+          {
+            "id": "dsl_3",
+            "text": "Confirmar presión MAP ≈ Barométrica (~100 kPa) antes de dar arranque"
+          },
+          {
+            "id": "dsl_4",
+            "text": "Verificar seguimiento Boost Comandado vs Actual y posición de actuador EGR/VGT"
+          },
+          {
+            "id": "dsl_5",
+            "text": "Comprobar contrapresión diferencial DPF (< 15 mbar en ralentí) y nivel de hollín"
+          }
+        ],
+        "dpf": {
+          "egt_sensor_ids": [
+            "017C_IN",
+            "017C_OUT",
+            "0178"
+          ],
+          "dp_sensor_id": "017A",
+          "soot_sensor_id": "018C",
+          "soot_pid": "018C",
+          "temp_preheat": 450,
+          "temp_regen_active": 550,
+          "regen_temp_min_c": 550,
+          "temp_critical": 750,
+          "dp_idle_warn": 20,
+          "dp_load_warn": 80,
+          "soot_warn_pct": 50,
+          "soot_crit_pct": 80
+        }
       },
       "configs_meta": [
         {
@@ -2019,9 +2091,9 @@
           "value": [
             {
               "id": "cooling_bleed",
-              "name": "Purgado Refrigerante & Térmico",
+              "name": "Térmico Diésel & EGR",
               "icon": "🌡️",
-              "description": "Control estricto tras vaciar coolant y armar enfriador EGR",
+              "description": "Refrigerante, aceite, gases EGR y tiempo de funcionamiento",
               "widgets": [
                 {
                   "sensor_id": "0105",
@@ -2051,9 +2123,9 @@
             },
             {
               "id": "intake_leak",
-              "name": "Hermeticidad Admisión & Turbo",
+              "name": "Admisión, Turbo VGT & DPF",
               "icon": "🌀",
-              "description": "Verifica fugas en juntas, abrazaderas de intercooler y respuesta EGR/MAP",
+              "description": "Presión de sobrealimentación, EGR, caudal MAF y carga de DPF",
               "widgets": [
                 {
                   "sensor_id": "010B",
@@ -2076,22 +2148,109 @@
                   "type": "gauge"
                 },
                 {
-                  "sensor_id": "012C",
+                  "sensor_id": "017A",
                   "type": "card"
                 },
                 {
-                  "sensor_id": "0177",
+                  "sensor_id": "017C_IN",
                   "type": "card"
                 },
                 {
-                  "sensor_id": "010F",
+                  "sensor_id": "018C",
                   "type": "card"
                 }
               ]
             }
           ],
-          "updated_at": "2026-11-30T05:34:24.187892+00:00",
-          "inherited_from": "generic_obd2"
+          "updated_at": "2026-12-03T05:12:35.537109+00:00",
+          "inherited_from": "generic_diesel"
+        },
+        {
+          "config_key": "default_watch_ids",
+          "value": [
+            "0105",
+            "0167",
+            "015C",
+            "016B",
+            "010F",
+            "0177",
+            "0146",
+            "010B",
+            "0133",
+            "0170_CMD",
+            "0170_ACT",
+            "0171",
+            "0110",
+            "012C",
+            "012D",
+            "0111",
+            "010C",
+            "0123",
+            "0149",
+            "ATRV",
+            "0142",
+            "012F",
+            "011F",
+            "010D",
+            "0104",
+            "017A",
+            "017C_IN",
+            "017C_OUT",
+            "018C",
+            "0178"
+          ],
+          "updated_at": "2026-12-03T05:12:35.537109+00:00",
+          "inherited_from": "generic_diesel"
+        },
+        {
+          "config_key": "checklists",
+          "value": [
+            {
+              "id": "dsl_1",
+              "text": "Verificar nivel de refrigerante, apertura de termostato (~82-88°C) y ausencia de fugas"
+            },
+            {
+              "id": "dsl_2",
+              "text": "Revisar ajuste de abrazaderas de admisión, turbo e intercooler"
+            },
+            {
+              "id": "dsl_3",
+              "text": "Confirmar presión MAP ≈ Barométrica (~100 kPa) antes de dar arranque"
+            },
+            {
+              "id": "dsl_4",
+              "text": "Verificar seguimiento Boost Comandado vs Actual y posición de actuador EGR/VGT"
+            },
+            {
+              "id": "dsl_5",
+              "text": "Comprobar contrapresión diferencial DPF (< 15 mbar en ralentí) y nivel de hollín"
+            }
+          ],
+          "updated_at": "2026-12-03T05:12:35.537109+00:00",
+          "inherited_from": "generic_diesel"
+        },
+        {
+          "config_key": "dpf",
+          "value": {
+            "egt_sensor_ids": [
+              "017C_IN",
+              "017C_OUT",
+              "0178"
+            ],
+            "dp_sensor_id": "017A",
+            "soot_sensor_id": "018C",
+            "soot_pid": "018C",
+            "temp_preheat": 450,
+            "temp_regen_active": 550,
+            "regen_temp_min_c": 550,
+            "temp_critical": 750,
+            "dp_idle_warn": 20,
+            "dp_load_warn": 80,
+            "soot_warn_pct": 50,
+            "soot_crit_pct": 80
+          },
+          "updated_at": "2026-12-03T05:12:35.537109+00:00",
+          "inherited_from": "generic_diesel"
         }
       ]
     },
@@ -4136,25 +4295,57 @@
       "configs": {
         "custom_views": [
           {
-            "id": "cooling_bleed",
-            "name": "Purgado Refrigerante & Térmico",
+            "id": "fuel_trims_o2",
+            "name": "Mezcla, Trims y Sondas O2",
+            "icon": "⛽",
+            "description": "Correcciones STFT/LTFT, sondas lambda y avance de encendido",
+            "widgets": [
+              {
+                "sensor_id": "0106",
+                "type": "chart"
+              },
+              {
+                "sensor_id": "0107",
+                "type": "chart"
+              },
+              {
+                "sensor_id": "0124",
+                "type": "gauge"
+              },
+              {
+                "sensor_id": "0114",
+                "type": "gauge"
+              },
+              {
+                "sensor_id": "010E",
+                "type": "card"
+              },
+              {
+                "sensor_id": "0103",
+                "type": "card"
+              }
+            ]
+          },
+          {
+            "id": "thermal_summary",
+            "name": "Control Térmico y Motor",
             "icon": "🌡️",
-            "description": "Control estricto tras vaciar coolant y armar enfriador EGR",
+            "description": "Supervisión de refrigerante, aire de admisión, RPM y voltaje del sistema",
             "widgets": [
               {
                 "sensor_id": "0105",
                 "type": "chart"
               },
               {
-                "sensor_id": "0167",
-                "type": "gauge"
-              },
-              {
-                "sensor_id": "016B",
+                "sensor_id": "010C",
                 "type": "chart"
               },
               {
-                "sensor_id": "015C",
+                "sensor_id": "010F",
+                "type": "gauge"
+              },
+              {
+                "sensor_id": "0142",
                 "type": "gauge"
               },
               {
@@ -4162,50 +4353,78 @@
                 "type": "card"
               },
               {
-                "sensor_id": "010C",
+                "sensor_id": "0104",
                 "type": "card"
               }
             ]
           },
           {
-            "id": "intake_leak",
-            "name": "Hermeticidad Admisión & Turbo",
+            "id": "intake_load",
+            "name": "Admisión, Carga y Flujo",
             "icon": "🌀",
-            "description": "Verifica fugas en juntas, abrazaderas de intercooler y respuesta EGR/MAP",
+            "description": "Presión absoluta (MAP), flujo MAF, acelerador y presión barométrica",
             "widgets": [
               {
                 "sensor_id": "010B",
                 "type": "chart"
               },
               {
-                "sensor_id": "0170_CMD",
-                "type": "chart"
-              },
-              {
-                "sensor_id": "0170_ACT",
-                "type": "chart"
-              },
-              {
                 "sensor_id": "0110",
+                "type": "chart"
+              },
+              {
+                "sensor_id": "0111",
                 "type": "gauge"
               },
               {
-                "sensor_id": "012D",
+                "sensor_id": "0104",
                 "type": "gauge"
               },
               {
-                "sensor_id": "012C",
+                "sensor_id": "0133",
                 "type": "card"
               },
               {
-                "sensor_id": "0177",
-                "type": "card"
-              },
-              {
-                "sensor_id": "010F",
+                "sensor_id": "010D",
                 "type": "card"
               }
             ]
+          }
+        ],
+        "default_watch_ids": [
+          "0103",
+          "0105",
+          "010C",
+          "0104",
+          "0106",
+          "0107",
+          "010E",
+          "0114",
+          "0124",
+          "010B",
+          "0110",
+          "0111",
+          "010F",
+          "012F",
+          "0142",
+          "ATRV"
+        ],
+        "checklists": [
+          {
+            "id": "gas_1",
+            "text": "Confirmar paso a lazo cerrado (Closed Loop en PID 0103) tras calentar el motor"
+          },
+          {
+            "id": "gas_2",
+            "text": "Verificar trims STFT/LTFT dentro de ±10% en ralentí y carga parcial"
+          },
+          {
+            "id": "gas_3",
+            "text": "Comprobar oscilación de sonda O2 B1S1 (0.1-0.9V) o Lambda ≈ 1.00"
+          },
+          {
+            "id": "gas_4",
+            "text": "Revisar estanqueidad de admisión y respuesta de mariposa/MAF"
           }
         ]
       },
@@ -4214,25 +4433,57 @@
           "config_key": "custom_views",
           "value": [
             {
-              "id": "cooling_bleed",
-              "name": "Purgado Refrigerante & Térmico",
+              "id": "fuel_trims_o2",
+              "name": "Mezcla, Trims y Sondas O2",
+              "icon": "⛽",
+              "description": "Correcciones STFT/LTFT, sondas lambda y avance de encendido",
+              "widgets": [
+                {
+                  "sensor_id": "0106",
+                  "type": "chart"
+                },
+                {
+                  "sensor_id": "0107",
+                  "type": "chart"
+                },
+                {
+                  "sensor_id": "0124",
+                  "type": "gauge"
+                },
+                {
+                  "sensor_id": "0114",
+                  "type": "gauge"
+                },
+                {
+                  "sensor_id": "010E",
+                  "type": "card"
+                },
+                {
+                  "sensor_id": "0103",
+                  "type": "card"
+                }
+              ]
+            },
+            {
+              "id": "thermal_summary",
+              "name": "Control Térmico y Motor",
               "icon": "🌡️",
-              "description": "Control estricto tras vaciar coolant y armar enfriador EGR",
+              "description": "Supervisión de refrigerante, aire de admisión, RPM y voltaje del sistema",
               "widgets": [
                 {
                   "sensor_id": "0105",
                   "type": "chart"
                 },
                 {
-                  "sensor_id": "0167",
-                  "type": "gauge"
-                },
-                {
-                  "sensor_id": "016B",
+                  "sensor_id": "010C",
                   "type": "chart"
                 },
                 {
-                  "sensor_id": "015C",
+                  "sensor_id": "010F",
+                  "type": "gauge"
+                },
+                {
+                  "sensor_id": "0142",
                   "type": "gauge"
                 },
                 {
@@ -4240,54 +4491,92 @@
                   "type": "card"
                 },
                 {
-                  "sensor_id": "010C",
+                  "sensor_id": "0104",
                   "type": "card"
                 }
               ]
             },
             {
-              "id": "intake_leak",
-              "name": "Hermeticidad Admisión & Turbo",
+              "id": "intake_load",
+              "name": "Admisión, Carga y Flujo",
               "icon": "🌀",
-              "description": "Verifica fugas en juntas, abrazaderas de intercooler y respuesta EGR/MAP",
+              "description": "Presión absoluta (MAP), flujo MAF, acelerador y presión barométrica",
               "widgets": [
                 {
                   "sensor_id": "010B",
                   "type": "chart"
                 },
                 {
-                  "sensor_id": "0170_CMD",
-                  "type": "chart"
-                },
-                {
-                  "sensor_id": "0170_ACT",
-                  "type": "chart"
-                },
-                {
                   "sensor_id": "0110",
+                  "type": "chart"
+                },
+                {
+                  "sensor_id": "0111",
                   "type": "gauge"
                 },
                 {
-                  "sensor_id": "012D",
+                  "sensor_id": "0104",
                   "type": "gauge"
                 },
                 {
-                  "sensor_id": "012C",
+                  "sensor_id": "0133",
                   "type": "card"
                 },
                 {
-                  "sensor_id": "0177",
-                  "type": "card"
-                },
-                {
-                  "sensor_id": "010F",
+                  "sensor_id": "010D",
                   "type": "card"
                 }
               ]
             }
           ],
-          "updated_at": "2026-11-30T05:34:24.187892+00:00",
-          "inherited_from": "generic_obd2"
+          "updated_at": "2026-12-03T05:12:35.537109+00:00",
+          "inherited_from": "generic_gasoline"
+        },
+        {
+          "config_key": "default_watch_ids",
+          "value": [
+            "0103",
+            "0105",
+            "010C",
+            "0104",
+            "0106",
+            "0107",
+            "010E",
+            "0114",
+            "0124",
+            "010B",
+            "0110",
+            "0111",
+            "010F",
+            "012F",
+            "0142",
+            "ATRV"
+          ],
+          "updated_at": "2026-12-03T05:12:35.537109+00:00",
+          "inherited_from": "generic_gasoline"
+        },
+        {
+          "config_key": "checklists",
+          "value": [
+            {
+              "id": "gas_1",
+              "text": "Confirmar paso a lazo cerrado (Closed Loop en PID 0103) tras calentar el motor"
+            },
+            {
+              "id": "gas_2",
+              "text": "Verificar trims STFT/LTFT dentro de ±10% en ralentí y carga parcial"
+            },
+            {
+              "id": "gas_3",
+              "text": "Comprobar oscilación de sonda O2 B1S1 (0.1-0.9V) o Lambda ≈ 1.00"
+            },
+            {
+              "id": "gas_4",
+              "text": "Revisar estanqueidad de admisión y respuesta de mariposa/MAF"
+            }
+          ],
+          "updated_at": "2026-12-03T05:12:35.537109+00:00",
+          "inherited_from": "generic_gasoline"
         }
       ]
     },
@@ -6064,6 +6353,44 @@
               }
             ]
           }
+        ],
+        "default_watch_ids": [
+          "0105",
+          "010C",
+          "010D",
+          "0104",
+          "010B",
+          "010F",
+          "0110",
+          "0111",
+          "012F",
+          "0142",
+          "011F",
+          "0133",
+          "0151",
+          "ATRV"
+        ],
+        "checklists": [
+          {
+            "id": "gen_1",
+            "text": "Verificar voltaje de batería en reposo (>= 12.2V) y en carga (~13.8-14.5V)"
+          },
+          {
+            "id": "gen_2",
+            "text": "Confirmar presión MAP ≈ Barométrica (~100 kPa) con motor apagado en contacto (KOEO)"
+          },
+          {
+            "id": "gen_3",
+            "text": "Verificar ascenso progresivo de ECT hasta temperatura de régimen (~85-95°C)"
+          },
+          {
+            "id": "gen_4",
+            "text": "Confirmar estabilidad de ralentí y ausencia de DTCs pendientes o confirmados"
+          },
+          {
+            "id": "gen_5",
+            "text": "Validar monitores de disponibilidad I/M completados tras ciclo de manejo"
+          }
         ]
       },
       "configs_meta": [
@@ -6144,6 +6471,54 @@
             }
           ],
           "updated_at": "2026-11-30T05:34:24.187892+00:00",
+          "inherited_from": "generic_obd2"
+        },
+        {
+          "config_key": "default_watch_ids",
+          "value": [
+            "0105",
+            "010C",
+            "010D",
+            "0104",
+            "010B",
+            "010F",
+            "0110",
+            "0111",
+            "012F",
+            "0142",
+            "011F",
+            "0133",
+            "0151",
+            "ATRV"
+          ],
+          "updated_at": "2026-12-03T05:12:35.537109+00:00",
+          "inherited_from": "generic_obd2"
+        },
+        {
+          "config_key": "checklists",
+          "value": [
+            {
+              "id": "gen_1",
+              "text": "Verificar voltaje de batería en reposo (>= 12.2V) y en carga (~13.8-14.5V)"
+            },
+            {
+              "id": "gen_2",
+              "text": "Confirmar presión MAP ≈ Barométrica (~100 kPa) con motor apagado en contacto (KOEO)"
+            },
+            {
+              "id": "gen_3",
+              "text": "Verificar ascenso progresivo de ECT hasta temperatura de régimen (~85-95°C)"
+            },
+            {
+              "id": "gen_4",
+              "text": "Confirmar estabilidad de ralentí y ausencia de DTCs pendientes o confirmados"
+            },
+            {
+              "id": "gen_5",
+              "text": "Validar monitores de disponibilidad I/M completados tras ciclo de manejo"
+            }
+          ],
+          "updated_at": "2026-12-03T05:12:35.537109+00:00",
           "inherited_from": "generic_obd2"
         }
       ]
@@ -7920,6 +8295,44 @@
               }
             ]
           }
+        ],
+        "default_watch_ids": [
+          "0105",
+          "010C",
+          "010D",
+          "0104",
+          "010B",
+          "010F",
+          "0110",
+          "0111",
+          "012F",
+          "0142",
+          "011F",
+          "0133",
+          "0151",
+          "ATRV"
+        ],
+        "checklists": [
+          {
+            "id": "gen_1",
+            "text": "Verificar voltaje de batería en reposo (>= 12.2V) y en carga (~13.8-14.5V)"
+          },
+          {
+            "id": "gen_2",
+            "text": "Confirmar presión MAP ≈ Barométrica (~100 kPa) con motor apagado en contacto (KOEO)"
+          },
+          {
+            "id": "gen_3",
+            "text": "Verificar ascenso progresivo de ECT hasta temperatura de régimen (~85-95°C)"
+          },
+          {
+            "id": "gen_4",
+            "text": "Confirmar estabilidad de ralentí y ausencia de DTCs pendientes o confirmados"
+          },
+          {
+            "id": "gen_5",
+            "text": "Validar monitores de disponibilidad I/M completados tras ciclo de manejo"
+          }
         ]
       },
       "configs_meta": [
@@ -8000,6 +8413,54 @@
             }
           ],
           "updated_at": "2026-11-30T05:34:24.187892+00:00",
+          "inherited_from": "generic_obd2"
+        },
+        {
+          "config_key": "default_watch_ids",
+          "value": [
+            "0105",
+            "010C",
+            "010D",
+            "0104",
+            "010B",
+            "010F",
+            "0110",
+            "0111",
+            "012F",
+            "0142",
+            "011F",
+            "0133",
+            "0151",
+            "ATRV"
+          ],
+          "updated_at": "2026-12-03T05:12:35.537109+00:00",
+          "inherited_from": "generic_obd2"
+        },
+        {
+          "config_key": "checklists",
+          "value": [
+            {
+              "id": "gen_1",
+              "text": "Verificar voltaje de batería en reposo (>= 12.2V) y en carga (~13.8-14.5V)"
+            },
+            {
+              "id": "gen_2",
+              "text": "Confirmar presión MAP ≈ Barométrica (~100 kPa) con motor apagado en contacto (KOEO)"
+            },
+            {
+              "id": "gen_3",
+              "text": "Verificar ascenso progresivo de ECT hasta temperatura de régimen (~85-95°C)"
+            },
+            {
+              "id": "gen_4",
+              "text": "Confirmar estabilidad de ralentí y ausencia de DTCs pendientes o confirmados"
+            },
+            {
+              "id": "gen_5",
+              "text": "Validar monitores de disponibilidad I/M completados tras ciclo de manejo"
+            }
+          ],
+          "updated_at": "2026-12-03T05:12:35.537109+00:00",
           "inherited_from": "generic_obd2"
         }
       ]
@@ -10224,7 +10685,79 @@
               }
             ]
           }
-        ]
+        ],
+        "default_watch_ids": [
+          "0105",
+          "0167",
+          "015C",
+          "016B",
+          "010F",
+          "0177",
+          "0146",
+          "010B",
+          "0133",
+          "0170_CMD",
+          "0170_ACT",
+          "0171",
+          "0110",
+          "012C",
+          "012D",
+          "0111",
+          "010C",
+          "0123",
+          "0149",
+          "ATRV",
+          "0142",
+          "012F",
+          "011F",
+          "010D",
+          "0104",
+          "017A",
+          "017C_IN",
+          "017C_OUT",
+          "018C",
+          "0178"
+        ],
+        "checklists": [
+          {
+            "id": "dsl_1",
+            "text": "Verificar nivel de refrigerante, apertura de termostato (~82-88°C) y ausencia de fugas"
+          },
+          {
+            "id": "dsl_2",
+            "text": "Revisar ajuste de abrazaderas de admisión, turbo e intercooler"
+          },
+          {
+            "id": "dsl_3",
+            "text": "Confirmar presión MAP ≈ Barométrica (~100 kPa) antes de dar arranque"
+          },
+          {
+            "id": "dsl_4",
+            "text": "Verificar seguimiento Boost Comandado vs Actual y posición de actuador EGR/VGT"
+          },
+          {
+            "id": "dsl_5",
+            "text": "Comprobar contrapresión diferencial DPF (< 15 mbar en ralentí) y nivel de hollín"
+          }
+        ],
+        "dpf": {
+          "egt_sensor_ids": [
+            "017C_IN",
+            "017C_OUT",
+            "0178"
+          ],
+          "dp_sensor_id": "017A",
+          "soot_sensor_id": "018C",
+          "soot_pid": "018C",
+          "temp_preheat": 450,
+          "temp_regen_active": 560,
+          "regen_temp_min_c": 560,
+          "temp_critical": 760,
+          "dp_idle_warn": 18,
+          "dp_load_warn": 75,
+          "soot_warn_pct": 50,
+          "soot_crit_pct": 80
+        }
       },
       "configs_meta": [
         {
@@ -10304,6 +10837,93 @@
             }
           ],
           "updated_at": "2026-11-30T05:34:24.187892+00:00",
+          "inherited_from": "ssangyong_musso_2022_d22dtr"
+        },
+        {
+          "config_key": "default_watch_ids",
+          "value": [
+            "0105",
+            "0167",
+            "015C",
+            "016B",
+            "010F",
+            "0177",
+            "0146",
+            "010B",
+            "0133",
+            "0170_CMD",
+            "0170_ACT",
+            "0171",
+            "0110",
+            "012C",
+            "012D",
+            "0111",
+            "010C",
+            "0123",
+            "0149",
+            "ATRV",
+            "0142",
+            "012F",
+            "011F",
+            "010D",
+            "0104",
+            "017A",
+            "017C_IN",
+            "017C_OUT",
+            "018C",
+            "0178"
+          ],
+          "updated_at": "2026-12-03T05:12:35.537109+00:00",
+          "inherited_from": "generic_diesel"
+        },
+        {
+          "config_key": "checklists",
+          "value": [
+            {
+              "id": "dsl_1",
+              "text": "Verificar nivel de refrigerante, apertura de termostato (~82-88°C) y ausencia de fugas"
+            },
+            {
+              "id": "dsl_2",
+              "text": "Revisar ajuste de abrazaderas de admisión, turbo e intercooler"
+            },
+            {
+              "id": "dsl_3",
+              "text": "Confirmar presión MAP ≈ Barométrica (~100 kPa) antes de dar arranque"
+            },
+            {
+              "id": "dsl_4",
+              "text": "Verificar seguimiento Boost Comandado vs Actual y posición de actuador EGR/VGT"
+            },
+            {
+              "id": "dsl_5",
+              "text": "Comprobar contrapresión diferencial DPF (< 15 mbar en ralentí) y nivel de hollín"
+            }
+          ],
+          "updated_at": "2026-12-03T05:12:35.537109+00:00",
+          "inherited_from": "generic_diesel"
+        },
+        {
+          "config_key": "dpf",
+          "value": {
+            "egt_sensor_ids": [
+              "017C_IN",
+              "017C_OUT",
+              "0178"
+            ],
+            "dp_sensor_id": "017A",
+            "soot_sensor_id": "018C",
+            "soot_pid": "018C",
+            "temp_preheat": 450,
+            "temp_regen_active": 560,
+            "regen_temp_min_c": 560,
+            "temp_critical": 760,
+            "dp_idle_warn": 18,
+            "dp_load_warn": 75,
+            "soot_warn_pct": 50,
+            "soot_crit_pct": 80
+          },
+          "updated_at": "2026-12-03T05:12:35.537109+00:00",
           "inherited_from": "ssangyong_musso_2022_d22dtr"
         }
       ]

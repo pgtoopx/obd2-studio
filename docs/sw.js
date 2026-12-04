@@ -1,14 +1,25 @@
-const CACHE_NAME = "obd2-studio-v13";
+const CACHE_NAME = "obd2-studio-v14";
 const LOCAL_ASSETS = [
   "./",
   "./index.html",
   "./manifest.json",
   "./icon.svg",
+  "./css/app.css",
   "./profiles/catalog.json",
   "./downloads/obd2-wifi-bridge.py",
   "./js/obd-core.js",
   "./js/storage.js",
   "./js/transports.js",
+  "./js/state.js",
+  "./js/dialogs.js",
+  "./js/charts.js",
+  "./js/connections.js",
+  "./js/live-monitor.js",
+  "./js/ecu-scanner.js",
+  "./js/catalog-views.js",
+  "./js/terminal.js",
+  "./js/sessions.js",
+  "./js/settings.js",
   "./js/app.js",
 ];
 const EXTERNAL_ASSETS = [

@@ -17,7 +17,12 @@ from urllib.request import Request, urlopen
 
 from db import StudioDB
 from obd_bridge import OBDBridge
-from pid_catalog import CATALOG_BY_ID, SENSOR_CATALOG, extract_data_bytes
+from pid_catalog import (
+    ALL_SAE_CATALOG,
+    CATALOG_BY_ID,
+    SENSOR_CATALOG,
+    extract_data_bytes,
+)
 from protocol_engine import (
     BUS_PROTOCOLS,
     ISO14229_IDENT_DIDS,
@@ -120,6 +125,40 @@ class TestDecoderParity(unittest.TestCase):
                 continue
 
             vectors = sample_vectors[sid]
+            for vec in vectors:
+                expected = cat_item["decoder"](vec)
+                actual = decode_signal(sig_def, vec)
+                self.assertEqual(
+                    actual,
+                    expected,
+                    msg=f"Paridad fallida en {sid} con bytes {vec}: {actual} != {expected}",
+                )
+
+    def test_extra_universal_and_gasoline_sae_decoders_parity(self):
+        self.assertEqual(len(ALL_SAE_CATALOG), 52)
+        gasoline_profile = self.db.resolve_vehicle_profile("generic_gasoline")
+        gas_by_key = {s["signal_key"]: s for s in gasoline_profile["signals"]}
+
+        extra_vectors = {
+            "0103": [["02", "00"], ["04", "01"]],
+            "0130": [["19"]],
+            "014D": [["00", "2A"]],
+            "014E": [["01", "00"]],
+            "0151": [["01"], ["04"]],
+            "0106": [["80"], ["8A"], ["74"]],
+            "0107": [["80"], ["88"]],
+            "0108": [["7A"]],
+            "0109": [["82"]],
+            "010E": [["80"], ["98"]],
+            "0114": [["5A"]],
+            "0115": [["3C"]],
+            "0124": [["80", "00"], ["7A", "E1"]],
+            "0134": [["80", "00"]],
+        }
+        all_by_id = {item["id"]: item for item in ALL_SAE_CATALOG}
+        for sid, vectors in extra_vectors.items():
+            cat_item = all_by_id[sid]
+            sig_def = gas_by_key[sid]
             for vec in vectors:
                 expected = cat_item["decoder"](vec)
                 actual = decode_signal(sig_def, vec)
@@ -549,7 +588,7 @@ class TestHTTPServerEndpoints(unittest.TestCase):
         # 2. Vehicles CRUD + Clone + Modules + Signals + Functions + Configs
         st, vlist = _http_json(f"{self.base_url}/api/vehicles")
         self.assertEqual(st, 200)
-        self.assertEqual(vlist["active_slug"], "ssangyong_musso_2022_d22dtr")
+        self.assertEqual(vlist["active_slug"], "generic_obd2")
 
         st, created = _http_json(
             f"{self.base_url}/api/vehicles",
@@ -2307,6 +2346,126 @@ class TestSettingsMaintainersBackendCRUD(unittest.TestCase):
         # Cleanup vehicle
         st, _ = _http_json(f"{self.base_url}/api/vehicles/maint_http_veh", method="DELETE")
         self.assertEqual(st, 200)
+
+
+class TestUniversalizationBaseline(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp.name, "univ.db")
+        self.db = StudioDB(db_path=self.db_path)
+        self.db.seed_defaults(custom_views_path=os.path.join(self.tmp.name, "no_views.json"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_universal_defaults_and_declarative_configs_inheritance(self):
+        self.assertEqual(self.db.get_active_vehicle_slug(), "generic_obd2")
+        for c in self.db.list_connections():
+            self.assertIsNone(c.get("vehicle_slug"))
+
+        obd2 = self.db.resolve_vehicle_profile("generic_obd2")
+        gas = self.db.resolve_vehicle_profile("generic_gasoline")
+        dsl = self.db.resolve_vehicle_profile("generic_diesel")
+        musso = self.db.resolve_vehicle_profile("ssangyong_musso_2022_d22dtr")
+
+        self.assertIn("default_watch_ids", obd2["configs"])
+        self.assertIn("checklists", obd2["configs"])
+        self.assertIn("custom_views", obd2["configs"])
+        self.assertNotIn("dpf", obd2["configs"])
+        self.assertNotIn("dpf", gas["configs"])
+        self.assertIn("0106", gas["configs"]["default_watch_ids"])
+        self.assertIn("dpf", dsl["configs"])
+        self.assertEqual(dsl["configs"]["dpf"]["temp_regen_active"], 550)
+        self.assertEqual(musso["configs"]["dpf"]["temp_regen_active"], 560)
+        self.assertIn("017A", musso["configs"]["default_watch_ids"])
+
+    def test_bridge_auto_protocol_discovery_freeze_frame_koeo_and_csv_name(self):
+        import obd_bridge as obd_bridge_mod
+
+        bridge = OBDBridge(db=self.db)
+        self.assertEqual(bridge._resolve_initial_bus_protocol(), "ATSP0")
+
+        bridge.set_vehicle("generic_kwp2000")
+        self.assertEqual(bridge._resolve_initial_bus_protocol(), "ATSP5")
+
+        bridge.set_vehicle("generic_gasoline")
+        self.assertEqual(bridge._resolve_initial_bus_protocol(), "ATSP0")
+        bridge.mode = "live"
+        bridge.sock = object()
+
+        sent = []
+
+        def fake_raw(cmd, delay=0.05):
+            c = cmd.strip().upper()
+            sent.append(c)
+            if c == "0100":
+                # Bitmask para 0103, 0104, 0105, 0106, 010B, 010C, 010D, 010E, 010F, 0110, 0111, 0114
+                return "7E8 06 41 00 3E 3F 88 00"
+            if c == "0120":
+                return "7E8 06 41 20 10 00 00 00"  # 0124
+            if c == "0140":
+                return "7E8 06 41 40 00 00 80 00"  # 0151
+            if c == "0160":
+                return "NO DATA"
+            if c == "020200":
+                return "7E8 04 42 02 00 01 71"  # P0171
+            if c == "020C00":
+                return "7E8 05 42 0C 00 0C 80"  # 800 RPM
+            if c == "020D00":
+                return "7E8 04 42 0D 00 3C"     # 60 km/h
+            if c == "020500":
+                return "7E8 04 42 05 00 82"     # 90 C
+            if c == "020600":
+                return "7E8 04 42 06 00 8A"     # +7.8% STFT B1
+            if c == "020E00":
+                return "7E8 04 42 0E 00 98"     # +12.0 deg
+            if c == "010C":
+                return "7E8 04 41 0C 0B B8"     # 750 RPM
+            if c == "0101":
+                return "7E8 06 41 01 81 07 65 00"
+            if c in ("03", "07", "0A"):
+                return "NO DATA"
+            return "OK"
+
+        bridge._raw_cmd = fake_raw
+        bridge._discover_supported_pids()
+        for expected_pid in ("0106", "010E", "0114", "0124", "0151"):
+            self.assertIn(expected_pid, bridge.supported_ids)
+
+        ff_res = bridge.read_dtcs_and_freeze_frame()
+        self.assertTrue(ff_res["ok"])
+        self.assertIsNotNone(ff_res["freeze_frame"])
+        ff_items = {it["pid"]: it["value"] for it in ff_res["freeze_frame"]["items"]}
+        self.assertEqual(ff_items.get("010C"), 800)
+        self.assertEqual(ff_items.get("0106"), 7.8)
+        self.assertEqual(ff_items.get("010E"), 12.0)
+
+        koeo = bridge.clear_dtcs()
+        self.assertFalse(koeo["ok"])
+        self.assertTrue(koeo.get("koeo_warning"))
+        self.assertNotIn("SsangYong", koeo["error"])
+        self.assertNotIn("Delphi", koeo["error"])
+
+        orig_logs = obd_bridge_mod.LOGS_DIR
+        obd_bridge_mod.LOGS_DIR = self.tmp.name
+        try:
+            log_path = bridge.start_log()
+            self.assertIn("obd_log_generic_gasoline_", os.path.basename(log_path))
+            self.assertNotIn("musso_log_", os.path.basename(log_path))
+            with open(log_path, "r", encoding="utf-8") as fh:
+                hdr = fh.readline().strip().split(",")
+            self.assertIn("0106", hdr)
+            self.assertIn("0124", hdr)
+            bridge.stop_log()
+        finally:
+            obd_bridge_mod.LOGS_DIR = orig_logs
+
+        # 29-bit functional restore preserves ECM protocol instead of forcing ATSP6 blindly
+        bridge.set_vehicle("generic_kwp2000")
+        sent.clear()
+        bridge._restore_functional_bus({"tx_id": "18DA10F1", "bus_protocol": "ATSP7"})
+        self.assertIn("ATSP5", sent)
+        self.assertNotIn("ATSP6", sent)
 
 
 if __name__ == "__main__":

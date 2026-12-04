@@ -1,0 +1,880 @@
+/**
+ * OBD2 Studio — Connections Manager, Transports, Bridge, APK Updates & Polling Loop
+ */
+
+async function loadSavedConnections() {
+  if (OBDCore.ProfileStore.backendAvailable) {
+    try {
+      const res = await apiFetchJson("/api/connections");
+      if (res.ok && Array.isArray(res.data?.connections)) {
+        savedConnections = res.data.connections;
+        renderSavedConnections();
+        return;
+      }
+    } catch (_) {}
+  }
+  try {
+    const raw = JSON.parse(localStorage.getItem(LOCAL_CONNECTIONS_KEY) || "null");
+    if (Array.isArray(raw) && raw.length) {
+      savedConnections = raw;
+    } else {
+      savedConnections = [
+        { id: "local_demo", name: "Simulador Demo", transport: "demo", host: "demo", port: 0, config: {} },
+        { id: "local_ble", name: "Bluetooth BLE", transport: "webbluetooth", device_filter: "", config: {} },
+        { id: "local_serial", name: "USB Serial 38400", transport: "webserial", baud_rate: 38400, config: {} },
+        { id: "local_wifi", name: "Wi-Fi ELM327 (192.168.0.10:35000)", transport: "wifi_tcp", host: "192.168.0.10", port: 35000, config: {} },
+      ];
+    }
+  } catch (_) {
+    savedConnections = [];
+  }
+  renderSavedConnections();
+}
+
+function renderSavedConnections() {
+  const el = document.getElementById("savedConnectionsList");
+  if (!el) return;
+  if (!savedConnections.length) {
+    el.innerHTML = `<span class="text-xs text-slate-400">No hay conexiones guardadas.</span>`;
+    return;
+  }
+  el.innerHTML = savedConnections.map((c) => {
+    const icon = c.transport === "webbluetooth" ? "🔵" : c.transport === "webserial" ? "🔌" : c.transport === "demo" ? "🎮" : "📡";
+    return `
+      <div class="inline-flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-lg pl-2.5 pr-1 py-1 text-xs">
+        <button onclick="connectSavedConnection('${escapeHtml(String(c.id))}')" class="text-slate-200 hover:text-sky-300 font-semibold flex items-center gap-1.5 min-h-[28px]">
+          <span>${icon}</span>
+          <span>${escapeHtml(c.name)}</span>
+        </button>
+        <button onclick="deleteSavedConnection('${escapeHtml(String(c.id))}')" class="w-7 h-7 rounded-md flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-slate-800 transition" title="Eliminar conexión" aria-label="Eliminar conexión">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+    `;
+  }).join("");
+}
+
+async function connectSavedConnection(connId) {
+  const c = savedConnections.find((x) => String(x.id) === String(connId));
+  if (!c) return;
+  if (c.vehicle_slug && OBDCore.ProfileStore.getVehicle(c.vehicle_slug)) {
+    await onActiveVehicleChange(c.vehicle_slug);
+    renderVehicleSelector();
+  }
+  const cfg = c.config || {};
+  if (c.transport === "webbluetooth") {
+    if (document.getElementById("inpBleDeviceFilter")) document.getElementById("inpBleDeviceFilter").value = c.device_filter || "";
+    if (document.getElementById("inpBleServiceUuid")) document.getElementById("inpBleServiceUuid").value = cfg.service_uuid || "";
+    if (document.getElementById("inpBleNotifyUuid")) document.getElementById("inpBleNotifyUuid").value = cfg.notify_uuid || "";
+    if (document.getElementById("inpBleWriteUuid")) document.getElementById("inpBleWriteUuid").value = cfg.write_uuid || "";
+    switchConnTab("ble");
+    await connectMode("ble", c);
+  } else if (c.transport === "webserial") {
+    if (document.getElementById("inpBaud") && c.baud_rate) document.getElementById("inpBaud").value = String(c.baud_rate);
+    switchConnTab("serial");
+    await connectMode("serial", c);
+  } else if (c.transport === "demo") {
+    switchConnTab("demo");
+    await connectMode("demo", c);
+  } else {
+    if (document.getElementById("inpIp")) document.getElementById("inpIp").value = c.host || "192.168.0.10";
+    if (document.getElementById("inpPort")) document.getElementById("inpPort").value = String(c.port || 35000);
+    switchConnTab("wifi");
+    await connectMode("wifi", c);
+  }
+}
+
+async function saveCurrentConnectionProfile() {
+  const name = document.getElementById("inpSaveConnName")?.value?.trim();
+  if (!name) return showConnAlert("Ingrese un nombre para guardar la conexión.", "error");
+  const activeConnTab = ["ble", "serial", "wifi", "demo"].find((t) => !document.getElementById(`connPanel_${t}`)?.classList.contains("hidden")) || "wifi";
+  const transportMap = { ble: "webbluetooth", serial: "webserial", wifi: "wifi_tcp", demo: "demo" };
+  const payload = {
+    name,
+    transport: transportMap[activeConnTab] || "wifi_tcp",
+    host: activeConnTab === "wifi" ? (document.getElementById("inpIp")?.value?.trim() || "192.168.0.10") : null,
+    port: activeConnTab === "wifi" ? Number(document.getElementById("inpPort")?.value || 35000) : null,
+    baud_rate: activeConnTab === "serial" ? Number(document.getElementById("inpBaud")?.value || 38400) : null,
+    device_filter: activeConnTab === "ble" ? (document.getElementById("inpBleDeviceFilter")?.value?.trim() || null) : null,
+    vehicle_slug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+    config: activeConnTab === "ble" ? {
+      service_uuid: document.getElementById("inpBleServiceUuid")?.value?.trim() || "",
+      notify_uuid: document.getElementById("inpBleNotifyUuid")?.value?.trim() || "",
+      write_uuid: document.getElementById("inpBleWriteUuid")?.value?.trim() || "",
+    } : {},
+  };
+
+  if (OBDCore.ProfileStore.backendAvailable) {
+    try {
+      const res = await apiFetchJson("/api/connections", { method: "POST", body: JSON.stringify(payload) });
+      if (res.ok && res.data?.ok) {
+        document.getElementById("inpSaveConnName").value = "";
+        await loadSavedConnections();
+        showConnAlert(`Conexión '${name}' guardada en SQLite.`, "success");
+        return;
+      }
+      return showConnAlert(res.data?.error || "Error guardando conexión.", "error");
+    } catch (_) {}
+  }
+
+  payload.id = "local_" + Date.now();
+  savedConnections = [...savedConnections.filter((x) => x.name !== name), payload];
+  try { localStorage.setItem(LOCAL_CONNECTIONS_KEY, JSON.stringify(savedConnections)); } catch (_) {}
+  document.getElementById("inpSaveConnName").value = "";
+  renderSavedConnections();
+  showConnAlert(`Conexión '${name}' guardada localmente.`, "success");
+}
+
+async function deleteSavedConnection(connId) {
+  if (OBDCore.ProfileStore.backendAvailable && /^\d+$/.test(String(connId))) {
+    try {
+      await apiFetchJson(`/api/connections/${connId}`, { method: "DELETE" });
+      await loadSavedConnections();
+      return;
+    } catch (_) {}
+  }
+  savedConnections = savedConnections.filter((x) => String(x.id) !== String(connId));
+  try { localStorage.setItem(LOCAL_CONNECTIONS_KEY, JSON.stringify(savedConnections)); } catch (_) {}
+  renderSavedConnections();
+}
+
+function prefillConnectionModalDefaults() {
+  const setVal = (id, v) => {
+    const el = document.getElementById(id);
+    if (el && v !== undefined && v !== null) el.value = String(v);
+  };
+  setVal("inpBridgeUrl", AppSettings.get("bridgeUrl"));
+  setVal("inpIp", AppSettings.get("defaultWifiIp"));
+  setVal("inpPort", AppSettings.get("defaultWifiPort"));
+  setVal("inpBaud", AppSettings.get("defaultSerialBaud"));
+  setVal("inpBleDeviceFilter", AppSettings.get("defaultBleFilter"));
+  setVal("inpBleServiceUuid", AppSettings.get("defaultBleServiceUuid"));
+  setVal("inpBleNotifyUuid", AppSettings.get("defaultBleNotifyUuid"));
+  setVal("inpBleWriteUuid", AppSettings.get("defaultBleWriteUuid"));
+}
+
+function openConnectModal(defaultTab = null) {
+  const modal = document.getElementById("connectionModal");
+  if (!modal) return;
+  if (transportType === "disconnected") {
+    prefillConnectionModalDefaults();
+  }
+  modal.classList.remove("hidden");
+  const tabToOpen = defaultTab || (transportType !== "disconnected" && transportType !== "replay" ? transportType : "ble");
+  switchConnTab(tabToOpen);
+  detectCapabilities();
+  checkLocalBridgeAvailability();
+  loadSavedConnections();
+  document.body.classList.add("overflow-hidden");
+}
+
+function closeConnectModal() {
+  const modal = document.getElementById("connectionModal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  if (!_hasOtherOpenModal()) {
+    document.body.classList.remove("overflow-hidden");
+  }
+}
+
+function onConnBadgeClick() {
+  if (transportType === "disconnected") {
+    openConnectModal();
+  }
+}
+
+function switchConnTab(tab) {
+  ["ble", "serial", "wifi", "demo"].forEach((t) => {
+    const btn = document.getElementById(`tabBtn_${t}`);
+    const panel = document.getElementById(`connPanel_${t}`);
+    if (btn) {
+      btn.className = t === tab
+        ? "min-h-[44px] sm:min-h-0 py-2 px-1 text-center rounded-lg text-xs font-bold transition bg-sky-500 text-slate-950 shadow"
+        : "min-h-[44px] sm:min-h-0 py-2 px-1 text-center rounded-lg text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60";
+    }
+    if (panel) panel.classList.toggle("hidden", t !== tab);
+  });
+}
+
+function toggleBridgeInstructions(forceOpen = null) {
+  const box = document.getElementById("bridgeHelpBox");
+  const chev = document.getElementById("bridgeChevron");
+  const btn = document.getElementById("btnBridgeHelp");
+  if (!box) return;
+  const shouldOpen = forceOpen !== null ? forceOpen : box.classList.contains("hidden");
+  box.classList.toggle("hidden", !shouldOpen);
+  if (chev) chev.innerText = shouldOpen ? "▴" : "▾";
+  if (btn) btn.setAttribute("aria-expanded", String(shouldOpen));
+}
+
+function toggleHeaderDrawer(forceState = null) {
+  if (forceState === true) openConnectModal();
+  else if (forceState === false) closeConnectModal();
+  else {
+    const modal = document.getElementById("connectionModal");
+    if (modal && modal.classList.contains("hidden")) openConnectModal();
+    else closeConnectModal();
+  }
+}
+
+function registerPWA() {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    document.getElementById("btnInstallPwa")?.classList.remove("hidden");
+  });
+}
+
+async function installPWA() {
+  if (!deferredInstallPrompt) return;
+  deferredInstallPrompt.prompt();
+  await deferredInstallPrompt.userChoice;
+  deferredInstallPrompt = null;
+  document.getElementById("btnInstallPwa")?.classList.add("hidden");
+}
+
+function dismissApkUpdateBanner() {
+  document.getElementById("apkUpdateBanner")?.classList.add("hidden");
+}
+
+function parseGithubReleasePayload(payload, repo, apkFilename) {
+  if (!payload || typeof payload !== "object") return null;
+  const body = String(payload.body || "");
+  const matchLine = (key) => {
+    const m = body.match(new RegExp(`^\\s*${key}\\s*:\\s*(.+?)\\s*$`, "im"));
+    return m ? m[1].trim() : null;
+  };
+  const assets = Array.isArray(payload.assets) ? payload.assets : [];
+  const apkAsset =
+    assets.find((a) => a && a.name === apkFilename) ||
+    assets.find((a) => a && String(a.name || "").toLowerCase().endsWith(".apk"));
+
+  const vcRaw = matchLine("versionCode");
+  const sbRaw = matchLine("sizeBytes");
+  const versionCode = vcRaw && /^\d+$/.test(vcRaw) ? Number(vcRaw) : null;
+  const sizeBytes = sbRaw && /^\d+$/.test(sbRaw) ? Number(sbRaw) : (apkAsset?.size || null);
+
+  return {
+    versionCode,
+    versionName: matchLine("versionName"),
+    commit: matchLine("commit"),
+    builtAt: matchLine("builtAt") || payload.published_at || "",
+    sizeBytes,
+    apkFilename: apkAsset?.name || apkFilename,
+    apkUrl:
+      apkAsset?.browser_download_url ||
+      `https://github.com/${repo}/releases/latest/download/${apkFilename}`,
+    source: "github",
+  };
+}
+
+function formatApkMetaLabel(meta, fallbackSizeBytes = null) {
+  const parts = [];
+  const vName = meta?.versionName ? `v${meta.versionName}` : "";
+  const commit = meta?.commit && meta.commit !== "local" ? `(${meta.commit})` : "";
+  if (vName || commit) parts.push([vName, commit].filter(Boolean).join(" "));
+  const sizeNum = Number(meta?.sizeBytes || fallbackSizeBytes || 0);
+  if (Number.isFinite(sizeNum) && sizeNum > 0) {
+    parts.push(`${(sizeNum / (1024 * 1024)).toFixed(1)} MB`);
+  }
+  return parts.join(" • ") || "Última compilación";
+}
+
+function applyApkLinkToElement(el) {
+  if (!el) return;
+  el.setAttribute("href", apkReleaseState.href);
+  el.setAttribute("download", apkReleaseState.filename);
+  if (apkReleaseState.isExternal) {
+    el.setAttribute("target", "_blank");
+    el.setAttribute("rel", "noopener noreferrer");
+  } else {
+    el.removeAttribute("target");
+    el.removeAttribute("rel");
+  }
+}
+
+async function checkApkUpdatesAndSetLinks() {
+  const isNative = Boolean(
+    window.OBDTransports?.isCapacitorNative?.() ||
+      window.location.protocol === "capacitor:" ||
+      window.location.protocol === "ionic:"
+  );
+
+  let localMeta = { ...appMetaState };
+  const repo = localMeta.releaseRepo || "pgtoopx/obd2-studio";
+  const tag = localMeta.releaseTag || "latest";
+  const apkFilename = localMeta.apkFilename || "obd2-studio-debug.apk";
+  const defaultGithubUrl = `https://github.com/${repo}/releases/latest/download/${apkFilename}`;
+
+  let apiVersionData = null;
+  let hasStudioBackend = false;
+  let remoteMeta = null;
+
+  const prefix = getApiPrefix();
+  const isSameOriginServer =
+    !isNative &&
+    window.location.protocol !== "file:" &&
+    !window.location.hostname.endsWith("github.io");
+
+  if (isSameOriginServer || isNative || prefix) {
+    try {
+      const resp = await fetchWithTimeout(`${prefix}/api/app-version`, { cache: "no-store" }, 2500);
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && data.ok) {
+          apiVersionData = data;
+          hasStudioBackend = true;
+          if (!isNative && data.local && typeof data.local === "object") {
+            localMeta = { ...localMeta, ...data.local };
+            appMetaState = { ...appMetaState, ...localMeta };
+          }
+          if (data.remote && typeof data.remote === "object") {
+            remoteMeta = data.remote;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (!remoteMeta || remoteMeta.source !== "github") {
+    try {
+      const ghResp = await fetchWithTimeout(
+        `https://api.github.com/repos/${repo}/releases/tags/${tag}`,
+        {
+          cache: "no-store",
+          headers: { Accept: "application/vnd.github+json" },
+        },
+        3500
+      );
+      if (ghResp.ok) {
+        const ghJson = await ghResp.json();
+        const parsedGh = parseGithubReleasePayload(ghJson, repo, apkFilename);
+        if (parsedGh) remoteMeta = parsedGh;
+      }
+    } catch (_) {}
+  }
+
+  const bestMeta = remoteMeta || localMeta;
+  const fallbackSize = apiVersionData?.localApkSizeBytes || null;
+  const metaText = formatApkMetaLabel(bestMeta, fallbackSize);
+
+  const apkHref = isSameOriginServer && hasStudioBackend
+    ? (apiVersionData?.downloadUrl || `./downloads/${apkFilename}`)
+    : (remoteMeta?.apkUrl || defaultGithubUrl);
+
+  const isExternalUrl = /^https?:\/\//i.test(apkHref);
+  apkReleaseState = {
+    href: apkHref,
+    filename: apkFilename,
+    metaLabel: isNative
+      ? `Instalada: v${localMeta.versionName || "1.0.0"} • Última: ${metaText}`
+      : metaText,
+    isExternal: isExternalUrl || isNative,
+  };
+
+  applyApkLinkToElement(document.getElementById("btnDownloadApkSettings"));
+  const settingsMetaEl = document.getElementById("apkSettingsMeta");
+  if (settingsMetaEl) settingsMetaEl.innerText = apkReleaseState.metaLabel;
+
+  if (isNative && remoteMeta) {
+    const localCode = Number(localMeta.versionCode || 0);
+    const remoteCode = Number(remoteMeta.versionCode || 0);
+    const localCommit = String(localMeta.commit || "").trim();
+    const remoteCommit = String(remoteMeta.commit || "").trim();
+
+    const hasNewerCode = remoteCode > 0 && remoteCode > localCode;
+    const hasNewerCommit =
+      localCode >= 1 &&
+      (!remoteCode || remoteCode >= localCode) &&
+      localCommit &&
+      localCommit !== "local" &&
+      remoteCommit &&
+      remoteCommit !== localCommit;
+
+    if (hasNewerCode || hasNewerCommit) {
+      const updateTextEl = document.getElementById("apkUpdateText");
+      const updateBtnEl = document.getElementById("btnApkUpdateNow");
+      const bannerEl = document.getElementById("apkUpdateBanner");
+      const sizeStr = Number(remoteMeta.sizeBytes) > 0
+        ? ` • ${(Number(remoteMeta.sizeBytes) / (1024 * 1024)).toFixed(1)} MB`
+        : "";
+      if (updateTextEl) {
+        updateTextEl.innerText = `v${localMeta.versionName || "1.0.0"} → v${remoteMeta.versionName || "?"}${remoteCommit ? ` (${remoteCommit})` : ""}${sizeStr}`;
+      }
+      if (updateBtnEl) {
+        updateBtnEl.setAttribute("href", remoteMeta.apkUrl || defaultGithubUrl);
+        updateBtnEl.setAttribute("download", remoteMeta.apkFilename || apkFilename);
+      }
+      bannerEl?.classList.remove("hidden");
+    }
+  }
+}
+
+function detectCapabilities() {
+  const bleBtn = document.getElementById("btnConnBle");
+  const serBtn = document.getElementById("btnConnSerial");
+  const blePill = document.getElementById("bleSupportPill");
+  const serPill = document.getElementById("serialSupportPill");
+
+  if (navigator.bluetooth) {
+    if (blePill) {
+      blePill.innerText = "Compatible";
+      blePill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
+    }
+    bleBtn?.classList.remove("opacity-60");
+  } else {
+    if (bleBtn) {
+      bleBtn.title = "Tu navegador no soporta Web Bluetooth (usa Chrome/Edge en Android o escritorio)";
+      bleBtn.classList.add("opacity-60");
+    }
+    if (blePill) {
+      blePill.innerText = "No compatible";
+      blePill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30";
+    }
+  }
+
+  if (navigator.serial) {
+    if (serPill) {
+      serPill.innerText = "Compatible";
+      serPill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
+    }
+    serBtn?.classList.remove("opacity-60");
+  } else {
+    if (serBtn) {
+      serBtn.title = "Tu navegador no soporta Web Serial (usa Chrome/Edge de escritorio)";
+      serBtn.classList.add("opacity-60");
+    }
+    if (serPill) {
+      serPill.innerText = "Solo escritorio";
+      serPill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30";
+    }
+  }
+
+  const wifiTitle = document.getElementById("wifiTransportTitle");
+  const wifiPill = document.getElementById("wifiSupportPill");
+  const wifiHelp = document.getElementById("wifiTransportHelp");
+  const hasCapacitorTcp = Boolean(window.OBDTransports?.isCapacitorNative?.() && window.Capacitor?.Plugins?.ElmTcp);
+  if (hasCapacitorTcp) {
+    if (wifiTitle) wifiTitle.innerText = "TCP Wi-Fi Nativo (Android)";
+    if (wifiPill) {
+      wifiPill.innerText = "TCP Nativo";
+      wifiPill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
+    }
+    if (wifiHelp) {
+      wifiHelp.innerText = "Conexión TCP directa por Wi-Fi al adaptador ELM327 (192.168.0.10:35000) sin puente Python.";
+    }
+    document.getElementById("bridgeHelpWrapper")?.classList.add("hidden");
+  } else {
+    if (wifiTitle) wifiTitle.innerText = "Wi-Fi Bridge (Puente Python local)";
+    if (wifiPill) {
+      wifiPill.innerText = "Bridge local";
+      wifiPill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700";
+    }
+    if (wifiHelp) {
+      wifiHelp.innerText = "Conecta al adaptador ELM327 Wi-Fi mediante el puente Python local.";
+    }
+    document.getElementById("bridgeHelpWrapper")?.classList.remove("hidden");
+  }
+}
+
+async function checkLocalBridgeAvailability() {
+  const dot = document.getElementById("bridgeStatusDot");
+  const txt = document.getElementById("bridgeStatusText");
+  const apiPrefix = getApiPrefix();
+  const bridgeUrl = getBridgeUrl();
+  const isCapacitorTcp = Boolean(window.OBDTransports?.isCapacitorNative?.() && window.Capacitor?.Plugins?.ElmTcp);
+  const sameTarget = !isCapacitorTcp && (
+    (apiPrefix === "" && bridgeUrl === window.location.origin) ||
+    (apiPrefix !== "" && apiPrefix === bridgeUrl)
+  );
+
+  let sqliteOk = false;
+  let sqliteData = null;
+  try {
+    const apiRes = await fetch(`${apiPrefix}/api/status`, { method: "GET" });
+    if (apiRes.ok) {
+      sqliteData = await apiRes.json();
+      if (sqliteData && sqliteData.sqlite !== false) {
+        const vehRes = await fetch(`${apiPrefix}/api/vehicles`, { method: "GET" });
+        if (vehRes.ok) {
+          const vehData = await vehRes.json();
+          if (vehData && Array.isArray(vehData.vehicles)) {
+            sqliteOk = true;
+          }
+        }
+      }
+    }
+  } catch (_) {}
+
+  if (!isCapacitorTcp && window.OBDCore?.ProfileStore) {
+    OBDCore.ProfileStore.backendAvailable = sqliteOk;
+    if (typeof updateBackendBadge === "function") updateBackendBadge();
+  }
+
+  if (isCapacitorTcp) {
+    if (dot && txt) {
+      dot.className = "w-2.5 h-2.5 rounded-full bg-emerald-400";
+      txt.innerText = sqliteOk
+        ? "TCP Wi-Fi Nativo y SQLite Nube activos"
+        : "TCP Wi-Fi Nativo listo • Nube sin conexión";
+      txt.className = "text-emerald-300 font-medium truncate";
+    }
+    return;
+  }
+
+  let bridgeOk = false;
+  let bridgeData = null;
+  if (sameTarget) {
+    bridgeOk = Boolean(sqliteData);
+    bridgeData = sqliteData;
+  } else {
+    try {
+      const brRes = await fetch(`${bridgeUrl}/api/status`, { method: "GET" });
+      if (brRes.ok) {
+        bridgeData = await brRes.json();
+        bridgeOk = true;
+      }
+    } catch (_) {}
+  }
+
+  if (bridgeOk && bridgeData) {
+    updateWifiBadge(bridgeData.wifi);
+    if (dot && txt) {
+      dot.className = "w-2.5 h-2.5 rounded-full bg-emerald-400";
+      txt.innerText = sqliteOk
+        ? (sameTarget ? "Bridge local y SQLite activos" : "Bridge Wi-Fi y SQLite Nube activos")
+        : "Bridge Wi-Fi local activo (sin SQLite)";
+      txt.className = "text-emerald-300 font-medium truncate";
+    }
+  } else if (sqliteOk) {
+    if (dot && txt) {
+      dot.className = "w-2.5 h-2.5 rounded-full bg-sky-400";
+      txt.innerText = "SQLite Nube activo • Bridge Wi-Fi no detectado";
+      txt.className = "text-sky-300 font-medium truncate";
+    }
+  } else {
+    if (dot && txt) {
+      dot.className = "w-2.5 h-2.5 rounded-full bg-amber-500";
+      txt.innerText = "Bridge local no detectado (opcional para BLE/Serial)";
+      txt.className = "text-slate-400 font-medium truncate";
+    }
+  }
+}
+
+function toggleBridgeHelp(forceOpen = null) {
+  openConnectModal("wifi");
+  toggleBridgeInstructions(forceOpen);
+}
+
+async function copyCmd(elId) {
+  const txt = document.getElementById(elId)?.innerText || "";
+  try {
+    await navigator.clipboard.writeText(txt);
+    showConnAlert("Comando copiado al portapapeles.", "success");
+  } catch (_) {
+    showConnAlert("Copie el comando manualmente desde el recuadro.", "info");
+  }
+}
+
+async function connectMode(mode, savedConn = null) {
+  const connBtnIds = ["btnConnBle", "btnConnSerial", "btnConnWifi", "btnDemo", "btnHeroDemo"];
+  const savedBtnStates = connBtnIds.map((id) => {
+    const btn = document.getElementById(id);
+    return btn ? { btn, html: btn.innerHTML, disabled: btn.disabled } : null;
+  }).filter(Boolean);
+
+  const activeBtnIdMap = { ble: "btnConnBle", serial: "btnConnSerial", wifi: "btnConnWifi", demo: "btnDemo" };
+  savedBtnStates.forEach(({ btn }) => {
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+    if (btn.id === activeBtnIdMap[mode] || (mode === "demo" && btn.id === "btnHeroDemo")) {
+      btn.innerHTML = `<span class="inline-block animate-spin">⏳</span> <span>Conectando (${escapeHtml(mode.toUpperCase())})...</span>`;
+    }
+  });
+
+  try {
+    await disconnectOBD(true);
+    showConnAlert(`Iniciando conexión (${mode.toUpperCase()})...`, "info");
+
+    if (mode === "ble") {
+      const t = new OBDTransports.WebBluetoothTransport();
+      const res = await t.connect({
+        deviceFilter: document.getElementById("inpBleDeviceFilter")?.value?.trim() || "",
+        serviceUuid: document.getElementById("inpBleServiceUuid")?.value?.trim() || "",
+        notifyUuid: document.getElementById("inpBleNotifyUuid")?.value?.trim() || "",
+        writeUuid: document.getElementById("inpBleWriteUuid")?.value?.trim() || "",
+      });
+      if (!res.ok) return showConnAlert(res.message, "error");
+      activeTransport = t;
+      transportType = "ble";
+      showConnAlert(res.message, "success");
+    } else if (mode === "serial") {
+      const baud = document.getElementById("inpBaud")?.value || 38400;
+      const t = new OBDTransports.WebSerialTransport();
+      const res = await t.connect(baud);
+      if (!res.ok) return showConnAlert(res.message, "error");
+      activeTransport = t;
+      transportType = "serial";
+      showConnAlert(res.message, "success");
+    } else if (mode === "wifi") {
+      const ip = savedConn?.host || document.getElementById("inpIp")?.value?.trim() || "192.168.0.10";
+      const port = parseInt(savedConn?.port || document.getElementById("inpPort")?.value || "35000", 10);
+      if (window.OBDTransports?.isCapacitorNative?.() && window.Capacitor?.Plugins?.ElmTcp) {
+        const t = new OBDTransports.CapacitorTcpTransport();
+        const res = await t.connect({
+          host: ip,
+          port,
+          timeoutMs: 5000,
+          bindWifi: true,
+          vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+        });
+        if (!res.ok) return showConnAlert(res.message, "error");
+        activeTransport = t;
+        transportType = "wifi";
+        showConnAlert(res.message || `Conectado por TCP Wi-Fi Nativo (${ip}:${port})`, "success");
+      } else {
+        const t = new OBDTransports.WiFiBridgeTransport(getBridgeUrl());
+        const res = await t.connect(ip, port, {
+          vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+          connectionId: savedConn && /^\d+$/.test(String(savedConn.id)) ? Number(savedConn.id) : null,
+        });
+        if (!res.ok) {
+          toggleBridgeHelp(true);
+          return showConnAlert(res.message, "error");
+        }
+        toggleBridgeHelp(false);
+        activeTransport = t;
+        transportType = "wifi";
+        showConnAlert(res.message || "Conectado por Wi-Fi Bridge", "success");
+      }
+    } else if (mode === "demo") {
+      const t = new OBDTransports.DemoTransport(OBDCore.ProfileStore.getActiveVehicleSlug());
+      const res = await t.connect({ vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug() });
+      activeTransport = t;
+      transportType = "demo";
+      showConnAlert(res.message, "success");
+    }
+
+    resetMinMax();
+    prevDpfState = null;
+    updateConnectionHeader();
+    closeConnectModal();
+    syncScreenWakeLock();
+    const countBadge = document.getElementById("sensorCountBadge");
+    if (countBadge) countBadge.innerText = String(getSupportedIds().length);
+    if (typeof renderAllSensors === "function") renderAllSensors();
+    await refreshVehicleInfo();
+    if (Boolean(AppSettings.get("autoDetectOnConnect"))) {
+      await autoMatchVehicleByVin({ fromConnect: true, silentIfUnchanged: true });
+    }
+    if (typeof scanDTCs === "function") await scanDTCs();
+    if (typeof refreshSqliteSessions === "function") await refreshSqliteSessions();
+    if (typeof updateClientRawCount === "function") updateClientRawCount();
+    drawThermalChart();
+    if (AppSettings.get("autoRecordOnConnect") && !isRecordingCsv && typeof startCsvLogging === "function") {
+      await startCsvLogging();
+    }
+    startPolling();
+  } finally {
+    savedBtnStates.forEach(({ btn, html, disabled }) => {
+      btn.disabled = disabled;
+      btn.removeAttribute("aria-busy");
+      btn.innerHTML = html;
+    });
+    detectCapabilities();
+  }
+}
+
+async function disconnectOBD(silent = false) {
+  stopPolling();
+  if (activeTransport) {
+    await activeTransport.disconnect();
+    activeTransport = null;
+  }
+  transportType = "disconnected";
+  vehicleInfo = null;
+  prevDpfState = null;
+  document.getElementById("vehicleInfoBar")?.classList.add("hidden");
+  document.getElementById("replayStatusBanner")?.classList.add("hidden");
+  updateConnectionHeader();
+  closeConnectModal();
+  syncScreenWakeLock();
+  if (typeof refreshSqliteSessions === "function") await refreshSqliteSessions();
+  if (!silent) showConnAlert("Sesión OBD-II cerrada.", "info");
+}
+
+async function refreshVehicleInfo() {
+  if (!activeTransport || !activeTransport.readVehicleInfo) return;
+  try {
+    vehicleInfo = await activeTransport.readVehicleInfo();
+    document.getElementById("vInfoVin").innerText = vehicleInfo.vin || "No reportado";
+    document.getElementById("vInfoEcu").innerText = vehicleInfo.ecu_name || "--";
+    document.getElementById("vInfoCal").innerText = vehicleInfo.cal_id || "--";
+    document.getElementById("vehicleInfoBar").classList.remove("hidden");
+  } catch (_) {}
+}
+
+async function connectWifiVLink() {
+  try {
+    showConnAlert("Conectando interfaz Wi-Fi del equipo a V-LINK...", "info");
+    const res = await fetch(`${getBridgeUrl()}/api/wifi/connect`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ssid: "V-LINK" }),
+    });
+    const data = await res.json();
+    updateWifiBadge(data.wifi);
+    showConnAlert(data.ok ? "Solicitud Wi-Fi enviada a V-LINK." : data.message, data.ok ? "success" : "error");
+  } catch (_) {
+    toggleBridgeHelp(true);
+    showConnAlert("Descargue y ejecute obd2-wifi-bridge.py para controlar el Wi-Fi desde el navegador.", "info");
+  }
+}
+
+function updateWifiBadge(wifi) {
+  const lbl = document.getElementById("wifiBtnLabel");
+  const btn = document.getElementById("btnWifi");
+  if (!lbl || !btn || !wifi) return;
+  if (wifi.connected && wifi.ssid && wifi.ssid.toUpperCase() === "V-LINK") {
+    lbl.innerText = `V-LINK (${wifi.signal || "OK"})`;
+    btn.className = "min-h-[48px] py-3 px-4 rounded-xl text-xs font-semibold bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 flex items-center justify-center gap-1.5";
+  } else if (wifi.vlink_visible) {
+    lbl.innerText = "Conectar V-LINK";
+    btn.className = "min-h-[48px] py-3 px-4 rounded-xl text-xs font-semibold bg-amber-950/50 border border-amber-500/40 text-amber-300 flex items-center justify-center gap-1.5";
+  }
+}
+
+function updateConnectionHeader() {
+  const badge = document.getElementById("connBadge");
+  const dot = document.getElementById("connDot");
+  const txt = document.getElementById("connText");
+  const sub = document.getElementById("adapterSubtitle");
+  const discBtn = document.getElementById("btnDisconnect");
+  const discBtnTop = document.getElementById("btnDisconnectTop");
+  const toggleLbl = document.getElementById("drawerToggleLabel");
+  const modalDiscSec = document.getElementById("connModalDisconnectSection");
+
+  if (transportType === "disconnected") {
+    if (badge) {
+      badge.className = "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700 hover:border-sky-500/60 cursor-pointer transition shrink-0";
+      badge.title = "Desconectado — clic para conectar";
+      badge.removeAttribute("aria-disabled");
+    }
+    if (dot) dot.className = "w-2 h-2 rounded-full bg-slate-500";
+    if (txt) txt.innerText = "Desconectado";
+    if (sub) sub.innerText = "SAE J1979 / ISO-TP / UDS (ISO 14229)";
+    discBtn?.classList.add("hidden");
+    discBtnTop?.classList.add("hidden");
+    modalDiscSec?.classList.add("hidden");
+    if (toggleLbl) toggleLbl.innerText = "Conectar";
+  } else {
+    const labels = {
+      ble: ["BLE", "bg-sky-500/20 text-sky-300 border-sky-500/40", "bg-sky-400"],
+      serial: ["Serial", "bg-indigo-500/20 text-indigo-300 border-indigo-500/40", "bg-indigo-400"],
+      wifi: ["Wi-Fi", "bg-emerald-500/20 text-emerald-300 border-emerald-500/40", "bg-emerald-400"],
+      demo: ["Demo", "bg-amber-500/20 text-amber-300 border-amber-500/40", "bg-amber-400"],
+      replay: [activeTransport?.replayBadge || "REPLAY", "bg-purple-500/20 text-purple-200 border-purple-500/40", "bg-purple-400"],
+    };
+    const [label, cls, dotCls] = labels[transportType] || ["Conectado", "bg-sky-500/20 text-sky-300", "bg-sky-400"];
+    if (badge) {
+      badge.className = `inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border shrink-0 cursor-default ${cls}`;
+      badge.title = `Conectado (${label})`;
+      badge.setAttribute("aria-disabled", "true");
+    }
+    if (dot) dot.className = `w-2 h-2 rounded-full ${dotCls} pulse-dot`;
+    if (txt) txt.innerText = label;
+    if (sub) sub.innerText = `${activeTransport?.adapterVersion || "ELM327"} • ${activeTransport?.protocol || ""}`;
+    discBtn?.classList.remove("hidden");
+    discBtnTop?.classList.remove("hidden");
+    modalDiscSec?.classList.remove("hidden");
+    if (toggleLbl) toggleLbl.innerText = "Cambiar";
+    updateReplayBanner();
+  }
+  if (typeof syncDisconnectedHero === "function") syncDisconnectedHero();
+}
+
+function updateReplayBanner() {
+  const banner = document.getElementById("replayStatusBanner");
+  if (!banner) return;
+  if (transportType !== "replay" || !activeTransport?.getReplayStats) {
+    banner.classList.add("hidden");
+    return;
+  }
+  const st = activeTransport.getReplayStats();
+  banner.classList.remove("hidden");
+  const badgeEl = document.getElementById("replayBadgeText");
+  const metaEl = document.getElementById("replayMetaText");
+  const pauseBtn = document.getElementById("btnReplayPause");
+  if (badgeEl) badgeEl.innerText = st.badge || "REPLAY";
+  if (metaEl) {
+    metaEl.innerText = `Tramas: ${st.rawCount} • Muestras: ${st.sampleCount} • Paso: ${st.stepCount}${st.paused ? " (PAUSADO)" : ""}`;
+  }
+  if (pauseBtn) pauseBtn.innerText = st.paused ? "▶ Reanudar" : "⏸ Pausar";
+}
+
+function startPolling() {
+  stopPolling();
+  const interval = transportType === "demo"
+    ? _clampNum(AppSettings.get("demoPollIntervalMs"), 200, 3000, 500)
+    : _clampNum(AppSettings.get("pollIntervalMs"), 200, 3000, 450);
+  pollTimer = setInterval(async () => {
+    if (!activeTransport || isPolling || transportType === "disconnected") return;
+    const watchIds = getWatchIdsForActiveTab();
+    if (!watchIds.length) return;
+    isPolling = true;
+    try {
+      await activeTransport.pollIds(watchIds, OBDCore.ProfileStore.getSignals());
+      if (activeTransport.mode === "disconnected") {
+        await disconnectOBD(true);
+        showConnAlert("Se perdió la conexión con el adaptador.", "error");
+        return;
+      }
+
+      updateMinMaxStats(activeTransport.latest || {});
+      if (typeof updateClientRawCount === "function") updateClientRawCount();
+
+      if (activeTransport.batteryVoltage) {
+        document.getElementById("batBadge").innerText = `${Number(activeTransport.batteryVoltage).toFixed(1)} V`;
+      }
+      document.getElementById("pollBadge").innerText = `${activeTransport.lastPollMs || "--"} ms`;
+
+      const cooldownMs = _clampNum(AppSettings.get("audioCooldownSec"), 1, 60, 5) * 1000;
+      const ectWarn = AppSettings.get("alertEctWarn");
+      const ectCrit = AppSettings.get("alertEctCrit");
+      const batLow = AppSettings.get("alertBatLow");
+      if (audioAlertsEnabled && Date.now() - lastBeepTs > cooldownMs) {
+        const ect = activeTransport.latest["0105"]?.value;
+        const bat = activeTransport.latest["ATRV"]?.value ?? activeTransport.batteryVoltage;
+        if ((typeof ect === "number" && ect >= ectWarn) || (typeof bat === "number" && bat > 1 && bat < batLow)) {
+          playBeep(typeof ect === "number" && ect >= ectCrit ? 1100 : 780, 0.2);
+          lastBeepTs = Date.now();
+        }
+      }
+
+      if (isRecordingCsv && typeof captureCsvRow === "function") captureCsvRow();
+      if (transportType === "replay") updateReplayBanner();
+
+      if (activeTab === "monitor" && typeof updatePostAssemblyUI === "function") {
+        updatePostAssemblyUI();
+      } else if (activeTab === "explore") {
+        if (activeSubTabs.explore === "signals" && typeof updateAllSensorsValues === "function") {
+          updateAllSensorsValues();
+        } else if (activeSubTabs.explore === "views" && typeof updateCustomViewValues === "function") {
+          updateCustomViewValues();
+        }
+      }
+    } catch (_) {
+    } finally {
+      isPolling = false;
+    }
+  }, interval);
+}
+
+function stopPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
+  isPolling = false;
+}

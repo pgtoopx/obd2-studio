@@ -1,0 +1,644 @@
+/**
+ * OBD2 Studio — Sessions (IndexedDB Recordings, SQLite/Cloud Sync, Replay & Raw Bus Inspector)
+ */
+
+function updateClientRawCount() {
+  const cnt = OBDTransports?.rawBusBuffer?.list().length || 0;
+  const el = document.getElementById("clientRawCount");
+  if (el) el.innerText = String(cnt);
+}
+
+async function refreshSqliteSessions() {
+  const listEl = document.getElementById("sqliteSessionsList");
+  updateClientRawCount();
+  if (!listEl) return;
+
+  if (!OBDCore.ProfileStore.backendAvailable) {
+    listEl.innerHTML = `<div class="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-3">Servidor SQLite sin conexión. Usa <strong>Bus Local</strong> para inspeccionar y exportar las tramas de la sesión actual.</div>`;
+    return;
+  }
+
+  try {
+    const res = await apiFetchJson("/api/sessions?limit=30");
+    const sessions = res.data?.sessions || [];
+    if (!sessions.length) {
+      listEl.innerHTML = `<div class="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-3">No hay sesiones registradas en SQLite aún.</div>`;
+      return;
+    }
+    listEl.innerHTML = sessions.map((s) => `
+      <div class="p-3 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs min-w-0">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-bold text-white">Sesión #${s.id}</span>
+            <span class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono text-[10px]">${escapeHtml(s.vehicle_slug || "--")}</span>
+            <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px]">${escapeHtml(s.mode)} • ${escapeHtml(s.status)}</span>
+            ${s.vin ? `<span class="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 font-mono text-[10px]">VIN ${escapeHtml(s.vin)}</span>` : ""}
+          </div>
+          <div class="text-[11px] font-mono text-slate-400 mt-1">
+            Inicio: ${escapeHtml((s.started_at || "").slice(0, 19).replace("T", " "))} • Tramas: <strong class="text-white">${s.raw_count || 0}</strong> • Muestras: <strong class="text-white">${s.sample_count || 0}</strong>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button onclick="startSqliteReplay(${s.id})" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-purple-500 hover:bg-purple-400 text-slate-950">
+            ▶ Replay
+          </button>
+          <button onclick="inspectSqliteSession(${s.id})" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">
+            🔍 Inspeccionar Bus
+          </button>
+          <a href="${escapeHtml(getApiPrefix())}/api/sessions/${s.id}/export?format=jsonl" download="obd2_session_${s.id}.jsonl" onclick="return handleSqliteJsonlExport(event, ${s.id})" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">
+            ⬇ JSONL
+          </a>
+        </div>
+      </div>
+    `).join("");
+  } catch (_) {
+    listEl.innerHTML = `<div class="text-xs text-slate-400">Error consultando sesiones SQLite.</div>`;
+  }
+}
+
+async function inspectSqliteSession(sessionId) {
+  try {
+    const res = await apiFetchJson(`/api/sessions/${sessionId}/raw?limit=500`);
+    if (!res.ok || !res.data?.ok) return;
+    const logs = res.data.logs || [];
+    currentRawBusSource = { type: "sqlite", sessionId };
+    currentRawBusRows = logs.map((l) => {
+      const nrcs = l.parsed?.negative_responses || [];
+      return {
+        iso_time: l.iso_time,
+        module_code: l.module_code || "ECM",
+        tx_id: l.tx_id || "7DF",
+        rx_id: l.rx_id || "--",
+        cmd: l.command,
+        raw: l.raw_response || "",
+        nrc: nrcs.length ? nrcs[0] : (l.status && l.status !== "ok" ? l.status : null),
+        latency_ms: l.parsed?.latency_ms ?? "--",
+      };
+    });
+    if (typeof switchMainTab === "function") switchMainTab("sessions");
+    if (typeof switchSubTab === "function") switchSubTab("sessions", "rawbus");
+    renderRawBusInspector(`Sesión SQLite #${sessionId}`, `${currentRawBusRows.length} transacciones registradas`);
+  } catch (_) {}
+}
+
+function loadClientRawBus() {
+  const rows = OBDTransports?.rawBusBuffer?.list() || [];
+  currentRawBusSource = { type: "client", sessionId: null };
+  currentRawBusRows = rows;
+  if (typeof switchMainTab === "function") switchMainTab("sessions");
+  if (typeof switchSubTab === "function") switchSubTab("sessions", "rawbus");
+  renderRawBusInspector("Buffer local del navegador", `${rows.length} transacciones en memoria`);
+}
+
+async function _activateReplayTransport(transport, res) {
+  activeTransport = transport;
+  transportType = "replay";
+  if (transport.vehicleSlug && OBDCore.ProfileStore.getVehicle(transport.vehicleSlug)) {
+    await OBDCore.ProfileStore.setActiveVehicle(transport.vehicleSlug);
+    renderVehicleSelector();
+    applyActiveVehicleToUI();
+  }
+  resetMinMax();
+  updateConnectionHeader();
+  updateReplayBanner();
+  const countBadge = document.getElementById("sensorCountBadge");
+  if (countBadge) countBadge.innerText = String(getSupportedIds().length);
+  if (typeof renderAllSensors === "function") renderAllSensors();
+  await refreshVehicleInfo();
+  if (Boolean(AppSettings.get("autoDetectOnConnect"))) {
+    await autoMatchVehicleByVin({ fromConnect: true, silentIfUnchanged: true });
+  }
+  if (typeof scanDTCs === "function") await scanDTCs();
+  if (typeof runReadinessScan === "function") {
+    await runReadinessScan();
+  }
+  if (typeof updatePostAssemblyUI === "function") updatePostAssemblyUI();
+  startPolling();
+  showConnAlert(res.message || `Replay activo (${transport.replayBadge})`, "success");
+}
+
+async function startSqliteReplay(sessionId) {
+  await disconnectOBD(true);
+  const t = new OBDTransports.ReplayTransport(getApiPrefix());
+  const res = await t.connect({ sessionId });
+  if (!res.ok) {
+    return showConnAlert(res.message || `Error cargando Replay #${sessionId}`, "error");
+  }
+  if (OBDCore.ProfileStore.backendAvailable) {
+    try {
+      const repRes = await apiFetchJson(`/api/sessions/${sessionId}/replay`, {
+        method: "POST",
+        body: JSON.stringify({ replay_readonly: true }),
+      });
+      if (repRes?.ok && repRes?.data?.ok) {
+        t._backendReplayActive = true;
+      }
+    } catch (_) {}
+  }
+  await _activateReplayTransport(t, res);
+}
+
+async function handleSqliteJsonlExport(ev, sessionId) {
+  if (!window.OBDTransports?.isCapacitorNative?.()) return true;
+  if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+  try {
+    const resp = await fetch(`${getApiPrefix()}/api/sessions/${sessionId}/export?format=jsonl`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const jsonl = await resp.text();
+    const res = await OBDTransports.saveOrShareNativeFile(`obd2_session_${sessionId}.jsonl`, jsonl, "application/x-ndjson");
+    if (res?.ok) {
+      showConnAlert(`Sesión #${sessionId} exportada (${res.filename}).`, "success");
+    }
+  } catch (e) {
+    showConnAlert(`Error exportando sesión #${sessionId}: ${e.message}`, "error");
+  }
+  return false;
+}
+
+async function uploadJsonlFileToSql(ev) {
+  const file = ev?.target?.files?.[0];
+  if (!file) return;
+  try {
+    const content = await file.text();
+    const res = await apiFetchJson("/api/sessions/import-jsonl", {
+      method: "POST",
+      body: JSON.stringify({
+        content,
+        filename: file.name,
+        vehicle_slug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+        vin: vehicleInfo?.vin || null,
+      }),
+    });
+    if (!res.ok || !res.data?.ok) {
+      return showConnAlert(res.data?.error || "Error importando JSONL a SQLite.", "error");
+    }
+    OBDCore.ProfileStore.backendAvailable = true;
+    updateBackendBadge();
+    await refreshSqliteSessions();
+    showConnAlert(
+      `JSONL importado a SQLite como Sesión #${res.data.session_id} (${res.data.imported_count} tramas).`,
+      "success"
+    );
+  } catch (e) {
+    showConnAlert(`Error subiendo JSONL (¿sin conexión al servidor SQLite?): ${e.message}`, "error");
+  } finally {
+    if (ev?.target) ev.target.value = "";
+  }
+}
+
+async function uploadLocalBusToSql() {
+  const rows = OBDTransports?.rawBusBuffer?.list() || [];
+  if (!rows.length) {
+    return showConnAlert("El Bus Local está vacío. Conecte o ejecute comandos primero.", "info");
+  }
+  try {
+    const content = rows.map((r) => JSON.stringify(r)).join("\n");
+    const filename = `local_bus_${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`;
+    const res = await apiFetchJson("/api/sessions/import-jsonl", {
+      method: "POST",
+      body: JSON.stringify({
+        content,
+        filename,
+        vehicle_slug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+        vin: vehicleInfo?.vin || null,
+      }),
+    });
+    if (!res.ok || !res.data?.ok) {
+      return showConnAlert(res.data?.error || "Error subiendo Bus Local a SQLite.", "error");
+    }
+    OBDCore.ProfileStore.backendAvailable = true;
+    updateBackendBadge();
+    await refreshSqliteSessions();
+    showConnAlert(
+      `Bus Local guardado en SQLite como Sesión #${res.data.session_id} (${res.data.imported_count} tramas).`,
+      "success"
+    );
+  } catch (e) {
+    showConnAlert(`Error subiendo Bus Local (¿sin conexión al servidor SQLite?): ${e.message}`, "error");
+  }
+}
+
+async function startClientBufferReplay() {
+  const rows = OBDTransports?.rawBusBuffer?.list() || [];
+  if (!rows.length) {
+    return showConnAlert("El Bus Local está vacío. Conecte o ejecute comandos primero.", "info");
+  }
+  await disconnectOBD(true);
+  const t = new OBDTransports.ReplayTransport(getBridgeUrl());
+  const res = await t.connect({ useBuffer: true, logs: rows, vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug() });
+  if (!res.ok) return showConnAlert(res.message, "error");
+  await _activateReplayTransport(t, res);
+}
+
+async function loadJsonlReplayFile(ev) {
+  const file = ev?.target?.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    await disconnectOBD(true);
+    const t = new OBDTransports.ReplayTransport(getBridgeUrl());
+    const res = await t.connect({ jsonlText: text, filename: file.name });
+    if (!res.ok) return showConnAlert(res.message, "error");
+    await _activateReplayTransport(t, res);
+  } catch (e) {
+    showConnAlert(`Error leyendo archivo JSONL: ${e.message}`, "error");
+  } finally {
+    if (ev?.target) ev.target.value = "";
+  }
+}
+
+async function stepReplayOnce() {
+  if (transportType !== "replay" || !activeTransport?.stepOnce) return;
+  const watchIds = getWatchIdsForActiveTab();
+  await activeTransport.stepOnce(watchIds, OBDCore.ProfileStore.getSignals());
+  updateMinMaxStats(activeTransport.latest || {});
+  if (activeTransport.batteryVoltage) {
+    document.getElementById("batBadge").innerText = `${Number(activeTransport.batteryVoltage).toFixed(1)} V`;
+  }
+  updateReplayBanner();
+  if (activeTab === "monitor" && typeof updatePostAssemblyUI === "function") {
+    updatePostAssemblyUI();
+  } else if (activeTab === "explore") {
+    if (activeSubTabs.explore === "signals" && typeof updateAllSensorsValues === "function") {
+      updateAllSensorsValues();
+    } else if (activeSubTabs.explore === "views" && typeof updateCustomViewValues === "function") {
+      updateCustomViewValues();
+    }
+  }
+}
+
+function toggleReplayPause() {
+  if (transportType !== "replay" || !activeTransport?.setPaused) return;
+  activeTransport.setPaused(!activeTransport.replayPaused);
+  updateReplayBanner();
+}
+
+function toggleRawBusRow(idx) {
+  const detailRow = document.getElementById(`rawBusDetail_${idx}`);
+  const summaryRow = document.getElementById(`rawBusRow_${idx}`);
+  if (!detailRow) return;
+  const isHidden = detailRow.classList.contains("hidden");
+  detailRow.classList.toggle("hidden", !isHidden);
+  if (summaryRow) summaryRow.setAttribute("aria-expanded", String(isHidden));
+}
+
+function renderRawBusInspector(title, meta) {
+  const panel = document.getElementById("rawBusInspectorPanel");
+  const titleEl = document.getElementById("rawBusSessionTitle");
+  const metaEl = document.getElementById("rawBusSessionMeta");
+  const tbody = document.getElementById("rawBusTableBody");
+  if (!panel || !tbody) return;
+  panel.classList.remove("hidden");
+  if (titleEl) titleEl.innerText = title;
+  if (metaEl) metaEl.innerText = meta;
+
+  if (!currentRawBusRows.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="py-4 text-center text-slate-400">Sin tramas registradas todavía.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = currentRawBusRows.slice(-300).reverse().map((r, idx) => {
+    const nrcTxt = r.nrc
+      ? (typeof r.nrc === "string" ? r.nrc : `NRC 0x${r.nrc.nrc}: ${r.nrc.description || ""}`)
+      : "OK";
+    const nrcCls = r.nrc ? "text-amber-300" : "text-emerald-400";
+    const tStr = (r.iso_time || "").slice(11, 19) || "--";
+    return `
+      <tr id="rawBusRow_${idx}" onclick="toggleRawBusRow(${idx})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleRawBusRow(${idx});}" tabindex="0" role="button" aria-expanded="false" class="hover:bg-slate-900/60 cursor-pointer focus:bg-slate-900/80">
+        <td class="py-2 px-2 text-slate-400 whitespace-nowrap">${escapeHtml(tStr)}</td>
+        <td class="py-2 px-2 text-sky-300 font-bold whitespace-nowrap">${escapeHtml(r.module_code || "ECM")}</td>
+        <td class="py-2 px-2 text-slate-300 whitespace-nowrap">${escapeHtml(r.tx_id || "7DF")} → ${escapeHtml(r.rx_id || "--")}</td>
+        <td class="py-2 px-2 text-white font-bold whitespace-nowrap">${escapeHtml(r.cmd)}</td>
+        <td class="py-2 px-2 text-slate-300 max-w-[160px] sm:max-w-xs truncate" title="${escapeHtml(r.raw)}">
+          <span class="text-sky-400 mr-1">▸</span>${escapeHtml(r.raw)}
+        </td>
+        <td class="py-2 px-2 ${nrcCls}">${escapeHtml(nrcTxt)}</td>
+        <td class="py-2 px-2 text-right text-slate-400 whitespace-nowrap">${escapeHtml(r.latency_ms)} ms</td>
+      </tr>
+      <tr id="rawBusDetail_${idx}" class="hidden bg-slate-900/70">
+        <td colspan="7" class="px-3 py-2.5 text-xs font-mono text-slate-200 break-all border-t border-slate-800/60">
+          <div class="text-[11px] text-slate-400 mb-1">Trama completa (${escapeHtml(r.cmd)} • ${escapeHtml(r.tx_id || "7DF")} → ${escapeHtml(r.rx_id || "--")}):</div>
+          <div class="p-2 rounded-lg bg-slate-950 border border-slate-800 select-all">${escapeHtml(r.raw || "(sin respuesta)")}</div>
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
+
+async function exportRawBusJsonl() {
+  if (!currentRawBusRows.length) return showConnAlert("No hay tramas para exportar.", "info");
+  const jsonl = currentRawBusRows.map((r) => JSON.stringify(r)).join("\n");
+  const filename = `raw_bus_${Date.now()}.jsonl`;
+  const res = await OBDTransports.saveOrShareNativeFile(filename, jsonl, "application/x-ndjson");
+  if (res?.ok) {
+    showConnAlert(
+      res.method === "capacitor-share" || res.method === "web-share"
+        ? `Archivo ${res.filename} compartido.`
+        : `Archivo ${res.filename} guardado/descargado.`,
+      "success"
+    );
+  } else if (res && !res.cancelled) {
+    showConnAlert(res.error || "No se pudo exportar el archivo JSONL.", "error");
+  }
+}
+
+function exportRawBusCsv() {
+  if (!currentRawBusRows.length) return showConnAlert("No hay tramas para exportar.", "info");
+  const csv = OBDTransports.rawBusBuffer.exportCsv(currentRawBusRows);
+  const filename = currentRawBusSource.type === "sqlite" && currentRawBusSource.sessionId
+    ? `raw_bus_session_${currentRawBusSource.sessionId}.csv`
+    : `raw_bus_${Date.now()}.csv`;
+  triggerDownload(filename, csv, "text/csv;charset=utf-8;");
+}
+
+async function startCsvLogging() {
+  if (isRecordingCsv) return;
+  const dot = document.getElementById("logDot");
+  const lbl = document.getElementById("logLabel");
+  const pill = document.getElementById("recLivePill");
+  const cnt = document.getElementById("recLiveCount");
+  isRecordingCsv = true;
+  activeRecording = {
+    id: "rec_" + Date.now(),
+    startedAt: new Date().toISOString(),
+    endedAt: null,
+    transport: transportType,
+    vin: vehicleInfo?.vin || "--",
+    rows: [],
+  };
+  await OBDStorage.saveRecording(activeRecording);
+  if (dot) dot.className = "w-2 h-2 rounded-full bg-red-500 pulse-dot";
+  if (lbl) lbl.innerText = "Guardar";
+  pill?.classList.remove("hidden");
+  if (cnt) cnt.innerText = "0";
+  showConnAlert("Grabando en almacenamiento local (IndexedDB)...", "info");
+  await refreshStoredRecordingsList();
+}
+
+async function stopCsvLogging() {
+  if (!isRecordingCsv) return;
+  const dot = document.getElementById("logDot");
+  const lbl = document.getElementById("logLabel");
+  const pill = document.getElementById("recLivePill");
+  isRecordingCsv = false;
+  if (dot) dot.className = "w-2 h-2 rounded-full bg-slate-500";
+  if (lbl) lbl.innerText = "CSV";
+  pill?.classList.add("hidden");
+  if (activeRecording) {
+    activeRecording.endedAt = new Date().toISOString();
+    await OBDStorage.saveRecording(activeRecording);
+    const total = activeRecording.rows.length;
+    activeRecording = null;
+    await refreshStoredRecordingsList();
+    showConnAlert(`Grabación guardada (${total} muestras).`, "success");
+  }
+}
+
+async function toggleLogging() {
+  if (!isRecordingCsv) {
+    await startCsvLogging();
+  } else {
+    await stopCsvLogging();
+  }
+}
+
+function captureCsvRow() {
+  if (!activeRecording) return;
+  const latest = activeTransport?.latest || {};
+  const row = { Timestamp: new Date().toISOString() };
+  OBDCore.SENSOR_CATALOG.forEach((s) => {
+    row[s.id] = latest[s.id] ? latest[s.id].value : "";
+  });
+  activeRecording.rows.push(row);
+  const n = activeRecording.rows.length;
+  const cnt = document.getElementById("recLiveCount");
+  if (cnt) cnt.innerText = String(n);
+  if (n % 5 === 0) OBDStorage.saveRecording(activeRecording);
+}
+
+function rowsToCsv(rows) {
+  if (!rows || !rows.length) return "";
+  const esc = (v) => {
+    const s = String(v === null || v === undefined ? "" : v);
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const headers = Object.keys(rows[0]);
+  const lines = [headers.map(esc).join(",")];
+  for (const r of rows) {
+    lines.push(headers.map((h) => esc(r[h])).join(","));
+  }
+  return lines.join("\n");
+}
+
+async function refreshStoredRecordingsList() {
+  if (!window.OBDStorage) return;
+  const list = await OBDStorage.listRecordings();
+  const badge = document.getElementById("recCountBadge");
+  if (badge) badge.innerText = String(list.length);
+  const container = document.getElementById("recordingsList");
+  if (!container) return;
+
+  if (!list.length) {
+    container.innerHTML = `<div class="glass-card rounded-2xl p-6 text-center text-xs text-slate-400">No hay grabaciones guardadas aún. Presione <strong>CSV</strong> en la barra superior para grabar una sesión.</div>`;
+    return;
+  }
+
+  container.innerHTML = list.map((rec) => {
+    const rows = rec.rows || [];
+    const dt = rec.startedAt ? new Date(rec.startedAt).toLocaleString() : rec.id;
+    const isCurrent = activeRecording && activeRecording.id === rec.id;
+    const maxCool = rows.reduce((m, r) => (typeof r["0105"] === "number" && r["0105"] > m ? r["0105"] : m), -99);
+    const maxRpm = rows.reduce((m, r) => (typeof r["010C"] === "number" && r["010C"] > m ? r["010C"] : m), 0);
+    return `
+      <div class="glass-card rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-sm font-bold text-white">${escapeHtml(dt)}</span>
+            ${isCurrent ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-500/20 text-red-300 border border-red-500/40">GRABANDO</span>` : ""}
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-sky-300">${escapeHtml((rec.transport || "obd").toUpperCase())}</span>
+          </div>
+          <div class="text-xs text-slate-400 font-mono mt-1">
+            Muestras: <strong class="text-white">${rows.length}</strong> • VIN: ${escapeHtml(rec.vin || "--")} • Máx ECT: ${maxCool > -99 ? maxCool + "°C" : "--"} • Máx RPM: ${maxRpm || "--"}
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button onclick="viewStoredRecording('${escapeHtml(rec.id)}')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">👁️ Ver gráfica</button>
+          <button onclick="shareStoredRecording('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">📤 Compartir</button>
+          <button onclick="downloadStoredCsv('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">⬇️ CSV</button>
+          <button onclick="downloadStoredJson('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">⬇️ JSON</button>
+          <button onclick="deleteStoredRecording('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30" aria-label="Eliminar grabación">🗑️</button>
+        </div>
+      </div>`;
+  }).join("");
+}
+
+async function viewStoredRecording(id) {
+  const rec = await OBDStorage.getRecording(id);
+  if (!rec) return;
+  viewedRecording = rec;
+  const rows = rec.rows || [];
+  const panel = document.getElementById("recordingViewerPanel");
+  panel.classList.remove("hidden");
+  panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  document.getElementById("rvTitle").innerText = `Sesión: ${new Date(rec.startedAt).toLocaleString()}`;
+  document.getElementById("rvMeta").innerText = `${rows.length} muestras • Transporte: ${(rec.transport || "").toUpperCase()} • VIN: ${rec.vin || "--"}`;
+
+  const calcStats = (pid, fn) => {
+    const vals = rows.map((r) => r[pid]).filter((v) => typeof v === "number" && !Number.isNaN(v));
+    return vals.length ? fn(vals) : "--";
+  };
+  document.getElementById("rvStatsGrid").innerHTML = `
+    <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5"><div class="text-[10px] text-slate-400">Refrigerante Máx</div><div class="text-base font-bold font-mono text-sky-400">${calcStats("0105", (a) => Math.max(...a) + " °C")}</div></div>
+    <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5"><div class="text-[10px] text-slate-400">MAP Máx</div><div class="text-base font-bold font-mono text-purple-400">${calcStats("010B", (a) => Math.max(...a) + " kPa")}</div></div>
+    <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5"><div class="text-[10px] text-slate-400">RPM Máx</div><div class="text-base font-bold font-mono text-emerald-400">${calcStats("010C", (a) => Math.max(...a) + " RPM")}</div></div>
+    <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5"><div class="text-[10px] text-slate-400">Batería Mín</div><div class="text-base font-bold font-mono text-amber-300">${calcStats("ATRV", (a) => Math.min(...a) + " V")}</div></div>
+  `;
+
+  const recHist = {
+    "0105": rows.map((r) => ({ t: "", v: r["0105"] })).filter((p) => typeof p.v === "number"),
+    "010B": rows.map((r) => ({ t: "", v: r["010B"] })).filter((p) => typeof p.v === "number"),
+    "010C_scaled": rows.map((r) => ({ t: "", v: typeof r["010C"] === "number" ? Math.round(r["010C"] / 20) : null })).filter((p) => typeof p.v === "number"),
+  };
+  drawMultiSeriesChart(document.getElementById("rvChart"), recHist, [
+    { id: "0105", color: "#38bdf8" },
+    { id: "010B", color: "#c084fc" },
+    { id: "010C_scaled", color: "#34d399" },
+  ]);
+}
+
+async function downloadStoredCsv(id) {
+  const rec = await OBDStorage.getRecording(id);
+  if (!rec || !rec.rows?.length) return showConnAlert("La grabación no tiene muestras.", "info");
+  const stamp = (rec.startedAt || id).replace(/[:.]/g, "-").slice(0, 19);
+  triggerDownload(`obd2_log_${stamp}.csv`, rowsToCsv(rec.rows), "text/csv;charset=utf-8;");
+}
+
+async function downloadStoredJson(id) {
+  const rec = await OBDStorage.getRecording(id);
+  if (!rec) return;
+  const stamp = (rec.startedAt || id).replace(/[:.]/g, "-").slice(0, 19);
+  triggerDownload(`obd2_log_${stamp}.json`, JSON.stringify(rec, null, 2), "application/json");
+}
+
+function downloadActiveRecordingCsv() { if (viewedRecording) downloadStoredCsv(viewedRecording.id); }
+function downloadActiveRecordingJson() { if (viewedRecording) downloadStoredJson(viewedRecording.id); }
+function shareActiveRecording() { if (viewedRecording) shareStoredRecording(viewedRecording.id, "csv"); }
+
+async function shareStoredRecording(id, format = "csv") {
+  const rec = await OBDStorage.getRecording(id);
+  if (!rec || !rec.rows?.length) return showConnAlert("La grabación no tiene muestras para compartir.", "info");
+  const stamp = (rec.startedAt || id).replace(/[:.]/g, "-").slice(0, 19);
+  const isJson = format === "json";
+  const filename = isJson ? `obd2_log_${stamp}.json` : `obd2_log_${stamp}.csv`;
+  const mime = isJson ? "application/json" : "text/csv";
+  const content = isJson ? JSON.stringify(rec, null, 2) : rowsToCsv(rec.rows);
+  await shareOrDownloadFile(filename, content, mime, `Telemetría OBD2 (${rec.rows.length} muestras)`, `Registro de telemetría OBD2 Studio - VIN: ${rec.vin || "--"}`);
+}
+
+async function shareOrDownloadFile(filename, content, mime, title, text) {
+  if (window.OBDTransports?.isCapacitorNative?.() && window.OBDTransports?.saveOrShareNativeFile) {
+    const res = await window.OBDTransports.saveOrShareNativeFile(filename, content, mime);
+    if (res?.ok) {
+      showConnAlert("Archivo compartido/guardado correctamente.", "success");
+    } else if (res && !res.cancelled) {
+      showConnAlert(res.error || "No se pudo exportar el archivo.", "error");
+    }
+    return;
+  }
+  try {
+    const blob = new Blob([content], { type: `${mime};charset=utf-8;` });
+    if (navigator.share) {
+      let canShareFiles = false;
+      let fileObj = null;
+      try {
+        fileObj = new File([blob], filename, { type: mime });
+        canShareFiles = !!(navigator.canShare && navigator.canShare({ files: [fileObj] }));
+      } catch (_) {}
+      if (canShareFiles && fileObj) {
+        await navigator.share({ title, text, files: [fileObj] });
+        showConnAlert("Archivo compartido correctamente.", "success");
+        return;
+      }
+      await navigator.share({ title, text: `${text}\n[Archivo: ${filename}]` });
+      triggerDownload(filename, content, mime);
+      return;
+    }
+  } catch (err) {
+    if (err.name === "AbortError") return;
+  }
+  triggerDownload(filename, content, mime);
+  showConnAlert(`Descargando ${filename}...`, "info");
+}
+
+async function deleteStoredRecording(id) {
+  const ok = await showAppConfirm("¿Eliminar esta grabación del navegador?", {
+    title: "Eliminar grabación",
+    confirmLabel: "Eliminar",
+    danger: true,
+  });
+  if (!ok) return;
+  await OBDStorage.deleteRecording(id);
+  if (viewedRecording && viewedRecording.id === id) {
+    viewedRecording = null;
+    document.getElementById("recordingViewerPanel").classList.add("hidden");
+  }
+  await refreshStoredRecordingsList();
+}
+
+async function clearAllStoredRecordings() {
+  const ok = await showAppConfirm("¿Eliminar TODAS las grabaciones almacenadas en el navegador?", {
+    title: "Borrar todas las grabaciones",
+    confirmLabel: "Borrar todas",
+    danger: true,
+  });
+  if (!ok) return;
+  await OBDStorage.clearAllRecordings();
+  viewedRecording = null;
+  document.getElementById("recordingViewerPanel").classList.add("hidden");
+  await refreshStoredRecordingsList();
+}
+
+async function exportDiagnosticReport() {
+  const latest = activeTransport?.latest || {};
+  const v = OBDCore.ProfileStore.getActiveVehicle();
+  const dtcHtml = lastDtcResult
+    ? `<p><strong>MIL:</strong> ${lastDtcResult.mil_on ? "ENCENDIDA" : "Apagada"} | <strong>Confirmados:</strong> ${lastDtcResult.confirmed.map((c) => c.code).join(", ") || "Ninguno"} | <strong>Pendientes:</strong> ${lastDtcResult.pending.map((c) => c.code).join(", ") || "Ninguno"}</p>`
+    : `<p>No se ejecutó escaneo de DTCs en esta sesión.</p>`;
+
+  const rowsHtml = getResolvedCatalog().filter((s) => latest[s.id]).map((s) => {
+    const val = latest[s.id].value;
+    const mm = sessionMinMax[s.id];
+    return `<tr><td>${escapeHtml(s.name)}</td><td><code>${escapeHtml(s.pid)}</code></td><td><strong>${escapeHtml(val)} ${escapeHtml(s.unit)}</strong></td><td>${mm ? mm.min : "-"}</td><td>${mm ? mm.max : "-"}</td></tr>`;
+  }).join("");
+
+  const html = `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Reporte OBD2 Studio</title>
+  <style>body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:1rem;color:#0f172a}table{width:100%;border-collapse:collapse;margin-top:1rem}th,td{border:1px solid #cbd5e1;padding:8px;text-align:left;font-size:13px}th{background:#f1f5f9}.meta{background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:8px}</style>
+  </head><body>
+  <h1>Reporte de Diagnóstico OBD2 Studio</h1>
+  <div class="meta">
+    <p><strong>Vehículo:</strong> ${escapeHtml(v?.name || "--")} | <strong>Fecha:</strong> ${new Date().toLocaleString()} | <strong>Transporte:</strong> ${transportType.toUpperCase()}</p>
+    <p><strong>VIN:</strong> ${escapeHtml(vehicleInfo?.vin || "--")} | <strong>ECU:</strong> ${escapeHtml(vehicleInfo?.ecu_name || "--")} | <strong>Cal ID:</strong> ${escapeHtml(vehicleInfo?.cal_id || "--")}</p>
+    ${dtcHtml}
+  </div>
+  <h2>Sensores Leídos (${Object.keys(latest).length})</h2>
+  <table><thead><tr><th>Sensor</th><th>PID</th><th>Valor Actual</th><th>Mín Sesión</th><th>Máx Sesión</th></tr></thead><tbody>${rowsHtml || "<tr><td colspan='5'>Sin lecturas registradas aún.</td></tr>"}</tbody></table>
+  </body></html>`;
+
+  const filename = `reporte_obd2_${new Date().toISOString().slice(0, 10)}.html`;
+  if (navigator.share) {
+    await shareOrDownloadFile(filename, html, "text/html", "Reporte de Diagnóstico OBD2 Studio", `Reporte OBD-II - VIN: ${vehicleInfo?.vin || "--"}`);
+  } else {
+    triggerDownload(filename, html, "text/html;charset=utf-8;");
+    showConnAlert("Reporte HTML descargado.", "success");
+  }
+}
+
+function triggerDownload(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}

@@ -20,10 +20,59 @@ CUSTOM_VIEWS_JSON_PATH = os.path.join(BASE_DIR, "custom_views.json")
 
 DEFAULT_CUSTOM_VIEWS = [
     {
-        "id": "cooling_bleed",
-        "name": "Purgado Refrigerante & Térmico",
+        "id": "thermal_summary",
+        "name": "Control Térmico y Motor",
         "icon": "🌡️",
-        "description": "Control estricto tras vaciar coolant y armar enfriador EGR",
+        "description": "Supervisión de refrigerante, aire de admisión, RPM y voltaje del sistema",
+        "widgets": [
+            {"sensor_id": "0105", "type": "chart"},
+            {"sensor_id": "010C", "type": "chart"},
+            {"sensor_id": "010F", "type": "gauge"},
+            {"sensor_id": "0142", "type": "gauge"},
+            {"sensor_id": "011F", "type": "card"},
+            {"sensor_id": "0104", "type": "card"},
+        ],
+    },
+    {
+        "id": "intake_load",
+        "name": "Admisión, Carga y Flujo",
+        "icon": "🌀",
+        "description": "Presión absoluta (MAP), flujo MAF, acelerador y presión barométrica",
+        "widgets": [
+            {"sensor_id": "010B", "type": "chart"},
+            {"sensor_id": "0110", "type": "chart"},
+            {"sensor_id": "0111", "type": "gauge"},
+            {"sensor_id": "0104", "type": "gauge"},
+            {"sensor_id": "0133", "type": "card"},
+            {"sensor_id": "010D", "type": "card"},
+        ],
+    },
+]
+
+_GASOLINE_CUSTOM_VIEWS = [
+    {
+        "id": "fuel_trims_o2",
+        "name": "Mezcla, Trims y Sondas O2",
+        "icon": "⛽",
+        "description": "Correcciones STFT/LTFT, sondas lambda y avance de encendido",
+        "widgets": [
+            {"sensor_id": "0106", "type": "chart"},
+            {"sensor_id": "0107", "type": "chart"},
+            {"sensor_id": "0124", "type": "gauge"},
+            {"sensor_id": "0114", "type": "gauge"},
+            {"sensor_id": "010E", "type": "card"},
+            {"sensor_id": "0103", "type": "card"},
+        ],
+    },
+    *DEFAULT_CUSTOM_VIEWS,
+]
+
+_DIESEL_CUSTOM_VIEWS = [
+    {
+        "id": "cooling_bleed",
+        "name": "Térmico Diésel & EGR",
+        "icon": "🌡️",
+        "description": "Refrigerante, aceite, gases EGR y tiempo de funcionamiento",
         "widgets": [
             {"sensor_id": "0105", "type": "chart"},
             {"sensor_id": "0167", "type": "gauge"},
@@ -35,21 +84,77 @@ DEFAULT_CUSTOM_VIEWS = [
     },
     {
         "id": "intake_leak",
-        "name": "Hermeticidad Admisión & Turbo",
+        "name": "Admisión, Turbo VGT & DPF",
         "icon": "🌀",
-        "description": "Verifica fugas en juntas, abrazaderas de intercooler y respuesta EGR/MAP",
+        "description": "Presión de sobrealimentación, EGR, caudal MAF y carga de DPF",
         "widgets": [
             {"sensor_id": "010B", "type": "chart"},
             {"sensor_id": "0170_CMD", "type": "chart"},
             {"sensor_id": "0170_ACT", "type": "chart"},
             {"sensor_id": "0110", "type": "gauge"},
             {"sensor_id": "012D", "type": "gauge"},
-            {"sensor_id": "012C", "type": "card"},
-            {"sensor_id": "0177", "type": "card"},
-            {"sensor_id": "010F", "type": "card"},
+            {"sensor_id": "017A", "type": "card"},
+            {"sensor_id": "017C_IN", "type": "card"},
+            {"sensor_id": "018C", "type": "card"},
         ],
     },
 ]
+
+_DEFAULT_WATCH_IDS_BY_PROFILE = {
+    "generic_obd2": [
+        "0105", "010C", "010D", "0104", "010B", "010F",
+        "0110", "0111", "012F", "0142", "011F", "0133", "0151", "ATRV",
+    ],
+    "generic_gasoline": [
+        "0103", "0105", "010C", "0104", "0106", "0107", "010E",
+        "0114", "0124", "010B", "0110", "0111", "010F", "012F", "0142", "ATRV",
+    ],
+    "generic_diesel": [
+        "0105", "0167", "015C", "016B", "010F", "0177", "0146",
+        "010B", "0133", "0170_CMD", "0170_ACT", "0171",
+        "0110", "012C", "012D", "0111", "010C", "0123", "0149",
+        "ATRV", "0142", "012F", "011F", "010D", "0104",
+        "017A", "017C_IN", "017C_OUT", "018C", "0178",
+    ],
+}
+
+_CHECKLISTS_BY_PROFILE = {
+    "generic_obd2": [
+        {"id": "gen_1", "text": "Verificar voltaje de batería en reposo (>= 12.2V) y en carga (~13.8-14.5V)"},
+        {"id": "gen_2", "text": "Confirmar presión MAP ≈ Barométrica (~100 kPa) con motor apagado en contacto (KOEO)"},
+        {"id": "gen_3", "text": "Verificar ascenso progresivo de ECT hasta temperatura de régimen (~85-95°C)"},
+        {"id": "gen_4", "text": "Confirmar estabilidad de ralentí y ausencia de DTCs pendientes o confirmados"},
+        {"id": "gen_5", "text": "Validar monitores de disponibilidad I/M completados tras ciclo de manejo"},
+    ],
+    "generic_gasoline": [
+        {"id": "gas_1", "text": "Confirmar paso a lazo cerrado (Closed Loop en PID 0103) tras calentar el motor"},
+        {"id": "gas_2", "text": "Verificar trims STFT/LTFT dentro de ±10% en ralentí y carga parcial"},
+        {"id": "gas_3", "text": "Comprobar oscilación de sonda O2 B1S1 (0.1-0.9V) o Lambda ≈ 1.00"},
+        {"id": "gas_4", "text": "Revisar estanqueidad de admisión y respuesta de mariposa/MAF"},
+    ],
+    "generic_diesel": [
+        {"id": "dsl_1", "text": "Verificar nivel de refrigerante, apertura de termostato (~82-88°C) y ausencia de fugas"},
+        {"id": "dsl_2", "text": "Revisar ajuste de abrazaderas de admisión, turbo e intercooler"},
+        {"id": "dsl_3", "text": "Confirmar presión MAP ≈ Barométrica (~100 kPa) antes de dar arranque"},
+        {"id": "dsl_4", "text": "Verificar seguimiento Boost Comandado vs Actual y posición de actuador EGR/VGT"},
+        {"id": "dsl_5", "text": "Comprobar contrapresión diferencial DPF (< 15 mbar en ralentí) y nivel de hollín"},
+    ],
+}
+
+_DEFAULT_DPF_CONFIG = {
+    "egt_sensor_ids": ["017C_IN", "017C_OUT", "0178"],
+    "dp_sensor_id": "017A",
+    "soot_sensor_id": "018C",
+    "soot_pid": "018C",
+    "temp_preheat": 450,
+    "temp_regen_active": 550,
+    "regen_temp_min_c": 550,
+    "temp_critical": 750,
+    "dp_idle_warn": 20,
+    "dp_load_warn": 80,
+    "soot_warn_pct": 50,
+    "soot_crit_pct": 80,
+}
 
 # Mapeo declarativo para las 38 señales estándar SAE J1979 de pid_catalog.py
 _SAE_DECLARATIVE_SPECS = {
@@ -657,7 +762,7 @@ class StudioDB:
                         "obd2_j1979",
                         "Perfil universal compatible con cualquier vehículo OBD-II CAN estándar (SAE J1979).",
                         1,
-                        0,
+                        1,
                     ),
                     (
                         "generic_gasoline",
@@ -702,7 +807,7 @@ class StudioDB:
                         "uds_iso14229",
                         "Perfil optimizado para SsangYong Musso 2.2 Diésel con ECU Delphi DCM6.2AP y módulos UDS.",
                         1,
-                        1,
+                        0,
                     ),
                     (
                         "generic_kwp2000",
@@ -1242,10 +1347,10 @@ class StudioDB:
                         (cmds_j, watch_j, desc, v_slug, fn_code),
                     )
 
-                # 6. Conexiones por defecto
+                # 6. Conexiones por defecto (agnósticas de vehículo para favorecer auto-detección)
                 connections_seed = [
-                    ("Wi-Fi ELM327 (192.168.0.10:35000)", "wifi_tcp", "192.168.0.10", 35000, None, None, "ssangyong_musso_2022_d22dtr", 1, "{}"),
-                    ("Demo / Replay", "demo", "demo", 0, None, None, "ssangyong_musso_2022_d22dtr", 0, "{}"),
+                    ("Wi-Fi ELM327 (192.168.0.10:35000)", "wifi_tcp", "192.168.0.10", 35000, None, None, None, 1, "{}"),
+                    ("Demo / Replay", "demo", "demo", 0, None, None, None, 0, "{}"),
                     ("WebSerial USB", "webserial", None, None, 38400, None, None, 0, "{}"),
                     ("WebBluetooth BLE", "webbluetooth", None, None, None, "V-LINK", None, 0, "{}"),
                 ]
@@ -1260,7 +1365,7 @@ class StudioDB:
                         (*c, now),
                     )
 
-                # 7. Migrar custom_views.json -> vehicle_configs si existe, o sembrar vistas por defecto
+                # 7. Configuraciones declarativas por familia + migración de custom_views.json
                 views_payload = None
                 if views_path and os.path.exists(views_path):
                     try:
@@ -1272,34 +1377,47 @@ class StudioDB:
                         views_payload = None
 
                 if views_payload is None:
-                    views_payload = DEFAULT_CUSTOM_VIEWS
+                    views_payload = _DIESEL_CUSTOM_VIEWS
 
-                conn.execute(
-                    """
-                    INSERT OR IGNORE INTO vehicle_configs
-                    (vehicle_slug, config_key, config_json, updated_at)
-                    VALUES (?, ?, ?, ?)
-                    """,
+                configs_seed = [
+                    ("generic_obd2", "custom_views", DEFAULT_CUSTOM_VIEWS),
+                    ("generic_obd2", "default_watch_ids", _DEFAULT_WATCH_IDS_BY_PROFILE["generic_obd2"]),
+                    ("generic_obd2", "checklists", _CHECKLISTS_BY_PROFILE["generic_obd2"]),
+                    ("generic_gasoline", "custom_views", _GASOLINE_CUSTOM_VIEWS),
+                    ("generic_gasoline", "default_watch_ids", _DEFAULT_WATCH_IDS_BY_PROFILE["generic_gasoline"]),
+                    ("generic_gasoline", "checklists", _CHECKLISTS_BY_PROFILE["generic_gasoline"]),
+                    ("generic_diesel", "custom_views", _DIESEL_CUSTOM_VIEWS),
+                    ("generic_diesel", "default_watch_ids", _DEFAULT_WATCH_IDS_BY_PROFILE["generic_diesel"]),
+                    ("generic_diesel", "checklists", _CHECKLISTS_BY_PROFILE["generic_diesel"]),
+                    ("generic_diesel", "dpf", _DEFAULT_DPF_CONFIG),
+                    ("ssangyong_musso_2022_d22dtr", "custom_views", views_payload),
                     (
                         "ssangyong_musso_2022_d22dtr",
-                        "custom_views",
-                        json.dumps(views_payload, ensure_ascii=False),
-                        now,
+                        "dpf",
+                        {
+                            **_DEFAULT_DPF_CONFIG,
+                            "temp_regen_active": 560,
+                            "regen_temp_min_c": 560,
+                            "temp_critical": 760,
+                            "dp_idle_warn": 18,
+                            "dp_load_warn": 75,
+                        },
                     ),
-                )
-                conn.execute(
-                    """
-                    INSERT OR IGNORE INTO vehicle_configs
-                    (vehicle_slug, config_key, config_json, updated_at)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (
-                        "generic_obd2",
-                        "custom_views",
-                        json.dumps(DEFAULT_CUSTOM_VIEWS, ensure_ascii=False),
-                        now,
-                    ),
-                )
+                ]
+                for cfg_slug, cfg_key, cfg_val in configs_seed:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO vehicle_configs
+                        (vehicle_slug, config_key, config_json, updated_at)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (
+                            cfg_slug,
+                            cfg_key,
+                            json.dumps(cfg_val, ensure_ascii=False),
+                            now,
+                        ),
+                    )
 
     def get_active_vehicle_slug(self):
         with self._lock:

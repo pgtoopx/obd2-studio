@@ -1,6 +1,6 @@
 """
 Catálogo completo de PIDs SAE J1979 / OBD-II y decodificadores
-Optimizado para SsangYong Musso 2022 (2.2 e-XDi D22DTR) y vehículos CAN estándar.
+para vehículos CAN 11/29-bit, KWP2000 e ISO 9141 estándar.
 """
 
 def u8(b):
@@ -36,7 +36,7 @@ def decode_dtc_pair(b1_hex, b2_hex):
     d2 = b1 & 0x0F
     return f"{prefix}{d1}{d2:X}{b2:02X}"
 
-# Diccionario de descripciones técnicas para DTCs comunes (en especial SsangYong / Diésel)
+# Diccionario de descripciones técnicas para DTCs comunes OBD-II
 DTC_DESCRIPTIONS = {
     "P00AF": "Actuador de Control de Presión de Turbo 'A' - Rendimiento del Módulo / Trabado",
     "P0299": "Turbo / Supercargador - Presión de Sobrealimentación Baja (Underboost)",
@@ -207,6 +207,69 @@ def dec_egt_78(d):
     if len(d) >= 3:
         return round(u16(d[1], d[2]) * 0.1 - 40.0, 1)
     return None
+
+def dec_trim_pct(d):
+    # PIDs 0106..0109: (A - 128) * 100 / 128
+    return round((u8(d[0]) - 128) * 100.0 / 128.0, 1)
+
+def dec_o2_narrow_v(d):
+    # PIDs 0114..011B: A * 0.005 V
+    return round(u8(d[0]) * 0.005, 3)
+
+def dec_o2_wide_lambda(d):
+    # PIDs 0124..013B: ((A*256)+B) * 2 / 65536
+    return round(u16(d[0], d[1]) * 2.0 / 65536.0, 3)
+
+_FUEL_SYS_BITS = (
+    (0x01, "Open loop (insufficient engine temp)"),
+    (0x02, "Closed loop (O2 sensor feedback)"),
+    (0x04, "Open loop (engine load / decel fuel cut)"),
+    (0x08, "Open loop (system failure)"),
+    (0x10, "Closed loop (O2 feedback fault)"),
+)
+
+def _fmt_fuel_sys(val):
+    if val == 0:
+        return "Off / Inactive"
+    parts = [lbl for mask, lbl in _FUEL_SYS_BITS if val & mask]
+    return " + ".join(parts) if parts else f"Unknown (0x{val:02X})"
+
+def dec_fuel_system_03(d):
+    s1 = _fmt_fuel_sys(u8(d[0]))
+    if len(d) >= 2 and u8(d[1]) != 0:
+        return f"S1: {s1} | S2: {_fmt_fuel_sys(u8(d[1]))}"
+    return s1
+
+_FUEL_TYPE_LABELS = {
+    0: "Not available",
+    1: "Gasoline",
+    2: "Methanol",
+    3: "Ethanol",
+    4: "Diesel",
+    5: "LPG",
+    6: "CNG",
+    7: "Propane",
+    8: "Electric",
+    9: "Bifuel running Gasoline",
+    10: "Bifuel running Methanol",
+    11: "Bifuel running Ethanol",
+    12: "Bifuel running LPG",
+    13: "Bifuel running CNG",
+    14: "Bifuel running Propane",
+    15: "Bifuel running Electricity",
+    16: "Bifuel running electric and combustion engine",
+    17: "Hybrid Gasoline",
+    18: "Hybrid Ethanol",
+    19: "Hybrid Diesel",
+    20: "Hybrid Electric",
+    21: "Hybrid Electric and Combustion",
+    22: "Hybrid Regenerative",
+    23: "Bifuel running Diesel",
+}
+
+def dec_fuel_type_51(d):
+    val = u8(d[0])
+    return _FUEL_TYPE_LABELS.get(val, f"Unknown ({val})")
 
 
 # Catálogo maestro de sensores disponibles
@@ -754,6 +817,215 @@ SENSOR_CATALOG = [
 
 CATALOG_BY_ID = {item["id"]: item for item in SENSOR_CATALOG}
 
+# PIDs SAE J1979 adicionales (universales + motores a gasolina/spark)
+EXTRA_SAE_CATALOG = [
+    {
+        "id": "0103",
+        "pid": "0103",
+        "name": "Estado Sistema de Combustible",
+        "short": "Sist. Comb.",
+        "unit": "",
+        "category": "fuel_engine",
+        "min": 0,
+        "max": 16,
+        "description": "Estado del lazo de control de combustible SAE J1979 (PID 0103).",
+        "decoder": dec_fuel_system_03,
+        "min_bytes": 1,
+    },
+    {
+        "id": "0130",
+        "pid": "0130",
+        "name": "Calentamientos desde Borrado DTCs",
+        "short": "Ciclos Calent.",
+        "unit": "",
+        "category": "electrical_levels",
+        "min": 0,
+        "max": 255,
+        "description": "Cantidad de ciclos de calentamiento completados desde el último borrado de DTCs (PID 0130).",
+        "decoder": dec_u8,
+        "min_bytes": 1,
+    },
+    {
+        "id": "014D",
+        "pid": "014D",
+        "name": "Tiempo Motor con MIL Encendido",
+        "short": "Tiempo MIL",
+        "unit": "min",
+        "category": "electrical_levels",
+        "min": 0,
+        "max": 65535,
+        "description": "Minutos acumulados con la luz Check Engine (MIL) activa (PID 014D).",
+        "decoder": dec_runtime,
+        "min_bytes": 2,
+    },
+    {
+        "id": "014E",
+        "pid": "014E",
+        "name": "Tiempo desde Borrado DTCs",
+        "short": "Tiempo Borrado",
+        "unit": "min",
+        "category": "electrical_levels",
+        "min": 0,
+        "max": 65535,
+        "description": "Minutos de funcionamiento del motor desde el último borrado de fallas (PID 014E).",
+        "decoder": dec_runtime,
+        "min_bytes": 2,
+    },
+    {
+        "id": "0151",
+        "pid": "0151",
+        "name": "Tipo de Combustible (SAE J1979)",
+        "short": "Combustible Tipo",
+        "unit": "",
+        "category": "fuel_engine",
+        "min": 0,
+        "max": 23,
+        "description": "Tipo de combustible reportado por la ECU según tabla SAE J1979 (PID 0151).",
+        "decoder": dec_fuel_type_51,
+        "min_bytes": 1,
+    },
+    {
+        "id": "0106",
+        "pid": "0106",
+        "name": "Ajuste Combustible Corto Plazo B1 (STFT)",
+        "short": "STFT B1",
+        "unit": "%",
+        "category": "fuel_engine",
+        "min": -100,
+        "max": 99.2,
+        "warn_low": -15,
+        "crit_low": -25,
+        "warn_high": 15,
+        "crit_high": 25,
+        "description": "Corrección instantánea de mezcla banco 1 (PID 0106).",
+        "decoder": dec_trim_pct,
+        "min_bytes": 1,
+    },
+    {
+        "id": "0107",
+        "pid": "0107",
+        "name": "Ajuste Combustible Largo Plazo B1 (LTFT)",
+        "short": "LTFT B1",
+        "unit": "%",
+        "category": "fuel_engine",
+        "min": -100,
+        "max": 99.2,
+        "warn_low": -12,
+        "crit_low": -22,
+        "warn_high": 12,
+        "crit_high": 22,
+        "description": "Corrección adaptativa aprendida banco 1 (PID 0107).",
+        "decoder": dec_trim_pct,
+        "min_bytes": 1,
+    },
+    {
+        "id": "0108",
+        "pid": "0108",
+        "name": "Ajuste Combustible Corto Plazo B2 (STFT)",
+        "short": "STFT B2",
+        "unit": "%",
+        "category": "fuel_engine",
+        "min": -100,
+        "max": 99.2,
+        "warn_low": -15,
+        "crit_low": -25,
+        "warn_high": 15,
+        "crit_high": 25,
+        "description": "Corrección instantánea de mezcla banco 2 (PID 0108).",
+        "decoder": dec_trim_pct,
+        "min_bytes": 1,
+    },
+    {
+        "id": "0109",
+        "pid": "0109",
+        "name": "Ajuste Combustible Largo Plazo B2 (LTFT)",
+        "short": "LTFT B2",
+        "unit": "%",
+        "category": "fuel_engine",
+        "min": -100,
+        "max": 99.2,
+        "warn_low": -12,
+        "crit_low": -22,
+        "warn_high": 12,
+        "crit_high": 22,
+        "description": "Corrección adaptativa aprendida banco 2 (PID 0109).",
+        "decoder": dec_trim_pct,
+        "min_bytes": 1,
+    },
+    {
+        "id": "010E",
+        "pid": "010E",
+        "name": "Avance de Encendido",
+        "short": "Avance Enc.",
+        "unit": "°",
+        "category": "fuel_engine",
+        "min": -64,
+        "max": 63.5,
+        "description": "Avance de chispa respecto al PMS (PID 010E).",
+        "decoder": dec_timing,
+        "min_bytes": 1,
+    },
+    {
+        "id": "0114",
+        "pid": "0114",
+        "name": "Voltaje Sonda O2 Banco 1 Sensor 1",
+        "short": "O2 B1S1",
+        "unit": "V",
+        "category": "fuel_engine",
+        "min": 0,
+        "max": 1.275,
+        "description": "Voltaje del sensor de oxígeno banda estrecha pre-catalizador B1S1 (PID 0114).",
+        "decoder": dec_o2_narrow_v,
+        "min_bytes": 1,
+    },
+    {
+        "id": "0115",
+        "pid": "0115",
+        "name": "Voltaje Sonda O2 Banco 1 Sensor 2",
+        "short": "O2 B1S2",
+        "unit": "V",
+        "category": "fuel_engine",
+        "min": 0,
+        "max": 1.275,
+        "description": "Voltaje del sensor de oxígeno post-catalizador B1S2 (PID 0115).",
+        "decoder": dec_o2_narrow_v,
+        "min_bytes": 1,
+    },
+    {
+        "id": "0124",
+        "pid": "0124",
+        "name": "Sonda O2 Banda Ancha B1S1 (Lambda)",
+        "short": "Lambda B1S1",
+        "unit": "λ",
+        "category": "fuel_engine",
+        "min": 0,
+        "max": 2.0,
+        "warn_low": 0.85,
+        "warn_high": 1.15,
+        "description": "Relación aire-combustible Lambda de sensor wideband B1S1 (PID 0124).",
+        "decoder": dec_o2_wide_lambda,
+        "min_bytes": 2,
+    },
+    {
+        "id": "0134",
+        "pid": "0134",
+        "name": "Sonda O2 Banda Ancha B1S1-2 (Lambda)",
+        "short": "Lambda B1S1-2",
+        "unit": "λ",
+        "category": "fuel_engine",
+        "min": 0,
+        "max": 2.0,
+        "warn_low": 0.85,
+        "warn_high": 1.15,
+        "description": "Relación aire-combustible Lambda de sensor wideband corriente (PID 0134).",
+        "decoder": dec_o2_wide_lambda,
+        "min_bytes": 2,
+    },
+]
+
+ALL_SAE_CATALOG = SENSOR_CATALOG + EXTRA_SAE_CATALOG
+ALL_SAE_BY_ID = {item["id"]: item for item in ALL_SAE_CATALOG}
+
 CATEGORIES = [
     {"id": "cooling", "name": "Refrigerante y Temperaturas", "icon": "🌡️"},
     {"id": "intake_boost", "name": "Admisión, Turbo y EGR", "icon": "🌀"},
@@ -762,8 +1034,9 @@ CATEGORIES = [
     {"id": "dpf_exhaust", "name": "DPF y Escape", "icon": "🛡️"},
 ]
 
-# PIDs por defecto confirmados en la SsangYong Musso 2022 para modo exploración offline/demo
-MUSSO_DEFAULT_SUPPORTED = [s["id"] for s in SENSOR_CATALOG]
+DEFAULT_SUPPORTED_PIDS = [s["id"] for s in SENSOR_CATALOG]
+# Alias legacy mantenido por compatibilidad hacia atrás
+MUSSO_DEFAULT_SUPPORTED = DEFAULT_SUPPORTED_PIDS
 
 def extract_data_bytes(raw_str, expected_mode, expected_pid_hex):
     """

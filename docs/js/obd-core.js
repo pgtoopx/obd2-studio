@@ -651,18 +651,18 @@
   }
 
   const FUEL_SYSTEM_STATUS_BITS = [
-    [0x01, "Open loop (insufficient engine temp)"],
-    [0x02, "Closed loop (O2 sensor feedback)"],
-    [0x04, "Open loop (engine load / decel fuel cut)"],
-    [0x08, "Open loop (system failure)"],
-    [0x10, "Closed loop (O2 feedback fault)"],
+    [0x01, "Lazo abierto (temp. motor insuficiente)"],
+    [0x02, "Lazo cerrado (control por sonda O2)"],
+    [0x04, "Lazo abierto (carga de motor / corte desacel.)"],
+    [0x08, "Lazo abierto (falla del sistema)"],
+    [0x10, "Lazo cerrado (falla en realimentación O2)"],
   ];
 
   function _decodeFuelSystemByte(byteVal) {
-    if (byteVal === 0) return "Off / Inactive";
+    if (byteVal === 0) return "Inactivo";
     const parts = FUEL_SYSTEM_STATUS_BITS.filter(([mask]) => Boolean(byteVal & mask)).map(([, label]) => label);
     if (parts.length) return parts.join(" + ");
-    return `Unknown (0x${byteVal.toString(16).toUpperCase().padStart(2, "0")})`;
+    return `Desconocido (0x${byteVal.toString(16).toUpperCase().padStart(2, "0")})`;
   }
 
   function _runSpecialDecoder(name, ints, hexs, rawText = null) {
@@ -821,43 +821,43 @@
   }
 
   const ISO14229_IDENT_DIDS = {
-    F180: { did: "F180", label: "Boot Software Identification", mode: "ascii" },
-    F181: { did: "F181", label: "Application Software Identification", mode: "ascii" },
-    F182: { did: "F182", label: "Application Data Identification", mode: "hex_or_ascii" },
-    F186: { did: "F186", label: "Active Diagnostic Session", mode: "session" },
-    F187: { did: "F187", label: "Vehicle Manufacturer Spare Part Number", mode: "ascii" },
-    F188: { did: "F188", label: "Vehicle Manufacturer ECU Software Number", mode: "ascii" },
-    F189: { did: "F189", label: "Vehicle Manufacturer ECU Software Version", mode: "ascii" },
-    F18A: { did: "F18A", label: "System Supplier Identifier", mode: "ascii" },
-    F18B: { did: "F18B", label: "ECU Manufacturing Date", mode: "hex_or_ascii" },
-    F18C: { did: "F18C", label: "ECU Serial Number", mode: "ascii" },
-    F190: { did: "F190", label: "Vehicle Identification Number (VIN)", mode: "ascii" },
-    F191: { did: "F191", label: "Vehicle Manufacturer ECU Hardware Number", mode: "ascii" },
-    F192: { did: "F192", label: "System Supplier ECU Hardware Number", mode: "ascii" },
-    F194: { did: "F194", label: "System Supplier ECU Software Number", mode: "ascii" },
-    F195: { did: "F195", label: "System Supplier ECU Software Version", mode: "ascii" },
-    F197: { did: "F197", label: "System Name or Engine Type", mode: "ascii" },
-    F19D: { did: "F19D", label: "ECU Installation Date", mode: "hex_or_ascii" },
-    F19E: { did: "F19E", label: "ODX File Identifier", mode: "ascii" },
+    F180: { did: "F180", label: "Identificación de software de arranque (Boot)", mode: "ascii" },
+    F181: { did: "F181", label: "Identificación de software de aplicación", mode: "ascii" },
+    F182: { did: "F182", label: "Identificación de datos de aplicación", mode: "hex_or_ascii" },
+    F186: { did: "F186", label: "Sesión diagnóstica activa", mode: "session" },
+    F187: { did: "F187", label: "N.º de repuesto fabricante (Spare Part)", mode: "ascii" },
+    F188: { did: "F188", label: "N.º de software ECU fabricante", mode: "ascii" },
+    F189: { did: "F189", label: "Versión de software ECU fabricante", mode: "ascii" },
+    F18A: { did: "F18A", label: "Identificador del proveedor", mode: "ascii" },
+    F18B: { did: "F18B", label: "Fecha de fabricación ECU", mode: "hex_or_ascii" },
+    F18C: { did: "F18C", label: "N.º de serie ECU", mode: "ascii" },
+    F190: { did: "F190", label: "VIN (Número de identificación vehicular)", mode: "ascii" },
+    F191: { did: "F191", label: "N.º de hardware ECU fabricante", mode: "ascii" },
+    F192: { did: "F192", label: "N.º de hardware ECU proveedor", mode: "ascii" },
+    F194: { did: "F194", label: "N.º de software ECU proveedor", mode: "ascii" },
+    F195: { did: "F195", label: "Versión de software ECU proveedor", mode: "ascii" },
+    F197: { did: "F197", label: "Nombre de sistema o tipo de motor", mode: "ascii" },
+    F19D: { did: "F19D", label: "Fecha de instalación ECU", mode: "hex_or_ascii" },
+    F19E: { did: "F19E", label: "Identificador de archivo ODX", mode: "ascii" },
   };
 
   const _UDS_SESSION_NAMES = {
-    0x01: "Default Session",
-    0x02: "Programming Session",
-    0x03: "Extended Diagnostic Session",
-    0x04: "Safety System Diagnostic Session",
+    0x01: "Sesión por defecto",
+    0x02: "Sesión de programación",
+    0x03: "Sesión diagnóstica extendida",
+    0x04: "Sesión de sistema de seguridad",
   };
 
   const _STANDARD_SNAPSHOT_DIDS = {
-    F404: { label: "Calculated Engine Load", unit: "%", byte_len: 1, bix: 0, bit_len: 8, mul: 100, div: 255, round_digits: 1 },
-    F405: { label: "Engine Coolant Temp (ECT)", unit: "°C", byte_len: 1, bix: 0, bit_len: 8, add_offset: -40 },
-    F40B: { label: "Intake Manifold Pressure (MAP)", unit: "kPa", byte_len: 1, bix: 0, bit_len: 8 },
-    F40C: { label: "Engine RPM", unit: "RPM", byte_len: 2, bix: 0, bit_len: 16, div: 4, round_digits: 0 },
-    F40D: { label: "Vehicle Speed", unit: "km/h", byte_len: 1, bix: 0, bit_len: 8 },
-    F40F: { label: "Intake Air Temp (IAT)", unit: "°C", byte_len: 1, bix: 0, bit_len: 8, add_offset: -40 },
-    F410: { label: "Mass Air Flow (MAF)", unit: "g/s", byte_len: 2, bix: 0, bit_len: 16, div: 100, round_digits: 2 },
-    F411: { label: "Throttle Position", unit: "%", byte_len: 1, bix: 0, bit_len: 8, mul: 100, div: 255, round_digits: 1 },
-    F423: { label: "Fuel Rail Pressure", unit: "kPa", byte_len: 2, bix: 0, bit_len: 16, mul: 10, round_digits: 0 },
+    F404: { label: "Carga calculada de motor", unit: "%", byte_len: 1, bix: 0, bit_len: 8, mul: 100, div: 255, round_digits: 1 },
+    F405: { label: "Temp. refrigerante (ECT)", unit: "°C", byte_len: 1, bix: 0, bit_len: 8, add_offset: -40 },
+    F40B: { label: "Presión múltiple admisión (MAP)", unit: "kPa", byte_len: 1, bix: 0, bit_len: 8 },
+    F40C: { label: "Régimen motor (RPM)", unit: "RPM", byte_len: 2, bix: 0, bit_len: 16, div: 4, round_digits: 0 },
+    F40D: { label: "Velocidad del vehículo", unit: "km/h", byte_len: 1, bix: 0, bit_len: 8 },
+    F40F: { label: "Temp. aire admisión (IAT)", unit: "°C", byte_len: 1, bix: 0, bit_len: 8, add_offset: -40 },
+    F410: { label: "Flujo masa de aire (MAF)", unit: "g/s", byte_len: 2, bix: 0, bit_len: 16, div: 100, round_digits: 2 },
+    F411: { label: "Posición acelerador (TPS)", unit: "%", byte_len: 1, bix: 0, bit_len: 8, mul: 100, div: 255, round_digits: 1 },
+    F423: { label: "Presión riel combustible", unit: "kPa", byte_len: 2, bix: 0, bit_len: 16, mul: 10, round_digits: 0 },
     F442: { label: "Control Module Voltage", unit: "V", byte_len: 2, bix: 0, bit_len: 16, div: 1000, round_digits: 2 },
     F446: { label: "Ambient Air Temp", unit: "°C", byte_len: 1, bix: 0, bit_len: 8, add_offset: -40 },
     F186: { label: "Active Diagnostic Session", unit: "", byte_len: 1 },
@@ -1095,29 +1095,29 @@
   }
 
   const READINESS_CONTINUOUS = [
-    ["misfire", "Misfire", 0x01, 0x10],
-    ["fuel_system", "Fuel System", 0x02, 0x20],
-    ["components", "Comprehensive Components", 0x04, 0x40],
+    ["misfire", "Fallos de encendido (Misfire)", 0x01, 0x10],
+    ["fuel_system", "Sistema de combustible", 0x02, 0x20],
+    ["components", "Componentes integrales", 0x04, 0x40],
   ];
 
   const READINESS_SPARK_NON_CONTINUOUS = [
-    [0, "catalyst", "Catalyst"],
-    [1, "heated_catalyst", "Heated Catalyst"],
-    [2, "evap_system", "Evaporative System"],
-    [3, "secondary_air", "Secondary Air System"],
-    [4, "ac_refrigerant", "A/C Refrigerant"],
-    [5, "o2_sensor", "Oxygen Sensor"],
-    [6, "o2_sensor_heater", "Oxygen Sensor Heater"],
-    [7, "egr_vvt", "EGR / VVT System"],
+    [0, "catalyst", "Catalizador"],
+    [1, "heated_catalyst", "Catalizador calentado"],
+    [2, "evap_system", "Sistema evaporativo (EVAP)"],
+    [3, "secondary_air", "Aire secundario"],
+    [4, "ac_refrigerant", "Refrigerante A/C"],
+    [5, "o2_sensor", "Sensor de oxígeno (O2)"],
+    [6, "o2_sensor_heater", "Calefactor sensor O2"],
+    [7, "egr_vvt", "Sistema EGR / VVT"],
   ];
 
   const READINESS_COMPRESSION_NON_CONTINUOUS = [
-    [0, "nmhc_catalyst", "NMHC Catalyst"],
-    [1, "nox_scr_monitor", "NOx / SCR Aftertreatment"],
-    [3, "boost_pressure", "Boost Pressure System"],
-    [5, "exhaust_gas_sensor", "Exhaust Gas Sensor"],
-    [6, "pm_filter", "PM Filter (DPF)"],
-    [7, "egr_vvt", "EGR / VVT System"],
+    [0, "nmhc_catalyst", "Catalizador NMHC"],
+    [1, "nox_scr_monitor", "Post-tratamiento NOx / SCR"],
+    [3, "boost_pressure", "Control de presión turbo"],
+    [5, "exhaust_gas_sensor", "Sensor de gases de escape"],
+    [6, "pm_filter", "Filtro de partículas (DPF)"],
+    [7, "egr_vvt", "Sistema EGR / VVT"],
   ];
 
   function _stripMode01ReadinessHeader(ints) {
@@ -1286,41 +1286,41 @@
   };
 
   const MODE06_MID_LABELS = {
-    0x01: "O2 Sensor Monitor B1S1",
-    0x02: "O2 Sensor Monitor B1S2",
-    0x05: "O2 Sensor Monitor B2S1",
-    0x06: "O2 Sensor Monitor B2S2",
-    0x21: "Catalyst Monitor Bank 1",
-    0x22: "Catalyst Monitor Bank 2",
-    0x31: "EGR Monitor Bank 1",
-    0x35: "VVT Monitor Bank 1",
-    0x3A: 'EVAP Monitor (0.090")',
-    0x3B: 'EVAP Monitor (0.040")',
-    0x3C: 'EVAP Monitor (0.020")',
-    0x3D: "Purge Flow Monitor",
-    0x41: "O2 Sensor Heater B1S1",
-    0x42: "O2 Sensor Heater B1S2",
-    0x71: "Boost Pressure Control B1",
-    0x81: "Fuel System Monitor B1",
-    0xA1: "Misfire Monitor General",
-    0xA2: "Misfire Cylinder 1",
-    0xA3: "Misfire Cylinder 2",
-    0xA4: "Misfire Cylinder 3",
-    0xA5: "Misfire Cylinder 4",
-    0xB2: "PM Filter Monitor Bank 1",
+    0x01: "Monitor sensor O2 B1S1",
+    0x02: "Monitor sensor O2 B1S2",
+    0x05: "Monitor sensor O2 B2S1",
+    0x06: "Monitor sensor O2 B2S2",
+    0x21: "Monitor catalizador Banco 1",
+    0x22: "Monitor catalizador Banco 2",
+    0x31: "Monitor EGR Banco 1",
+    0x35: "Monitor VVT Banco 1",
+    0x3A: 'Monitor EVAP (0.090")',
+    0x3B: 'Monitor EVAP (0.040")',
+    0x3C: 'Monitor EVAP (0.020")',
+    0x3D: "Monitor flujo de purga",
+    0x41: "Calefactor sensor O2 B1S1",
+    0x42: "Calefactor sensor O2 B1S2",
+    0x71: "Control presión turbo B1",
+    0x81: "Monitor combustible B1",
+    0xA1: "Monitor Misfire general",
+    0xA2: "Misfire Cilindro 1",
+    0xA3: "Misfire Cilindro 2",
+    0xA4: "Misfire Cilindro 3",
+    0xA5: "Misfire Cilindro 4",
+    0xB2: "Monitor filtro DPF Banco 1",
   };
 
   const MODE06_TID_LABELS = {
-    0x01: "Rich to lean sensor threshold",
-    0x02: "Lean to rich sensor threshold",
-    0x03: "Low sensor voltage for switch time",
-    0x04: "High sensor voltage for switch time",
-    0x05: "Rich to lean sensor switch time",
-    0x06: "Lean to rich sensor switch time",
-    0x07: "Minimum sensor voltage",
-    0x08: "Maximum sensor voltage",
-    0x09: "Time between sensor transitions",
-    0x0A: "Sensor period",
+    0x01: "Umbral sensor rico a pobre",
+    0x02: "Umbral sensor pobre a rico",
+    0x03: "Voltaje bajo para tiempo de conmutación",
+    0x04: "Voltaje alto para tiempo de conmutación",
+    0x05: "Tiempo conmutación rico a pobre",
+    0x06: "Tiempo conmutación pobre a rico",
+    0x07: "Voltaje mínimo del sensor",
+    0x08: "Voltaje máximo del sensor",
+    0x09: "Tiempo entre transiciones",
+    0x0A: "Período del sensor",
   };
 
   function _scaleMode06Value(rawU16, uasid) {
@@ -1972,7 +1972,6 @@
       if (!clean) return null;
       const res = matchVehicleProfile(this.vehicles, { vin: clean });
       if (res.confidence === "vin_pattern" && res.vehicle) return res.vehicle;
-      if (clean.includes("MUSSO")) return this.vehicles["ssangyong_musso_2022_d22dtr"] || null;
       return null;
     },
 

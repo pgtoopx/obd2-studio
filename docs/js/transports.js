@@ -1344,7 +1344,7 @@
       this.latest = {};
       this.history = {};
       this.supportedIds = OBDCore.SENSOR_CATALOG.map((s) => s.id);
-      this.vehicleSlug = vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug() || "ssangyong_musso_2022_d22dtr";
+      this.vehicleSlug = vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug() || "generic_obd2";
       this.adapterVersion = "Simulador Multi-Protocolo ELM327 v2.1";
       this.protocol = "ISO 15765-4 CAN (11-bit 500 kbps)";
       this.batteryVoltage = 14.2;

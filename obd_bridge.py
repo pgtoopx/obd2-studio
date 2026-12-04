@@ -7,6 +7,7 @@ import csv
 import math
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -17,8 +18,10 @@ from datetime import datetime
 
 from db import get_db
 from pid_catalog import (
+    ALL_SAE_BY_ID,
+    ALL_SAE_CATALOG,
     CATALOG_BY_ID,
-    MUSSO_DEFAULT_SUPPORTED,
+    DEFAULT_SUPPORTED_PIDS,
     SENSOR_CATALOG,
     decode_dtc_pair,
     describe_dtc,
@@ -26,6 +29,7 @@ from pid_catalog import (
     parse_bitmask_pids,
 )
 from protocol_engine import (
+    BUS_PROTOCOLS,
     _decode_vin_from_frames,
     build_module_switch_cmds,
     decode_im_readiness,
@@ -209,13 +213,11 @@ class OBDBridge:
         self._replay_tx = "7DF"
         self._replay_rx = ""
 
-        # PIDs descubiertos y lista activa en observación
-        self.supported_ids = list(MUSSO_DEFAULT_SUPPORTED)
+        # PIDs descubiertos y lista activa en observación (derivados del perfil activo)
+        self.supported_ids = list(DEFAULT_SUPPORTED_PIDS)
         self.watch_ids = [
-            "0105", "0167", "015C", "016B", "010F", "0177",
-            "010B", "0133", "0170_CMD", "0170_ACT", "0171",
-            "0110", "012C", "012D", "010C", "0123", "0149",
-            "ATRV", "0142", "012F", "011F", "017A",
+            "0105", "010C", "010D", "0104", "010B", "010F",
+            "0110", "0111", "012F", "0142", "011F", "ATRV",
         ]
 
         # Últimas lecturas y buffer histórico (últimos 180 puntos por sensor)
@@ -246,6 +248,51 @@ class OBDBridge:
         self._demo_start = time.time()
 
         self._reload_profile(self.vehicle_slug)
+        self.supported_ids = self._default_supported_for_profile(self._profile)
+        self.watch_ids = self._default_watch_for_profile(self._profile)
+
+    def _default_supported_for_profile(self, profile=None):
+        prof = profile or self._profile or {}
+        obd_signals = [
+            s["signal_key"]
+            for s in prof.get("signals", [])
+            if str(s.get("command") or "").upper().startswith("01")
+            or str(s.get("command") or "").upper() == "ATRV"
+        ]
+        return obd_signals or list(DEFAULT_SUPPORTED_PIDS)
+
+    def _default_watch_for_profile(self, profile=None):
+        prof = profile or self._profile or {}
+        cfg_watch = prof.get("configs", {}).get("default_watch_ids")
+        if isinstance(cfg_watch, list):
+            valid_cfg = [w for w in cfg_watch if w in self._signal_defs or w in ALL_SAE_BY_ID]
+            if valid_cfg:
+                return valid_cfg
+        for fn in prof.get("functions", []):
+            if fn.get("function_type") == "live_preset" and isinstance(fn.get("watch_ids"), list):
+                valid_fn = [w for w in fn["watch_ids"] if w in self._signal_defs or w in ALL_SAE_BY_ID]
+                if valid_fn:
+                    return valid_fn
+        base_core = [
+            "0105", "010C", "010D", "0104", "010B", "010F",
+            "0110", "0111", "012F", "0142", "011F", "ATRV",
+        ]
+        valid_core = [w for w in base_core if w in self._signal_defs or w in ALL_SAE_BY_ID]
+        return valid_core or list(self.supported_ids[:12])
+
+    def _resolve_initial_bus_protocol(self):
+        prof = self._profile or {}
+        ecm = self._modules_by_code.get("ECM") or {}
+        proto = str(prof.get("default_protocol") or "").strip().lower()
+        ecm_bp = str(ecm.get("bus_protocol") or "").strip().upper()
+        slug = str(prof.get("slug") or "")
+        if proto == "obd2_j1979" and (not slug or slug in ("generic_obd2", "generic_gasoline", "generic_diesel")):
+            return "ATSP0"
+        if ecm_bp in BUS_PROTOCOLS:
+            return ecm_bp
+        if proto == "kwp2000_iso14230":
+            return "ATSP5"
+        return "ATSP0"
 
     def _reload_profile(self, slug):
         profile = self.db.resolve_vehicle_profile(slug)
@@ -268,16 +315,8 @@ class OBDBridge:
                 return False, f"Perfil '{slug}' no encontrado"
             self.db.set_active_vehicle(slug)
             self._reload_profile(slug)
-            obd_signals = [
-                s["signal_key"]
-                for s in profile.get("signals", [])
-                if s.get("command", "").startswith("01") or s.get("command") == "ATRV"
-            ]
-            if obd_signals:
-                self.supported_ids = obd_signals
-                filtered_watch = [w for w in self.watch_ids if w in self._signal_defs]
-                if filtered_watch:
-                    self.watch_ids = filtered_watch
+            self.supported_ids = self._default_supported_for_profile(profile)
+            self.watch_ids = self._default_watch_for_profile(profile)
             return True, f"Vehículo activo cambiado a {profile['name']}"
 
     def _raw_cmd(self, cmd, delay=0.05):
@@ -870,7 +909,7 @@ class OBDBridge:
                     if s.get("command", "").startswith("01") or s.get("command") == "ATRV"
                 ]
                 merged_sup = list(dict.fromkeys(list(recorded_pids) + obd_sigs))
-                self.supported_ids = merged_sup or list(MUSSO_DEFAULT_SUPPORTED)
+                self.supported_ids = merged_sup or list(DEFAULT_SUPPORTED_PIDS)
                 self.connected_at = time.time()
 
                 if not self._replay_readonly:
@@ -915,7 +954,7 @@ class OBDBridge:
                     for s in (self._profile or {}).get("signals", [])
                     if s.get("command", "").startswith("01") or s.get("command") == "ATRV"
                 ]
-                self.supported_ids = obd_sigs or list(MUSSO_DEFAULT_SUPPORTED)
+                self.supported_ids = obd_sigs or list(DEFAULT_SUPPORTED_PIDS)
                 self.connected_at = time.time()
                 self._demo_start = time.time()
                 self.active_session_id = self.db.create_session(
@@ -934,12 +973,20 @@ class OBDBridge:
                 s.connect((self.ip, self.port))
                 self.sock = s
 
+                init_bp = self._resolve_initial_bus_protocol()
                 atz = self._raw_cmd("ATZ", delay=0.4)
                 self._raw_cmd("ATE0", delay=0.1)
                 self._raw_cmd("ATL0", delay=0.1)
                 self._raw_cmd("ATH1", delay=0.1)
-                self._raw_cmd("ATSP6", delay=0.15)
+                self._raw_cmd(init_bp, delay=0.15)
                 self._raw_cmd("ATST32", delay=0.1)  # Timeout adaptativo 200ms para respuestas rápidas
+
+                atdp = self._raw_cmd("ATDP", delay=0.1).replace("ATDP", "").strip()
+                atdp_up = atdp.upper()
+                if not atdp or atdp_up in ("OK", "?", "ERROR", "NO DATA"):
+                    detected_proto = BUS_PROTOCOLS.get(init_bp, {}).get("name", "OBD-II Auto (ATSP0)")
+                else:
+                    detected_proto = atdp
 
                 atrv = self._raw_cmd("ATRV", delay=0.15)
                 try:
@@ -948,7 +995,7 @@ class OBDBridge:
                     self.battery_voltage = None
 
                 self.adapter_version = atz.replace("ATZ", "").strip() or "ELM327 Wi-Fi"
-                self.protocol = "ISO 15765-4 CAN (500 kbps)"
+                self.protocol = detected_proto
                 self.mode = mode if mode in ("live", "relay") else "live"
                 self.connected_at = time.time()
                 self.active_session_id = self.db.create_session(
@@ -990,9 +1037,17 @@ class OBDBridge:
 
         if discovered_raw_pids:
             matched = []
-            for item in SENSOR_CATALOG:
-                if item["pid"] == "ATRV" or item["pid"] in discovered_raw_pids:
+            seen = set()
+            for sig in (self._profile or {}).get("signals", []):
+                cmd = str(sig.get("command") or "").strip().upper()
+                sid = sig.get("signal_key")
+                if sid and (cmd == "ATRV" or cmd in discovered_raw_pids) and sid not in seen:
+                    matched.append(sid)
+                    seen.add(sid)
+            for item in ALL_SAE_CATALOG:
+                if (item["pid"] == "ATRV" or item["pid"] in discovered_raw_pids) and item["id"] not in seen:
                     matched.append(item["id"])
+                    seen.add(item["id"])
             if matched:
                 self.supported_ids = matched
 
@@ -1528,7 +1583,7 @@ class OBDBridge:
             pending = parse_dtc_mode("07", "47")
             permanent = parse_dtc_mode("0A", "4A")
 
-            # Freeze Frame (Modo 02)
+            # Freeze Frame (Modo 02) dinámico según señales disponibles en el perfil/catálogo
             ff = None
             raw_ff_dtc, _ = self._transact_logged("020200", delay=0.12)
             ff_bytes = extract_data_bytes(raw_ff_dtc, "42", "02")
@@ -1536,31 +1591,33 @@ class OBDBridge:
                 ff_code = decode_dtc_pair(ff_bytes[1], ff_bytes[2])
                 if ff_code:
                     ff = {"dtc": ff_code, "description": describe_dtc(ff_code), "params": {}, "items": []}
-                    ff_queries = [
-                        ("020C00", "0C", "010C", "Revoluciones del Motor", "RPM", "RPM", lambda d: round((int(d[1], 16) * 256 + int(d[2], 16)) / 4) if len(d) >= 3 else None),
-                        ("020D00", "0D", "010D", "Velocidad del Vehículo", "Velocidad", "km/h", lambda d: int(d[1], 16) if len(d) >= 2 else None),
-                        ("020500", "05", "0105", "Temp. Refrigerante (ECT)", "Refrigerante", "°C", lambda d: int(d[1], 16) - 40 if len(d) >= 2 else None),
-                        ("020400", "04", "0104", "Carga Calculada del Motor", "Carga Motor", "%", lambda d: round(int(d[1], 16) * 100 / 255, 1) if len(d) >= 2 else None),
-                        ("020B00", "0B", "010B", "Presión Múltiple (MAP)", "MAP Absoluta", "kPa", lambda d: int(d[1], 16) if len(d) >= 2 else None),
-                        ("020F00", "0F", "010F", "Temp. Aire Admisión (IAT)", "Aire Admisión", "°C", lambda d: int(d[1], 16) - 40 if len(d) >= 2 else None),
-                    ]
-                    for q_cmd, q_pid, s_pid, name, short, unit, fn in ff_queries:
+                    ff_queries = self._build_freeze_frame_queries()
+                    for q_cmd, q_pid, s_pid, name, short, unit, sig_def, cat_meta in ff_queries:
                         r, _ = self._transact_logged(q_cmd, delay=0.1)
                         db = extract_data_bytes(r, "42", q_pid)
-                        if db:
-                            val = fn(db)
-                            if val is not None:
-                                formatted = f"{val} {unit}"
-                                ff["params"][short] = formatted
-                                ff["params"][name] = formatted
-                                ff["items"].append({
-                                    "pid": s_pid,
-                                    "name": name,
-                                    "short": short,
-                                    "value": val,
-                                    "unit": unit,
-                                    "formatted": formatted,
-                                })
+                        if len(db) < 2:
+                            continue
+                        payload = db[1:]  # Quitar byte de número de frame (00)
+                        val = None
+                        try:
+                            if sig_def:
+                                val = decode_signal(sig_def, payload, raw_text=r)
+                            elif cat_meta and len(payload) >= cat_meta.get("min_bytes", 1) and cat_meta.get("decoder"):
+                                val = cat_meta["decoder"](payload)
+                        except Exception:
+                            val = None
+                        if val is not None:
+                            formatted = f"{val} {unit}".strip()
+                            ff["params"][short] = formatted
+                            ff["params"][name] = formatted
+                            ff["items"].append({
+                                "pid": s_pid,
+                                "name": name,
+                                "short": short,
+                                "value": val,
+                                "unit": unit,
+                                "formatted": formatted,
+                            })
 
             return {
                 "ok": True,
@@ -1601,7 +1658,7 @@ class OBDBridge:
                     "ok": False,
                     "koeo_warning": True,
                     "rpm": rpm,
-                    "error": f"El motor está en marcha ({rpm} RPM). Las ECUs Delphi/SsangYong exigen contacto ON con motor APAGADO (0 RPM) para aceptar el borrado (Modo 04).",
+                    "error": f"El motor está en marcha ({rpm} RPM). Muchas ECUs exigen contacto ON con motor APAGADO (0 RPM) para aceptar el borrado (Modo 04).",
                 }
 
             res, _ = self._transact_logged("04", delay=0.5)
@@ -1613,15 +1670,59 @@ class OBDBridge:
                 "error": f"La ECU respondió '{res or 'sin respuesta'}'. Verifica que la llave esté en contacto (ON) con motor apagado.",
             }
 
+    def _build_freeze_frame_queries(self):
+        """Selecciona dinámicamente PIDs Modo 02 relevantes para el perfil activo."""
+        core_order = ["010C", "010D", "0105", "0104", "010B", "010F"]
+        extra_order = ["0111", "0110", "0106", "0107", "010E", "0123", "0142"]
+        supported_set = set(self.supported_ids or []) | set(self.watch_ids or [])
+        candidates = list(core_order)
+        for pid in extra_order:
+            if pid in self._signal_defs or pid in supported_set:
+                candidates.append(pid)
+
+        queries = []
+        seen_pids = set()
+        for sid in candidates:
+            sig_def = self._signal_defs.get(sid)
+            cat_meta = ALL_SAE_BY_ID.get(sid)
+            if not sig_def and not cat_meta:
+                continue
+            cmd = str((sig_def or {}).get("command") or (cat_meta or {}).get("pid") or sid).strip().upper()
+            if not (cmd.startswith("01") and len(cmd) == 4):
+                continue
+            q_pid = cmd[2:]
+            if q_pid in seen_pids or q_pid == "02":
+                continue
+            seen_pids.add(q_pid)
+            name = (sig_def or cat_meta).get("name") or sid
+            short = (sig_def or {}).get("short_name") or (cat_meta or {}).get("short") or sid
+            unit = (sig_def or cat_meta).get("unit") or ""
+            queries.append((f"02{q_pid}00", q_pid, sid, name, short, unit, sig_def, cat_meta))
+            if len(queries) >= 10:
+                break
+        return queries
+
     def start_log(self):
         with self.lock:
             if self.logging:
                 return self.log_path
             os.makedirs(LOGS_DIR, exist_ok=True)
-            fname = f"musso_log_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+            safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", (self.vehicle_slug or "generic")).strip("_") or "generic"
+            fname = f"obd_log_{safe_slug}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
             self.log_path = os.path.join(LOGS_DIR, fname)
             self._log_file = open(self.log_path, "w", newline="", encoding="utf-8")
-            self._log_headers = ["Timestamp"] + [s["id"] for s in SENSOR_CATALOG if s["id"] in self.supported_ids]
+            sup_set = set(self.supported_ids or [])
+            headers = []
+            seen = set()
+            for s in ALL_SAE_CATALOG:
+                if s["id"] in sup_set and s["id"] not in seen:
+                    headers.append(s["id"])
+                    seen.add(s["id"])
+            for sid in (self.supported_ids or []):
+                if sid not in seen:
+                    headers.append(sid)
+                    seen.add(sid)
+            self._log_headers = ["Timestamp"] + headers
             self._log_writer = csv.DictWriter(self._log_file, fieldnames=self._log_headers)
             self._log_writer.writeheader()
             self._log_file.flush()
@@ -2150,15 +2251,20 @@ class OBDBridge:
     def _restore_functional_bus(self, mod_def=None):
         bp = str((mod_def or {}).get("bus_protocol") or "").upper()
         tx = str((mod_def or {}).get("tx_id") or "").upper()
+        ecm = self._modules_by_code.get("ECM") or {}
+        ecm_bp = str(ecm.get("bus_protocol") or "").upper() or self._resolve_initial_bus_protocol()
+        ecm_tx = str(ecm.get("tx_id") or "").upper()
+        func_tx = "18DB33F1" if len(ecm_tx) == 8 or ecm_bp in ("ATSP7", "ATSP9") else "7DF"
         if bp in ("ATSP7", "ATSP9") or len(tx) == 8:
-            cmds = ("ATSP6", "ATSH 7DF", "ATAR")
+            restore_bp = ecm_bp if ecm_bp in BUS_PROTOCOLS else "ATSP0"
+            cmds = (restore_bp, f"ATSH {func_tx}", "ATAR")
         else:
-            cmds = ("ATSH 7DF", "ATAR")
+            cmds = (f"ATSH {func_tx}", "ATAR")
         for rst in cmds:
             self._transact_logged(rst, delay=0.02)
         if self.mode == "demo":
-            self._demo_bus_protocol = "ATSP6"
-            self._demo_tx = "7DF"
+            self._demo_bus_protocol = ecm_bp if ecm_bp in BUS_PROTOCOLS else "ATSP6"
+            self._demo_tx = func_tx
             self._demo_rx = ""
             self._demo_cp = "18"
             self._demo_iia = ""

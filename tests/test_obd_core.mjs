@@ -1,0 +1,230 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(__dirname, "..");
+
+function loadOBDCore() {
+  const code = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "obd-core.js"), "utf8");
+  const storageMap = new Map();
+  const sandbox = {
+    window: null,
+    localStorage: {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => storageMap.set(k, String(v)),
+      removeItem: (k) => storageMap.delete(k),
+    },
+    console,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math,
+    JSON,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Map,
+    Set,
+    RegExp,
+    Error,
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(code, sandbox, { filename: "obd-core.js" });
+  return sandbox.OBDCore;
+}
+
+const OBDCore = loadOBDCore();
+
+test("parseElmFrames reassembles interleaved 11-bit ISO-TP, 29-bit CAN, and ATH0 indexed lines", () => {
+  const interleaved = [
+    "7E8 10 14 49 02 01 4B 50 41",
+    "7E9 03 7F 22 31",
+    "7E8 21 32 30 32 32 4D 55 53",
+    "7E8 22 53 4F 44 32 32 30 31",
+  ].join("\n");
+
+  const frames = OBDCore.parseElmFrames(interleaved);
+  const f7e8 = frames.find((f) => f.rx_id === "7E8");
+  const f7e9 = frames.find((f) => f.rx_id === "7E9");
+  assert.ok(f7e8);
+  assert.ok(f7e9);
+  assert.equal(f7e8.data.slice(0, 3).join(" "), "49 02 01");
+  const vinChars = f7e8.data.slice(3, 20).map((h) => String.fromCharCode(parseInt(h, 16))).join("");
+  assert.equal(vinChars, "KPA2022MUSSOD2201");
+  assert.equal(f7e9.data.join(" "), "7F 22 31");
+
+  const f29 = OBDCore.parseElmFrames("18DAF110 04 62 F1 90 41");
+  assert.equal(f29[0].rx_id, "18DAF110");
+  assert.equal(f29[0].data.join(" "), "62 F1 90 41");
+
+  const ath0 = OBDCore.parseElmFrames("00E\n0: 41 70 07 0D 80 0C\n1: A0 00 00 00 00 00 00");
+  assert.equal(ath0[0].data.slice(0, 6).join(" "), "41 70 07 0D 80 0C");
+});
+
+test("decodeSignal matches all SENSOR_CATALOG decoders and supports bitfields/endianness/enums", () => {
+  const catalogJson = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, "docs", "profiles", "catalog.json"), "utf8"),
+  );
+  const obd2Signals = Object.fromEntries(
+    catalogJson.vehicles.generic_obd2.signals.map((s) => [s.signal_key, s]),
+  );
+
+  const vectors = {
+    "0105": [["00"], ["5A"], ["FF"]],
+    "0167": [["03", "58"]],
+    "015C": [["7A"]],
+    "016B": [["01", "80"], ["03", "00", "96"]],
+    "010F": [["43"]],
+    "0168": [["01", "45"]],
+    "0177": [["01", "4B"]],
+    "0175": [["01", "C8"]],
+    "0146": [["3D"]],
+    "010B": [["64"]],
+    "0133": [["64"]],
+    "0170_CMD": [["03", "0D", "80"]],
+    "0170_ACT": [["03", "0D", "80", "0C", "A0", "00"]],
+    "0171": [["01", "1B", "58"]],
+    "0110": [["03", "52"]],
+    "012C": [["5A"]],
+    "012D": [["85"]],
+    "0111": [["20"]],
+    "014C": [["80"]],
+    "0142": [["37", "78"]],
+    "012F": [["A3"]],
+    "011F": [["00", "78"]],
+    "0121": [["00", "2A"]],
+    "0131": [["00", "0C"]],
+    "010C": [["0C", "80"]],
+    "010D": [["52"]],
+    "0104": [["2C"]],
+    "0149": [["30"]],
+    "0123": [["0A", "8C"]],
+    "015E": [["00", "64"]],
+    "0162": [["9E"]],
+    "0163": [["01", "A4"]],
+    "017A": [["01", "00", "22"]],
+    "017C_IN": [["03", "05", "AA"]],
+    "017C_OUT": [["03", "05", "AA", "05", "28"]],
+    "018C": [["FF", "FF", "FF", "FF", "FF", "FF", "FF", "FF", "FF", "81", "B0"]],
+    "0178": [["01", "07", "08"]],
+  };
+
+  for (const catItem of OBDCore.SENSOR_CATALOG) {
+    const sigDef = obd2Signals[catItem.id];
+    assert.ok(sigDef, `Missing ${catItem.id} in catalog.json generic_obd2`);
+    if (catItem.id === "ATRV") {
+      assert.equal(OBDCore.decodeSignal(sigDef, [], "14.2V"), 14.2);
+      continue;
+    }
+    for (const vec of vectors[catItem.id]) {
+      assert.equal(
+        OBDCore.decodeSignal(sigDef, vec),
+        catItem.decoder(vec),
+        `Mismatch for ${catItem.id} with ${vec.join(" ")}`,
+      );
+    }
+  }
+
+  assert.equal(
+    OBDCore.decodeSignal({ bix: 0, bit_len: 16, endian: "little", signed: true }, ["EC", "FF"]),
+    -20,
+  );
+  assert.equal(
+    OBDCore.decodeSignal({ bix: 4, bit_len: 4, endian: "big", signed: false }, ["A5"]),
+    5,
+  );
+  assert.equal(
+    OBDCore.decodeSignal({ bix: 0, bit_len: 8, enum_map: { "1": "ACTIVE" } }, ["01"]),
+    "ACTIVE",
+  );
+});
+
+test("UDS, Readiness, Mode 06, and Mode 09 decoders handle standard responses", () => {
+  const dtcRes = OBDCore.decodeUdsDtcs(["59", "02", "FF", "02", "99", "00", "2F"]);
+  assert.equal(dtcRes.ok, true);
+  assert.equal(dtcRes.dtcs[0].code, "P0299");
+  assert.equal(dtcRes.dtcs[0].flags.confirmed, true);
+
+  const snap = OBDCore.decodeUdsSnapshot([
+    "59", "04", "02", "99", "00", "2F", "01", "02", "F4", "0C", "0C", "80", "F4", "05", "82",
+  ]);
+  assert.equal(snap.ok, true);
+  assert.equal(snap.records[0].dids.find((d) => d.did === "F40C").value, 800);
+  assert.equal(snap.records[0].dids.find((d) => d.did === "F405").value, 90);
+
+  const ext = OBDCore.decodeUdsExtendedData([
+    "59", "06", "02", "99", "00", "2F", "01", "03", "02", "05",
+  ]);
+  assert.equal(ext.ok, true);
+  assert.equal(ext.records[0].occurrences, 3);
+
+  const spark = OBDCore.decodeImReadiness(["41", "01", "82", "07", "65", "00"]);
+  assert.equal(spark.ok, true);
+  assert.equal(spark.mil_on, true);
+  assert.equal(spark.ignition_type, "spark");
+
+  const diesel = OBDCore.decodeImReadiness(["41", "01", "00", "0F", "E0", "00"]);
+  assert.equal(diesel.ok, true);
+  assert.equal(diesel.ignition_type, "compression");
+
+  const m06 = OBDCore.decodeMode06Results(["46", "01", "01", "05", "00", "32", "00", "10", "00", "64"]);
+  assert.equal(m06.ok, true);
+  assert.equal(m06.tests[0].passed, true);
+
+  const cvn = OBDCore.decodeMode09Cvn(["49", "06", "01", "12", "34", "AB", "CD"]);
+  assert.equal(cvn.ok, true);
+  assert.equal(cvn.cvns[0], "1234ABCD");
+
+  const ipt = OBDCore.decodeMode09Ipt(["49", "08", "04", "00", "64", "00", "C8"]);
+  assert.equal(ipt.ok, true);
+  assert.equal(ipt.counters[0].value, 100);
+});
+
+test("resolveDpfConfig, DpfRegenMonitor, and matchVehicleProfile behave universally", () => {
+  const cfg = OBDCore.resolveDpfConfig({
+    configs: {
+      dpf: {
+        regen_temp_min_c: 590,
+        temp_pid: "2211AA",
+        status_pid: "2211BB",
+        soot_pid: "018C",
+      },
+    },
+  });
+  assert.equal(cfg.temp_regen_active, 590);
+  assert.equal(cfg.egt_sensor_ids[0], "2211AA");
+
+  const mon = new OBDCore.DpfRegenMonitor();
+  const active = mon.evaluate(
+    { configs: { dpf: cfg } },
+    { "2211AA": { value: 605 }, "017A": { value: 14 }, "018C": { value: 42 } },
+  );
+  assert.equal(active.state, "ACTIVE");
+  assert.equal(active.isRegenerating, true);
+
+  const profiles = [
+    { slug: "generic_obd2", fuel_type: "universal", vin_pattern: null },
+    { slug: "generic_gasoline", fuel_type: "gasoline", vin_pattern: null },
+    { slug: "generic_diesel", fuel_type: "diesel", vin_pattern: null },
+    { slug: "ssangyong_musso_2022_d22dtr", fuel_type: "diesel", vin_pattern: "KPA,KPT" },
+  ];
+
+  assert.equal(
+    OBDCore.matchVehicleProfile(profiles, { vin: "KPA2022MUSSOD2201", fuelTypeCode: 4 }).slug,
+    "ssangyong_musso_2022_d22dtr",
+  );
+  assert.equal(
+    OBDCore.matchVehicleProfile(profiles, { vin: "1HGCM82633A004352", fuelTypeCode: 1 }).slug,
+    "generic_gasoline",
+  );
+  assert.equal(
+    OBDCore.matchVehicleProfile(profiles, { vin: null, fuelTypeCode: null, ignitionType: null }).slug,
+    "generic_obd2",
+  );
+});

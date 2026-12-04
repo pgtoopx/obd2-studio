@@ -17,218 +17,7 @@
     } catch (_) {}
   </script>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
-  <style>
-    :root {
-      color-scheme: dark;
-      --bg-canvas: #090d16;
-      --bg-surface: rgba(15, 23, 42, 0.88);
-      --border-surface: rgba(51, 65, 85, 0.7);
-      --text-primary: #f1f5f9;
-      --focus-ring: #38bdf8;
-      --scroll-track: #090d16;
-      --scroll-thumb: #334155;
-    }
-    html.theme-light {
-      color-scheme: light;
-      --bg-canvas: #f1f5f9;
-      --bg-surface: rgba(255, 255, 255, 0.96);
-      --border-surface: #cbd5e1;
-      --text-primary: #0f172a;
-      --focus-ring: #0284c7;
-      --scroll-track: #e2e8f0;
-      --scroll-thumb: #94a3b8;
-    }
-    body {
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      background-color: var(--bg-canvas);
-      color: var(--text-primary);
-      -webkit-tap-highlight-color: transparent;
-    }
-    html, body {
-      max-width: 100%;
-      overflow-x: clip;
-    }
-    #toastLayer {
-      top: calc(0.75rem + env(safe-area-inset-top, 0px));
-    }
-    #appHeader {
-      padding-top: env(safe-area-inset-top, 0px);
-    }
-    #mobileBottomNav {
-      position: fixed;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      z-index: 40;
-      padding-bottom: env(safe-area-inset-bottom, 0px);
-      background-color: rgba(2, 6, 23, 0.98);
-      transform: translate3d(0, 0, 0);
-      -webkit-transform: translate3d(0, 0, 0);
-      backface-visibility: hidden;
-    }
-    .glass-card {
-      background: var(--bg-surface);
-      border: 1px solid var(--border-surface);
-      backdrop-filter: blur(8px);
-    }
-    html.theme-light .glass-card {
-      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
-    }
-    :focus-visible {
-      outline: 2px solid var(--focus-ring);
-      outline-offset: 2px;
-    }
-    .pulse-dot { animation: pulseGlow 1.8s infinite; }
-    @keyframes pulseGlow {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.45; transform: scale(0.85); }
-    }
-    ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-track { background: var(--scroll-track); }
-    ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 3px; }
-
-    /* High-contrast Outdoor Light theme overrides for dynamic & static utility classes */
-    html.theme-light body { background-color: #f1f5f9; color: #0f172a; }
-    html.theme-light header,
-    html.theme-light #mobileBottomNav {
-      background-color: rgba(255, 255, 255, 0.96) !important;
-      border-color: #cbd5e1 !important;
-    }
-    html.theme-light #contextStrip {
-      background-color: rgba(248, 250, 252, 0.96) !important;
-      border-color: #cbd5e1 !important;
-    }
-    html.theme-light [role="dialog"] {
-      background-color: rgba(15, 23, 42, 0.55) !important;
-    }
-    html.theme-light .bg-slate-950,
-    html.theme-light .bg-slate-950\/95,
-    html.theme-light .bg-slate-950\/90,
-    html.theme-light .bg-slate-950\/85,
-    html.theme-light .bg-slate-950\/80,
-    html.theme-light .bg-slate-950\/70,
-    html.theme-light .bg-slate-950\/60 {
-      background-color: #f8fafc !important;
-    }
-    html.theme-light .bg-slate-900,
-    html.theme-light .bg-slate-900\/95,
-    html.theme-light .bg-slate-900\/90,
-    html.theme-light .bg-slate-900\/80,
-    html.theme-light .bg-slate-900\/60 {
-      background-color: #ffffff !important;
-    }
-    html.theme-light .bg-slate-800,
-    html.theme-light .bg-slate-800\/80,
-    html.theme-light .bg-slate-800\/60 {
-      background-color: #e2e8f0 !important;
-    }
-    html.theme-light .hover\:bg-slate-800:hover,
-    html.theme-light .hover\:bg-slate-800\/80:hover,
-    html.theme-light .hover\:bg-slate-800\/60:hover,
-    html.theme-light .hover\:bg-slate-700:hover {
-      background-color: #cbd5e1 !important;
-    }
-    html.theme-light .border-slate-800,
-    html.theme-light .border-slate-800\/80,
-    html.theme-light .border-slate-800\/60,
-    html.theme-light .border-slate-700,
-    html.theme-light .border-slate-700\/80 {
-      border-color: #cbd5e1 !important;
-    }
-    html.theme-light .divide-slate-800\/80 > :not([hidden]) ~ :not([hidden]),
-    html.theme-light .divide-slate-800\/60 > :not([hidden]) ~ :not([hidden]) {
-      border-color: #e2e8f0 !important;
-    }
-    html.theme-light .text-white:not([class*="bg-indigo-"]):not([class*="bg-sky-"]):not([class*="bg-emerald-"]):not([class*="bg-red-"]):not([class*="bg-amber-"]):not([class*="bg-purple-"]),
-    html.theme-light .text-slate-100,
-    html.theme-light .text-slate-200 {
-      color: #0f172a !important;
-    }
-    html.theme-light .text-slate-300 { color: #1e293b !important; }
-    html.theme-light .text-slate-400,
-    html.theme-light .text-slate-500,
-    html.theme-light .text-slate-600 { color: #475569 !important; }
-    html.theme-light .hover\:text-white:hover { color: #0f172a !important; }
-    html.theme-light .text-sky-200,
-    html.theme-light .text-sky-300,
-    html.theme-light .text-sky-400 { color: #0369a1 !important; }
-    html.theme-light .text-emerald-200,
-    html.theme-light .text-emerald-300,
-    html.theme-light .text-emerald-400 { color: #047857 !important; }
-    html.theme-light .text-amber-200,
-    html.theme-light .text-amber-300,
-    html.theme-light .text-amber-400 { color: #b45309 !important; }
-    html.theme-light .text-red-200,
-    html.theme-light .text-red-300,
-    html.theme-light .text-red-400 { color: #b91c1c !important; }
-    html.theme-light .text-purple-100,
-    html.theme-light .text-purple-200,
-    html.theme-light .text-purple-300 { color: #6d28d9 !important; }
-    html.theme-light .text-indigo-300 { color: #4338ca !important; }
-    html.theme-light .text-cyan-300 { color: #0e7490 !important; }
-    html.theme-light .text-pink-300 { color: #be185d !important; }
-    html.theme-light .bg-sky-950\/30,
-    html.theme-light .bg-sky-950\/60,
-    html.theme-light .bg-sky-950\/95 { background-color: #f0f9ff !important; }
-    html.theme-light .bg-emerald-950\/20,
-    html.theme-light .bg-emerald-950\/30,
-    html.theme-light .bg-emerald-950\/40,
-    html.theme-light .bg-emerald-950\/60,
-    html.theme-light .bg-emerald-950\/95 { background-color: #ecfdf5 !important; }
-    html.theme-light .bg-amber-950\/20,
-    html.theme-light .bg-amber-950\/40,
-    html.theme-light .bg-amber-950\/50 { background-color: #fffbeb !important; }
-    html.theme-light .bg-red-950\/20,
-    html.theme-light .bg-red-950\/30,
-    html.theme-light .bg-red-950\/40,
-    html.theme-light .bg-red-950\/60,
-    html.theme-light .bg-red-950\/95 { background-color: #fef2f2 !important; }
-    html.theme-light .bg-slate-900\/70,
-    html.theme-light .bg-slate-900\/50 {
-      background-color: #ffffff !important;
-    }
-    html.theme-light .bg-slate-950\/50,
-    html.theme-light .bg-slate-950\/75 {
-      background-color: #f8fafc !important;
-    }
-    html.theme-light .hover\:bg-slate-900\/50:hover,
-    html.theme-light .hover\:bg-slate-900\/60:hover {
-      background-color: #f1f5f9 !important;
-    }
-    html.theme-light .bg-purple-950\/60 { background-color: #f5f3ff !important; }
-    html.theme-light input,
-    html.theme-light select,
-    html.theme-light textarea {
-      background-color: #ffffff !important;
-      border-color: #94a3b8 !important;
-      color: #0f172a !important;
-    }
-    html.theme-light #selDpfProfile {
-      background-color: transparent !important;
-      border-color: transparent !important;
-    }
-
-    /* Compact Workshop UI mode & optional Min/Max badge visibility */
-    html.compact-ui .glass-card {
-      padding: 0.75rem !important;
-    }
-    html.compact-ui #intakeLevelsGrid {
-      gap: 0.5rem !important;
-    }
-    html.compact-ui #intakeLevelsGrid > div,
-    html.compact-ui #thermalMiniGrid > div,
-    html.compact-ui #allSensorsGrid > div {
-      padding: 0.55rem !important;
-    }
-    html.compact-ui table th,
-    html.compact-ui table td {
-      padding-top: 0.3rem !important;
-      padding-bottom: 0.3rem !important;
-    }
-    html.hide-minmax-badges [id^="mm_"] {
-      display: none !important;
-    }
-  </style>
+  <link rel="stylesheet" href="./css/app.css" />
 </head>
 <body class="min-h-screen antialiased">
 
@@ -237,30 +26,30 @@
     <div id="connAlert" role="status" aria-live="polite" aria-atomic="true" class="hidden pointer-events-auto w-full max-w-2xl px-3.5 py-2.5 rounded-xl text-xs sm:text-sm border shadow-2xl backdrop-blur-md flex items-center justify-between gap-3"></div>
   </div>
 
-  <!-- TOP BAR COMPACTA & STICKY -->
+  <!-- HEADER COMPACTO & STICKY -->
   <header id="appHeader" class="sticky top-0 z-30 bg-slate-950/[0.98] border-b border-slate-800 md:backdrop-blur-md">
     <div class="max-w-7xl mx-auto px-2.5 sm:px-6 py-1.5 sm:py-2">
-      <!-- Fila 1: Identidad, Estado y Acciones -->
+      <!-- Fila 1: Identidad, Estado y Acciones esenciales -->
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2 min-w-0">
           <img src="./icon.svg" alt="OBD2" class="w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl border border-sky-500/30 shrink-0" />
           <div class="min-w-0">
             <div class="flex items-center gap-1.5 sm:gap-2">
               <h1 class="text-sm sm:text-lg font-extrabold tracking-tight text-white truncate">OBD2 Studio</h1>
-              <span id="connBadge" class="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700 shrink-0">
+              <button type="button" id="connBadge" onclick="onConnBadgeClick()" class="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700 hover:border-sky-500/60 cursor-pointer transition shrink-0" title="Desconectado — clic para conectar">
                 <span id="connDot" class="w-2 h-2 rounded-full bg-slate-500"></span>
                 <span id="connText">Desconectado</span>
-              </span>
-              <span id="backendStatusBadge" class="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono bg-slate-900 text-slate-400 border border-slate-800">Offline PWA</span>
+              </button>
+              <span id="backendStatusBadge" class="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono bg-slate-900 text-slate-400 border border-slate-800">PWA sin conexión</span>
               <button id="btnInstallPwa" onclick="installPWA()" class="hidden px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30 shrink-0">
                 📲 Instalar
               </button>
             </div>
-            <p id="adapterSubtitle" class="hidden sm:block text-[11px] text-slate-400 font-mono truncate">Escáner Multi-Vehículo • SAE J1979 / ISO-TP / UDS (ISO 14229)</p>
+            <p id="adapterSubtitle" class="hidden sm:block text-[11px] text-slate-400 font-mono truncate">SAE J1979 / ISO-TP / UDS (ISO 14229)</p>
           </div>
         </div>
 
-        <!-- Acciones compactas -->
+        <!-- Acciones esenciales -->
         <div class="flex flex-wrap items-center justify-end gap-1 sm:gap-1.5 min-w-0 max-w-full">
           <button onclick="toggleLogging()" id="recLivePill" class="hidden min-h-[34px] sm:min-h-[36px] px-2 py-1 rounded-lg bg-red-500/20 border border-red-500/50 text-[11px] sm:text-xs font-mono text-red-300 font-bold flex items-center gap-1" title="Detener y guardar grabación" aria-label="Detener y guardar grabación en curso">
             <span class="w-2 h-2 rounded-full bg-red-500 pulse-dot"></span>
@@ -283,7 +72,7 @@
             <button onclick="toggleTheme()" id="btnThemeToggle" class="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold text-slate-400 hover:text-sky-300 hover:bg-slate-800/80 transition" title="Cambiar entre tema Oscuro (Taller) y Claro (Exterior)" aria-label="Cambiar tema claro u oscuro">
               <span id="themeIcon">☀️</span>
             </button>
-            <button onclick="openSettingsModal()" id="btnSettings" class="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold text-slate-400 hover:text-sky-300 hover:bg-slate-800/80 transition" title="Configuraciones y Mantenedores" aria-label="Configuraciones">
+            <button onclick="openSettingsModal()" id="btnSettings" class="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold text-slate-400 hover:text-sky-300 hover:bg-slate-800/80 transition" title="Configuración y Mantenedores" aria-label="Configuración">
               ⚙️
             </button>
           </div>
@@ -300,59 +89,50 @@
         </div>
       </div>
 
-      <!-- Tabs principales en Escritorio (md+) -->
+      <!-- 5 Tabs principales en Escritorio (md+) -->
       <nav id="desktopNavTabs" role="tablist" aria-label="Navegación principal" class="hidden md:flex items-center gap-1.5 mt-2 overflow-x-auto pb-0.5">
-        <button onclick="switchMainTab('post_assembly')" id="nav_post_assembly" role="tab" aria-selected="true" aria-controls="tab_post_assembly" class="px-3.5 py-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition bg-sky-500 text-slate-950 shadow">
-          📊 Monitor en Vivo
+        <button onclick="switchMainTab('monitor')" id="nav_monitor" role="tab" aria-selected="true" aria-controls="tab_monitor" class="px-3.5 py-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition bg-sky-500 text-slate-950 shadow">
+          📊 Monitor
         </button>
-        <button onclick="switchMainTab('modules_functions')" id="nav_modules_functions" role="tab" aria-selected="false" aria-controls="tab_modules_functions" class="px-3.5 py-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition text-slate-300 hover:bg-slate-800 bg-slate-900/60">
-          🧩 Módulos & Funciones
-        </button>
-        <button onclick="switchMainTab('all_sensors')" id="nav_all_sensors" role="tab" aria-selected="false" aria-controls="tab_all_sensors" class="px-3.5 py-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition text-slate-300 hover:bg-slate-800 bg-slate-900/60">
-          📡 Catálogo & Señales (<span id="sensorCountBadge">38</span>)
-        </button>
-        <button onclick="switchMainTab('custom_views')" id="nav_custom_views" role="tab" aria-selected="false" aria-controls="tab_custom_views" class="px-3.5 py-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition text-slate-300 hover:bg-slate-800 bg-slate-900/60">
-          🎛️ Custom (<span id="viewsCountBadge">2</span>)
+        <button onclick="switchMainTab('diagnostics')" id="nav_diagnostics" role="tab" aria-selected="false" aria-controls="tab_diagnostics" class="px-3.5 py-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition text-slate-300 hover:bg-slate-800 bg-slate-900/60">
+          🔌 Diagnóstico
         </button>
         <button onclick="switchMainTab('terminal')" id="nav_terminal" role="tab" aria-selected="false" aria-controls="tab_terminal" class="px-3.5 py-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition text-slate-300 hover:bg-slate-800 bg-slate-900/60">
           💻 Terminal
         </button>
-        <button onclick="switchMainTab('recordings')" id="nav_recordings" role="tab" aria-selected="false" aria-controls="tab_recordings" class="px-3.5 py-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition text-slate-300 hover:bg-slate-800 bg-slate-900/60">
-          📁 Sesiones & Bus (<span id="recCountBadge">0</span>)
+        <button onclick="switchMainTab('sessions')" id="nav_sessions" role="tab" aria-selected="false" aria-controls="tab_sessions" class="px-3.5 py-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition text-slate-300 hover:bg-slate-800 bg-slate-900/60">
+          📁 Sesiones (<span id="recCountBadge">0</span>)
+        </button>
+        <button onclick="switchMainTab('explore')" id="nav_explore" role="tab" aria-selected="false" aria-controls="tab_explore" class="px-3.5 py-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition text-slate-300 hover:bg-slate-800 bg-slate-900/60">
+          🧩 Explorar
         </button>
       </nav>
     </div>
   </header>
 
-  <!-- FRANJA DE CONTEXTO NO STICKY (Vehículo, VIN, Replay) -->
+  <!-- FRANJA DE CONTEXTO LIMPIA (Vehículo, VIN, Replay) -->
   <div id="contextStrip" class="bg-slate-950/70 border-b border-slate-800/80">
     <div class="max-w-7xl mx-auto px-2.5 sm:px-6 py-2 space-y-2">
-      <!-- Barra de Vehículo Activo & Protocolo -->
+      <!-- Barra de Vehículo Activo simplificada -->
       <div id="vehicleBar" class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-900/80 border border-slate-800 text-xs">
         <div class="flex items-center gap-2 min-w-0 w-full sm:flex-1">
           <label for="activeVehicleSelect" class="text-slate-300 font-semibold shrink-0">🚘 Vehículo:</label>
           <select id="activeVehicleSelect" aria-label="Seleccionar perfil de vehículo activo" onchange="onActiveVehicleChange(this.value)" class="w-full sm:w-auto sm:max-w-sm flex-1 min-w-0 min-h-[36px] sm:min-h-[32px] px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[13px] sm:text-xs font-bold text-sky-300 focus:outline-none focus:border-sky-500 truncate">
-            <option value="ssangyong_musso_2022_d22dtr">Cargando perfiles...</option>
+            <option value="">Cargando perfiles...</option>
           </select>
           <span id="activeVehicleMeta" class="hidden md:inline text-[11px] font-mono text-slate-400 truncate"></span>
         </div>
-        <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 w-full sm:w-auto">
-          <button onclick="autoMatchVehicleByVin()" id="btnMatchVin" class="min-h-[34px] sm:min-h-[32px] px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 transition flex items-center justify-center gap-1 truncate" title="Detectar vehículo/combustible automáticamente (VIN + 0151 + 0101)">
+        <div class="flex items-center gap-1.5 w-full sm:w-auto justify-end">
+          <button onclick="autoMatchVehicleByVin()" id="btnMatchVin" class="flex-1 sm:flex-initial min-h-[34px] sm:min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 transition flex items-center justify-center gap-1" title="Detectar vehículo y combustible automáticamente">
             🔍 Auto-Detectar
           </button>
-          <button onclick="openVehicleProfileModal()" class="min-h-[34px] sm:min-h-[32px] px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition flex items-center justify-center gap-1 truncate" title="Crear nuevo perfil o clonar el actual">
-            + Clonar / Perfil
-          </button>
-          <button type="button" id="btnEditVehicle" onclick="openVehicleProfileModal(OBDCore.ProfileStore.getActiveVehicleSlug())" aria-label="Editar perfil de vehículo activo" class="min-h-[34px] sm:min-h-[32px] px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center justify-center gap-1 truncate" title="Editar perfil de vehículo activo">
-            ✏️ Editar
-          </button>
-          <button type="button" id="btnDeleteVehicle" onclick="deleteActiveVehicleProfile()" aria-label="Eliminar perfil de vehículo activo" class="min-h-[34px] sm:min-h-[32px] px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 transition flex items-center justify-center gap-1 truncate" title="Eliminar perfil de vehículo activo">
-            🗑️ Eliminar
+          <button type="button" onclick="openSettingsModal('vehicles')" class="min-h-[34px] sm:min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-300 hover:text-white hover:bg-slate-800 border border-transparent hover:border-slate-700 transition flex items-center justify-center gap-1" title="Administrar perfiles de vehículos">
+            ⚙️ Gestionar
           </button>
         </div>
       </div>
 
-      <!-- Barra de Identidad del Vehículo (Mode 09 / UDS) visible cuando está conectado -->
+      <!-- Barra de Identidad del Vehículo (visible cuando está conectado) -->
       <div id="vehicleInfoBar" class="hidden px-3 py-2 rounded-xl bg-slate-900/90 border border-sky-500/30 text-xs font-mono flex flex-wrap items-center justify-between gap-2 text-slate-300">
         <div class="flex flex-wrap items-center gap-3 sm:gap-4">
           <span>VIN: <strong id="vInfoVin" class="text-sky-300 select-all">--</strong></span>
@@ -382,39 +162,35 @@
     </div>
   </div>
 
-  <!-- NAVEGACIÓN INFERIOR MÓVIL -->
+  <!-- NAVEGACIÓN INFERIOR MÓVIL (5 tabs principales) -->
   <nav id="mobileBottomNav" role="tablist" aria-label="Navegación móvil" class="md:hidden border-t border-slate-800">
-    <div class="grid grid-cols-6 gap-0.5 px-1 py-1">
-      <button onclick="switchTab('post_assembly')" id="mnav_post_assembly" role="tab" aria-selected="true" aria-controls="tab_post_assembly" class="min-h-[44px] min-w-0 px-0.5 flex flex-col items-center justify-center rounded-xl text-[10px] sm:text-[11px] font-bold transition bg-sky-500/20 text-sky-300 border border-sky-500/40">
+    <div class="grid grid-cols-5 gap-0.5 px-1 py-1">
+      <button onclick="switchTab('monitor')" id="mnav_monitor" role="tab" aria-selected="true" aria-controls="tab_monitor" class="min-h-[44px] min-w-0 px-0.5 flex flex-col items-center justify-center rounded-xl text-[10px] sm:text-[11px] font-bold transition bg-sky-500/20 text-sky-300 border border-sky-500/40">
         <span class="text-base leading-none">📊</span>
-        <span class="mt-0.5 max-w-full truncate">Vivo</span>
+        <span class="mt-0.5 max-w-full truncate">Monitor</span>
       </button>
-      <button onclick="switchTab('modules_functions')" id="mnav_modules_functions" role="tab" aria-selected="false" aria-controls="tab_modules_functions" class="min-h-[44px] min-w-0 px-0.5 flex flex-col items-center justify-center rounded-xl text-[10px] sm:text-[11px] font-semibold transition text-slate-400 hover:text-slate-200">
-        <span class="text-base leading-none">🧩</span>
-        <span class="mt-0.5 max-w-full truncate">Módulos</span>
-      </button>
-      <button onclick="switchTab('all_sensors')" id="mnav_all_sensors" role="tab" aria-selected="false" aria-controls="tab_all_sensors" class="min-h-[44px] min-w-0 px-0.5 flex flex-col items-center justify-center rounded-xl text-[10px] sm:text-[11px] font-semibold transition text-slate-400 hover:text-slate-200">
-        <span class="text-base leading-none">📡</span>
-        <span class="mt-0.5 max-w-full truncate">Señales</span>
-      </button>
-      <button onclick="switchTab('custom_views')" id="mnav_custom_views" role="tab" aria-selected="false" aria-controls="tab_custom_views" class="min-h-[44px] min-w-0 px-0.5 flex flex-col items-center justify-center rounded-xl text-[10px] sm:text-[11px] font-semibold transition text-slate-400 hover:text-slate-200">
-        <span class="text-base leading-none">🎛️</span>
-        <span class="mt-0.5 max-w-full truncate">Custom</span>
+      <button onclick="switchTab('diagnostics')" id="mnav_diagnostics" role="tab" aria-selected="false" aria-controls="tab_diagnostics" class="min-h-[44px] min-w-0 px-0.5 flex flex-col items-center justify-center rounded-xl text-[10px] sm:text-[11px] font-semibold transition text-slate-400 hover:text-slate-200">
+        <span class="text-base leading-none">🔌</span>
+        <span class="mt-0.5 max-w-full truncate">Diagnóstico</span>
       </button>
       <button onclick="switchTab('terminal')" id="mnav_terminal" role="tab" aria-selected="false" aria-controls="tab_terminal" class="min-h-[44px] min-w-0 px-0.5 flex flex-col items-center justify-center rounded-xl text-[10px] sm:text-[11px] font-semibold transition text-slate-400 hover:text-slate-200">
         <span class="text-base leading-none">💻</span>
         <span class="mt-0.5 max-w-full truncate">Terminal</span>
       </button>
-      <button onclick="switchTab('recordings')" id="mnav_recordings" role="tab" aria-selected="false" aria-controls="tab_recordings" class="min-h-[44px] min-w-0 px-0.5 flex flex-col items-center justify-center rounded-xl text-[10px] sm:text-[11px] font-semibold transition text-slate-400 hover:text-slate-200">
+      <button onclick="switchTab('sessions')" id="mnav_sessions" role="tab" aria-selected="false" aria-controls="tab_sessions" class="min-h-[44px] min-w-0 px-0.5 flex flex-col items-center justify-center rounded-xl text-[10px] sm:text-[11px] font-semibold transition text-slate-400 hover:text-slate-200">
         <span class="text-base leading-none">📁</span>
         <span class="mt-0.5 max-w-full truncate">Sesiones</span>
+      </button>
+      <button onclick="switchTab('explore')" id="mnav_explore" role="tab" aria-selected="false" aria-controls="tab_explore" class="min-h-[44px] min-w-0 px-0.5 flex flex-col items-center justify-center rounded-xl text-[10px] sm:text-[11px] font-semibold transition text-slate-400 hover:text-slate-200">
+        <span class="text-base leading-none">🧩</span>
+        <span class="mt-0.5 max-w-full truncate">Explorar</span>
       </button>
     </div>
   </nav>
 
   <main class="max-w-7xl mx-auto px-2.5 sm:px-6 pt-3 sm:pt-5 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] md:pb-8 space-y-4 sm:space-y-6">
 
-    <!-- Banner de actualización disponible del APK Android (Capacitor nativo) -->
+    <!-- Banner de actualización disponible del APK Android -->
     <div id="apkUpdateBanner" class="hidden glass-card rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 border border-emerald-500/45 bg-emerald-950/30 flex flex-wrap items-center justify-between gap-2.5">
       <div class="flex items-center gap-2.5 min-w-0">
         <span class="text-lg shrink-0" aria-hidden="true">📲</span>
@@ -433,72 +209,59 @@
       </div>
     </div>
 
-    <!-- TAB 1: MONITOR EN VIVO Y DIAGNÓSTICO BASE -->
-    <section id="tab_post_assembly" class="space-y-6">
-      <!-- Hero de inicio rápido cuando está desconectado -->
-      <div id="disconnectedHero" class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl border border-sky-500/35 bg-gradient-to-br from-slate-900/95 via-slate-900/90 to-sky-950/30">
-        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div class="space-y-1.5 max-w-2xl">
-            <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-sky-500/15 text-sky-300 border border-sky-500/30">
-              <span>⚡</span> Listo para diagnosticar
-            </div>
-            <h2 class="text-base sm:text-xl font-extrabold text-white">Conecte su vehículo o explore el simulador en vivo</h2>
-            <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              Conecta un adaptador ELM327 por Bluetooth, USB o Wi-Fi, o prueba la interfaz al instante con datos simulados.
-            </p>
+    <!-- TAB 1: MONITOR EN VIVO -->
+    <section id="tab_monitor" class="space-y-5">
+      <!-- Hero minimalista cuando está desconectado -->
+      <div id="disconnectedHero" class="glass-card rounded-2xl p-4 sm:p-6 shadow-xl border border-sky-500/35 bg-gradient-to-br from-slate-900/95 via-slate-900/90 to-sky-950/30">
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div class="space-y-1 max-w-xl">
+            <h2 class="text-base sm:text-xl font-extrabold text-white">Conecta tu adaptador OBD-II para comenzar</h2>
+            <p class="text-xs sm:text-sm text-slate-300">Compatible con ELM327 por Bluetooth, USB Serial o Wi-Fi.</p>
           </div>
-          <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full lg:w-auto">
+          <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto">
             <button onclick="openConnectModal()" class="min-h-[44px] px-4 py-2.5 rounded-xl text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition shadow-lg shadow-sky-500/20 flex items-center justify-center gap-2">
-              <span>⚡</span> Conectar adaptador
+              <span>⚡</span> Conectar Adaptador
             </button>
-            <button onclick="connectMode('demo')" id="btnHeroDemo" class="min-h-[44px] px-4 py-2.5 rounded-xl text-sm font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2">
-              <span>🎮</span> Probar Demo en vivo
+            <button onclick="connectMode('demo')" id="btnHeroDemo" class="min-h-[44px] px-4 py-2.5 rounded-xl text-sm font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 transition flex items-center justify-center gap-2">
+              <span>🎮</span> Modo Demo
             </button>
           </div>
-        </div>
-        <div id="apkHeroAssetBar" class="mt-3.5 pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div class="flex flex-wrap items-center gap-2 min-w-0">
-            <span class="font-bold text-slate-200">📱 App Android (APK)</span>
-            <span id="apkHeroMeta" class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-slate-950/80 text-slate-300 border border-slate-700/80">Última build</span>
-          </div>
-          <a id="btnDownloadApkHero" href="./downloads/obd2-studio-debug.apk" download="obd2-studio-debug.apk" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/35 transition inline-flex items-center gap-1.5">
-            <span>⬇️</span> Descargar APK
-          </a>
         </div>
       </div>
-      <!-- Banner de Preset Activo (si fue aplicado desde Funciones del Vehículo) -->
+
+      <!-- Banner de Preset Activo -->
       <div id="activePresetBanner" class="hidden glass-card rounded-2xl px-4 py-3 border border-sky-500/40 flex flex-wrap items-center justify-between gap-2">
         <div class="text-xs">
-          <span class="font-bold text-sky-300">Preset en vivo activo:</span>
+          <span class="font-bold text-sky-300">Preset en vivo:</span>
           <span id="activePresetName" class="text-white font-semibold ml-1">--</span>
           <span id="activePresetCount" class="text-slate-400 font-mono ml-2"></span>
         </div>
         <button onclick="resetLiveWatchPreset()" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">
-          Restaurar Monitor Estándar
+          Restaurar Monitor
         </button>
       </div>
 
-      <!-- Errores DTC -->
+      <!-- Errores DTC & Freeze Frame -->
       <div class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800">
           <div>
             <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-              <span>🚨</span> Diagnóstico de Errores (DTCs) & Monitores ECU
+              <span>🚨</span> Códigos de Falla (DTC)
             </h2>
-            <p class="text-xs text-slate-400">Consulta códigos confirmados, pendientes, permanentes y Freeze Frame (Modos 01/02/03/07/0A).</p>
+            <p class="text-xs text-slate-400">Modos 01 / 02 (Freeze Frame) / 03 / 07 / 0A</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <button onclick="scanDTCs()" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition shadow">
-              🔍 Escanear Fallas Ahora
+              🔍 Escanear DTCs
             </button>
             <button onclick="clearDTCs(false)" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 transition">
-              🧹 Borrar Fallas (KOEO)
+              🧹 Borrar (KOEO)
             </button>
           </div>
         </div>
         <div id="dtcContainer" class="mt-4">
           <div class="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-4 text-center space-y-2">
-            <p>Conecte un escáner OBD-II (BLE, USB Serial, Wi-Fi Bridge o Demo) para diagnosticar fallas en tiempo real.</p>
+            <p>Conecta un adaptador OBD-II para leer códigos de falla y Freeze Frame.</p>
             <div>
               <button onclick="openConnectModal()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-300 transition inline-flex items-center gap-1.5">
                 <span>⚡</span> Conectar Adaptador
@@ -513,16 +276,16 @@
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
           <div>
             <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-              <span>🌡️</span> Control Térmico del Motor
+              <span>🌡️</span> Control Térmico
             </h2>
-            <p class="text-xs text-slate-400">Supervisión en vivo de refrigerante (<span class="text-amber-300">termostato ~82-88°C</span>), aceite y temperaturas auxiliares.</p>
+            <p class="text-xs text-slate-400">Refrigerante, aceite y temperaturas auxiliares en tiempo real.</p>
           </div>
           <div class="flex items-center gap-2">
             <div id="thermalPhasePill" class="px-3 py-1 rounded-full text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700">
               Esperando datos...
             </div>
-            <button onclick="resetMinMax()" class="px-2.5 py-1 rounded-lg text-[11px] bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300" title="Reiniciar picos Mín/Máx de la sesión">
-              ↺ Reset Picos
+            <button onclick="resetMinMax()" class="px-2.5 py-1 rounded-lg text-[11px] bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300" title="Reiniciar picos mínimos y máximos">
+              ↺ Reiniciar picos
             </button>
           </div>
         </div>
@@ -531,7 +294,7 @@
           <div id="coolantMainCard" class="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between">
             <div class="flex justify-between items-start">
               <div>
-                <div class="text-xs text-slate-300 font-semibold uppercase tracking-wider">Temp. Refrigerante (ECT)</div>
+                <div class="text-xs text-slate-300 font-semibold uppercase tracking-wider">Refrigerante (ECT)</div>
                 <div class="text-[11px] text-slate-400 font-mono">PID 0105 • Alerta &ge; 96°C</div>
               </div>
               <span id="coolantStatusTag" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-300">--</span>
@@ -558,9 +321,9 @@
 
           <div class="lg:col-span-2 bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col">
             <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-              <span class="text-xs font-bold text-slate-300">Evolución Térmica en Tiempo Real</span>
+              <span class="text-xs font-bold text-slate-300">Evolución Térmica</span>
               <div class="flex items-center gap-3 text-[11px]">
-                <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-400 inline-block"></span> Coolant (0105)</span>
+                <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-400 inline-block"></span> Refrigerante (0105)</span>
                 <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block"></span> Gas EGR (016B)</span>
                 <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block"></span> Aceite (015C)</span>
               </div>
@@ -574,26 +337,26 @@
         <div id="thermalMiniGrid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5 mt-4"></div>
       </div>
 
-      <!-- Telemetría de Motor, Admisión y Niveles -->
+      <!-- Telemetría de Motor, Admisión y Eléctrica -->
       <div id="intakeTelemetryCard" class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
           <div>
             <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-              <span>🌀</span> Telemetría en Vivo de Motor, Admisión y Eléctrica
+              <span>🌀</span> Telemetría en Vivo
             </h2>
-            <p class="text-xs text-slate-400">Registro Mín/Máx en tiempo real del preset activo y variables clave del tren motriz.</p>
+            <p class="text-xs text-slate-400">Motor, admisión, alimentación eléctrica y picos de sesión.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <button type="button" id="btnToggleEmptySkeletons" onclick="toggleEmptySkeletons()" class="hidden min-h-[36px] px-3 py-1 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition" aria-expanded="false">
               Ver tarjetas en espera ▾
             </button>
             <div id="boostDeltaPill" class="self-start sm:self-auto px-3 py-1 rounded-full text-xs font-mono font-bold bg-slate-800 text-slate-300 border border-slate-700">
-              Boost Neto: -- bar
+              Boost neto: -- bar
             </div>
           </div>
         </div>
         <div id="intakeLevelsEmptyNote" class="hidden text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
-          <span>Las tarjetas de telemetría en espera están ocultas mientras no hay conexión activa.</span>
+          <span>Las tarjetas en espera están ocultas sin conexión activa.</span>
           <button type="button" onclick="toggleEmptySkeletons()" class="text-sky-300 hover:underline font-semibold shrink-0">Mostrar</button>
         </div>
         <div id="intakeLevelsCollapseWrap">
@@ -601,23 +364,18 @@
         </div>
       </div>
 
-      <!-- DPF & Regeneración Térmica (Contextual: visible solo en perfiles diésel / con postratamiento DPF) -->
+      <!-- DPF & Regeneración Térmica (Unificado al vehículo activo) -->
       <div id="dpfMonitorCard" class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl border-t-2 border-t-red-500/60">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800">
           <div>
             <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-              <span>🛡️</span> Monitor de Postratamiento DPF (Vehículo Diésel)
+              <span>🛡️</span> Monitor DPF
             </h2>
-            <p class="text-xs text-slate-400">Detección de regeneración térmica (EGT &ge; 550°C), presión diferencial y acumulación de hollín.</p>
+            <p class="text-xs text-slate-400">Regeneración térmica, presión diferencial y hollín según perfil del vehículo activo.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <div class="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5">
-              <label for="selDpfProfile" class="text-[11px] text-slate-300 font-medium">Calibración DPF:</label>
-              <select id="selDpfProfile" aria-label="Seleccionar calibración de perfil DPF" onchange="onDpfProfileChange(this.value)" class="bg-transparent text-[13px] sm:text-xs text-sky-300 font-bold focus:outline-none cursor-pointer">
-              </select>
-            </div>
-            <button id="btnDemoDpfTrigger" onclick="toggleDemoDpfRegen()" class="hidden px-2.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 transition" title="Simular disparo térmico de regeneración en modo Demo">
-              🧪 Simular Regeneración
+            <button id="btnDemoDpfTrigger" onclick="toggleDemoDpfRegen()" class="hidden px-2.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 transition" title="Simular regeneración DPF en modo Demo">
+              🧪 Simular regeneración
             </button>
             <div id="dpfStatusBadge" class="px-3 py-1 rounded-full text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700 flex items-center gap-1.5">
               <span id="dpfStatusIcon">⚪</span> <span id="dpfStatusLabel">Inactivo</span>
@@ -640,8 +398,8 @@
                 <span class="text-sm font-semibold text-slate-400">°C</span>
               </div>
               <div class="text-right text-[11px] font-mono text-slate-400">
-                <div>Umbral Quemado: <strong id="dpfThresholdVal" class="text-amber-400">550°C</strong></div>
-                <div>Límite Crítico: <strong id="dpfCriticalVal" class="text-red-400">750°C</strong></div>
+                <div>Umbral quemado: <strong id="dpfThresholdVal" class="text-amber-400">550°C</strong></div>
+                <div>Límite crítico: <strong id="dpfCriticalVal" class="text-red-400">750°C</strong></div>
               </div>
             </div>
             <div>
@@ -667,7 +425,7 @@
               <span class="text-sm font-semibold text-slate-400">mbar</span>
             </div>
             <div class="text-[11px] font-mono text-slate-400 space-y-1">
-              <div class="flex justify-between"><span>Ralentí sano:</span> <span class="text-emerald-400">&lt; 15 mbar</span></div>
+              <div class="flex justify-between"><span>Ralentí normal:</span> <span class="text-emerald-400">&lt; 15 mbar</span></div>
               <div class="flex justify-between"><span>Bajo carga:</span> <span class="text-slate-300">30 - 80 mbar</span></div>
               <div class="flex justify-between"><span>Saturación / Alerta:</span> <span class="text-amber-400">&gt; 100 mbar</span></div>
             </div>
@@ -676,293 +434,222 @@
           <div class="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between">
             <div class="flex justify-between items-start">
               <div>
-                <div class="text-xs text-slate-300 font-semibold uppercase tracking-wider">Masa de Hollín & Tiempo</div>
+                <div class="text-xs text-slate-300 font-semibold uppercase tracking-wider">Hollín y Duración</div>
                 <div class="text-[11px] text-slate-400 font-mono">PID 018C • Acumulación</div>
               </div>
               <span id="dpfSootTag" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-300">--</span>
             </div>
             <div class="my-3 flex items-baseline justify-between">
               <div>
-                <div class="text-[11px] text-slate-400 uppercase font-mono">Hollín Estimado</div>
+                <div class="text-[11px] text-slate-400 uppercase font-mono">Hollín estimado</div>
                 <div class="flex items-baseline gap-1">
                   <span id="dpfSootVal" class="text-2xl sm:text-3xl font-black font-mono text-white">--</span>
                   <span class="text-xs font-semibold text-slate-400">%</span>
                 </div>
               </div>
               <div class="text-right">
-                <div class="text-[11px] text-slate-400 uppercase font-mono">Tiempo Regenerando</div>
+                <div class="text-[11px] text-slate-400 uppercase font-mono">Tiempo activo</div>
                 <div class="flex items-baseline gap-1 justify-end">
                   <span id="dpfDurationVal" class="text-2xl sm:text-3xl font-black font-mono text-amber-300">00:00</span>
                 </div>
               </div>
             </div>
             <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-[11px] text-slate-300">
-              <span class="font-bold text-sky-400">💡 Recomendación:</span> Si se detecta regeneración activa, mantenga marcha constante superior a 2000 RPM hasta finalizar el ciclo.
+              <span class="font-bold text-sky-400">💡 Consejo:</span> Si hay regeneración activa, mantén marcha estable sobre 2000 RPM hasta finalizar el ciclo.
             </div>
           </div>
         </div>
-      </div>
-
-      <!-- Checklist de Inspección -->
-      <div class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl">
-        <div class="flex items-center justify-between mb-3">
-          <div>
-            <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-              <span>✅</span> Lista de Verificación en Taller
-            </h2>
-            <p class="text-xs text-slate-400">Almacenada localmente en el navegador para uso sin conexión.</p>
-          </div>
-          <button onclick="resetChecklist()" class="text-xs text-slate-400 hover:text-white underline">Reiniciar</button>
-        </div>
-        <div id="checklistGrid" class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs sm:text-sm"></div>
       </div>
     </section>
 
-    <!-- TAB 2: MÓDULOS ECU & FUNCIONES DEL VEHÍCULO -->
-    <section id="tab_modules_functions" class="hidden space-y-6">
-      <!-- Topología de Módulos ECU -->
-      <div class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800">
-          <div>
-            <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-              <span>🧩</span> Topología de Módulos ECU
-            </h2>
-            <p class="text-xs text-slate-400">Módulos CAN configurados para el vehículo activo con direccionamiento físico TX/RX y sesión UDS.</p>
+    <!-- TAB 2: DIAGNÓSTICO (Sub-tabs: Módulos y Funciones | Readiness y Modo 06 | Barrido DIDs) -->
+    <section id="tab_diagnostics" class="hidden space-y-5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div id="diagSubNav" role="tablist" aria-label="Subsecciones de diagnóstico" class="subtab-bar">
+          <button type="button" onclick="switchSubTab('diagnostics', 'modules')" id="subnav_diagnostics_modules" role="tab" aria-selected="true" aria-controls="diagSub_modules" class="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition bg-sky-500 text-slate-950 shadow">
+            Módulos y Funciones
+          </button>
+          <button type="button" onclick="switchSubTab('diagnostics', 'readiness')" id="subnav_diagnostics_readiness" role="tab" aria-selected="false" aria-controls="diagSub_readiness" class="px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition text-slate-300 hover:text-white hover:bg-slate-800/80">
+            Readiness y Modo 06
+          </button>
+          <button type="button" onclick="switchSubTab('diagnostics', 'dids')" id="subnav_diagnostics_dids" role="tab" aria-selected="false" aria-controls="diagSub_dids" class="px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition text-slate-300 hover:text-white hover:bg-slate-800/80">
+            Barrido DIDs
+          </button>
+        </div>
+      </div>
+
+      <!-- Sub-tab 1: Módulos y Funciones -->
+      <div id="diagSub_modules" class="space-y-6">
+        <div class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800">
+            <div>
+              <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+                <span>🧩</span> Topología de Módulos ECU
+              </h2>
+              <p class="text-xs text-slate-400">Módulos configurados con direccionamiento CAN TX/RX y sesión UDS.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <select id="ecuScanModeSelect" aria-label="Modo de escaneo de módulos ECU" class="px-3 py-2 rounded-xl text-[13px] sm:text-xs bg-slate-950 border border-slate-700 text-slate-200 font-semibold">
+                <option value="powertrain_11bit">Tren Motriz 11-bit (7E0..7E7)</option>
+                <option value="standard_can_11bit">CAN 11-bit Ampliado</option>
+                <option value="full_11bit_700_7ff">Barrido 700..7FF</option>
+                <option value="can_29bit">CAN 29-bit (18DAxxF1)</option>
+                <option value="kwp2000_legacy">KWP2000 Legacy (ATSP5)</option>
+              </select>
+              <button onclick="runEcuDiscovery()" id="btnDiscoverEcus" class="min-h-[36px] sm:min-h-0 px-3.5 py-2 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition shadow">
+                📡 Escanear Módulos (Detección)
+              </button>
+              <button onclick="openModuleModal()" class="min-h-[36px] sm:min-h-0 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
+                + Agregar Módulo
+              </button>
+            </div>
           </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <select id="ecuScanModeSelect" aria-label="Modo de escaneo de módulos ECU" class="px-3 py-2 rounded-xl text-[13px] sm:text-xs bg-slate-950 border border-slate-700 text-slate-200 font-semibold">
-              <option value="powertrain_11bit">Tren Motriz 11-bit (7E0..7E7)</option>
-              <option value="standard_can_11bit">CAN 11-bit Ampliado</option>
-              <option value="full_11bit_700_7ff">Barrido 700..7FF</option>
-              <option value="can_29bit">CAN 29-bit (18DAxxF1)</option>
-              <option value="kwp2000_legacy">KWP2000 Legacy (ATSP5)</option>
-            </select>
-            <button onclick="runEcuDiscovery()" id="btnDiscoverEcus" class="min-h-[36px] sm:min-h-0 px-3.5 py-2 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition shadow">
-              📡 Escanear Módulos (Discovery)
-            </button>
-            <button onclick="openModuleModal()" class="min-h-[36px] sm:min-h-0 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
-              + Agregar Módulo
-            </button>
+
+          <div id="modulesTopologyGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 mt-4"></div>
+
+          <div id="ecuDiscoveryPanel" class="hidden mt-4 p-4 rounded-2xl bg-slate-950/90 border border-sky-500/40 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm font-bold text-sky-300">Resultado de Detección de Módulos ECU</h3>
+                <p id="ecuDiscoverySummary" class="text-xs text-slate-400 font-mono"></p>
+              </div>
+              <button type="button" onclick="document.getElementById('ecuDiscoveryPanel').classList.add('hidden')" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
+                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+              </button>
+            </div>
+            <div id="ecuDiscoveryList" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
           </div>
         </div>
 
-        <div id="modulesTopologyGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 mt-4"></div>
+        <div class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-800">
+            <div>
+              <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+                <span>⚡</span> Funciones y Presets del Vehículo
+              </h2>
+              <p class="text-xs text-slate-400">Rutinas de identificación, lectura UDS y presets en vivo asociados al perfil.</p>
+            </div>
+          </div>
+          <div id="vehicleFunctionsGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 mt-4"></div>
+        </div>
 
-        <!-- Resultados de Discovery -->
-        <div id="ecuDiscoveryPanel" class="hidden mt-4 p-4 rounded-2xl bg-slate-950/90 border border-sky-500/40 space-y-3">
+        <div id="functionExecPanel" class="hidden glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl border-t-2 border-t-sky-500/60 space-y-3">
           <div class="flex items-center justify-between gap-2">
             <div>
-              <h3 class="text-sm font-bold text-sky-300">Resultado de Descubrimiento de Módulos ECU</h3>
-              <p id="ecuDiscoverySummary" class="text-xs text-slate-400 font-mono"></p>
+              <h3 id="functionExecTitle" class="text-sm sm:text-base font-bold text-white">Resultado de Ejecución</h3>
+              <p id="functionExecSubtitle" class="text-xs text-slate-400 font-mono"></p>
             </div>
-            <button type="button" onclick="document.getElementById('ecuDiscoveryPanel').classList.add('hidden')" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
+            <button type="button" onclick="document.getElementById('functionExecPanel').classList.add('hidden')" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
               <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
             </button>
           </div>
-          <div id="ecuDiscoveryList" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+          <div id="functionExecContent" class="space-y-3"></div>
         </div>
       </div>
 
-      <!-- Funciones Diagnósticas del Vehículo -->
-      <div class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-800">
-          <div>
-            <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-              <span>⚡</span> Funciones y Presets del Vehículo
-            </h2>
-            <p class="text-xs text-slate-400">Rutinas de identificación, lectura UDS de fallas y presets en vivo asociados al perfil.</p>
+      <!-- Sub-tab 2: Readiness y Modo 06 -->
+      <div id="diagSub_readiness" class="hidden">
+        <div class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl border-t-2 border-t-emerald-500/60">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800">
+            <div>
+              <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+                <span>🛡️</span> Readiness I/M y Modo 06
+              </h2>
+              <p class="text-xs text-slate-400">Monitores (0101 / 0141), combustible (0151), historial, pruebas Modo 06 y CVN/IPT (0906 / 0908).</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button onclick="runReadinessScan()" id="btnRunReadiness" class="min-h-[36px] sm:min-h-0 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow">
+                🔍 Escanear Readiness y Modo 06
+              </button>
+            </div>
+          </div>
+          <div id="readinessPanelBody" class="mt-4">
+            <div class="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-4 text-center">
+              Conecta un adaptador y presiona <strong>Escanear Readiness y Modo 06</strong> para inspeccionar monitores, pruebas Modo 06 y CVN/IPT.
+            </div>
           </div>
         </div>
-        <div id="vehicleFunctionsGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 mt-4"></div>
       </div>
 
-      <!-- Readiness I/M & Modo 06 -->
-      <div class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl border-t-2 border-t-emerald-500/60">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800">
-          <div>
-            <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-              <span>🛡️</span> Readiness I/M &amp; Modo 06
-            </h2>
-            <p class="text-xs text-slate-400">Monitores de emisiones (0101 / 0141), combustible (0151), historial post-borrado (0121 / 0130 / 0131 / 014D / 014E), pruebas Modo 06 y CVN/IPT (0906 / 0908).</p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <button onclick="runReadinessScan()" id="btnRunReadiness" class="min-h-[36px] sm:min-h-0 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow">
-              🔍 Escanear Readiness &amp; Modo 06
+      <!-- Sub-tab 3: Barrido DIDs -->
+      <div id="diagSub_dids" class="hidden">
+        <div id="didSweepPanel" class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl border-t-2 border-t-indigo-500/60 space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800">
+            <div>
+              <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+                <span>🔎</span> Barrido DIDs (<code class="text-indigo-300 font-mono text-sm">22 xxxx</code> Solo lectura)
+              </h2>
+              <p class="text-xs text-slate-400">Exploración controlada de identificadores UDS (máx. 256 DIDs) clasificando respuestas positivas <code class="text-emerald-300">62</code> vs NRC <code class="text-amber-300">7F 22</code>.</p>
+            </div>
+            <button onclick="runDidSweep()" id="btnRunDidSweep" class="min-h-[36px] sm:min-h-0 px-4 py-2 rounded-xl text-xs font-bold bg-indigo-500 hover:bg-indigo-400 text-slate-950 transition shadow w-full sm:w-auto">
+              🚀 Iniciar Barrido DIDs
             </button>
           </div>
-        </div>
-        <div id="readinessPanelBody" class="mt-4">
-          <div class="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-4 text-center">
-            Conecte un adaptador (BLE, Serial, Wi-Fi Bridge o Demo) y presione <strong>Escanear Readiness &amp; Modo 06</strong> para inspeccionar monitores I/M, pruebas Modo 06 y CVN/IPT.
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+            <div>
+              <label for="didSweepModuleSelect" class="block text-[11px] text-slate-300 mb-1">Módulo ECU</label>
+              <select id="didSweepModuleSelect" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-slate-200 font-mono"></select>
+            </div>
+            <div>
+              <label for="didSweepStart" class="block text-[11px] text-slate-300 mb-1">DID inicio (hex)</label>
+              <input id="didSweepStart" type="text" value="F180" maxlength="4" placeholder="F180" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono uppercase focus:outline-none focus:border-indigo-500" />
+            </div>
+            <div>
+              <label for="didSweepEnd" class="block text-[11px] text-slate-300 mb-1">DID fin (hex)</label>
+              <input id="didSweepEnd" type="text" value="F19F" maxlength="4" placeholder="F19F" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono uppercase focus:outline-none focus:border-indigo-500" />
+            </div>
+            <div>
+              <label for="didSweepSession" class="block text-[11px] text-slate-300 mb-1">Sesión UDS</label>
+              <select id="didSweepSession" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-slate-200 font-mono">
+                <option value="">Según perfil del módulo</option>
+                <option value="1001">1001 (Sesión predeterminada)</option>
+                <option value="1003">1003 (Sesión extendida)</option>
+              </select>
+            </div>
+            <div class="flex items-end pb-1">
+              <label class="flex items-center gap-2 cursor-pointer select-none px-3 py-2 rounded-xl bg-slate-950/80 border border-slate-800 w-full">
+                <input id="didSweepSaveCatalog" type="checkbox" class="accent-indigo-500 w-4 h-4" />
+                <span class="text-[11px] text-slate-200 font-medium">Guardar en catálogo (<code class="text-sky-300">captured</code>)</span>
+              </label>
+            </div>
           </div>
-        </div>
-      </div>
-
-      <!-- Resultados de Ejecución UDS / Scanner -->
-      <div id="functionExecPanel" class="hidden glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl border-t-2 border-t-sky-500/60 space-y-3">
-        <div class="flex items-center justify-between gap-2">
-          <div>
-            <h3 id="functionExecTitle" class="text-sm sm:text-base font-bold text-white">Resultado de Ejecución</h3>
-            <p id="functionExecSubtitle" class="text-xs text-slate-400 font-mono"></p>
+          <div id="didSweepResults" class="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-4 text-center">
+            Configura el rango hexadecimal (ej. <code class="text-slate-200">F180</code>–<code class="text-slate-200">F19F</code>) y presiona <strong>Iniciar Barrido DIDs</strong>.
           </div>
-          <button type="button" onclick="document.getElementById('functionExecPanel').classList.add('hidden')" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
-            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-          </button>
-        </div>
-        <div id="functionExecContent" class="space-y-3"></div>
-      </div>
-
-      <!-- Barrido DIDs (22 xxxx Read-Only) -->
-      <div id="didSweepPanel" class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl border-t-2 border-t-indigo-500/60 space-y-4">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800">
-          <div>
-            <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-              <span>🔎</span> Barrido DIDs (<code class="text-indigo-300 font-mono text-sm">22 xxxx</code> Read-Only)
-            </h2>
-            <p class="text-xs text-slate-400">Exploración controlada y throttled de identificadores UDS de solo lectura (máx. 256 DIDs por corrida). Clasifica respuestas positivas <code class="text-emerald-300">62</code> vs NRC <code class="text-amber-300">7F 22</code>.</p>
-          </div>
-          <button onclick="runDidSweep()" id="btnRunDidSweep" class="min-h-[36px] sm:min-h-0 px-4 py-2 rounded-xl text-xs font-bold bg-indigo-500 hover:bg-indigo-400 text-slate-950 transition shadow w-full sm:w-auto">
-            🚀 Iniciar Barrido DIDs
-          </button>
-        </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
-          <div>
-            <label for="didSweepModuleSelect" class="block text-[11px] text-slate-300 mb-1">Módulo ECU</label>
-            <select id="didSweepModuleSelect" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-slate-200 font-mono"></select>
-          </div>
-          <div>
-            <label for="didSweepStart" class="block text-[11px] text-slate-300 mb-1">DID Inicio (hex)</label>
-            <input id="didSweepStart" type="text" value="F180" maxlength="4" placeholder="F180" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono uppercase focus:outline-none focus:border-indigo-500" />
-          </div>
-          <div>
-            <label for="didSweepEnd" class="block text-[11px] text-slate-300 mb-1">DID Fin (hex)</label>
-            <input id="didSweepEnd" type="text" value="F19F" maxlength="4" placeholder="F19F" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono uppercase focus:outline-none focus:border-indigo-500" />
-          </div>
-          <div>
-            <label for="didSweepSession" class="block text-[11px] text-slate-300 mb-1">Sesión UDS</label>
-            <select id="didSweepSession" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-slate-200 font-mono">
-              <option value="">Según perfil del módulo</option>
-              <option value="1001">1001 (Default Session)</option>
-              <option value="1003">1003 (Extended Session)</option>
-            </select>
-          </div>
-          <div class="flex items-end pb-1">
-            <label class="flex items-center gap-2 cursor-pointer select-none px-3 py-2 rounded-xl bg-slate-950/80 border border-slate-800 w-full">
-              <input id="didSweepSaveCatalog" type="checkbox" class="accent-indigo-500 w-4 h-4" />
-              <span class="text-[11px] text-slate-200 font-medium">Guardar en catálogo (<code class="text-sky-300">captured</code>)</span>
-            </label>
-          </div>
-        </div>
-        <div id="didSweepResults" class="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-4 text-center">
-          Configure el rango hexadecimal (ej. <code class="text-slate-200">F180</code>–<code class="text-slate-200">F19F</code>) y presione <strong>Iniciar Barrido DIDs</strong> para descubrir identificadores soportados sin alterar la ECU.
         </div>
       </div>
     </section>
 
-    <!-- TAB 3: CATÁLOGO DE SEÑALES (OBD-II + UDS) -->
-    <section id="tab_all_sensors" class="hidden space-y-4">
-      <div class="glass-card rounded-2xl p-4 sm:p-5 space-y-3">
-        <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div>
-            <h2 class="text-base sm:text-lg font-bold text-white">Catálogo de Señales (OBD-II & UDS)</h2>
-            <p class="text-xs text-slate-400">Filtre por módulo, protocolo o estado de validación, ejecute lecturas y cree señales personalizadas.</p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <button onclick="openSignalModal()" class="min-h-[36px] sm:min-h-0 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition">
-              + Nueva Señal / Test Decode
-            </button>
-            <button onclick="scanAllSensors()" id="btnScanAll" class="min-h-[36px] sm:min-h-0 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition">
-              ⚡ Barrido Completo
-            </button>
-          </div>
-        </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
-          <input id="sensorSearch" aria-label="Buscar señales por nombre, PID o DID" oninput="renderAllSensors()" type="text" placeholder="Buscar por nombre, PID o DID..." class="px-3 py-2 sm:py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white focus:outline-none focus:border-sky-500" />
-          <select id="sigFilterModule" aria-label="Filtrar señales por módulo ECU" onchange="renderAllSensors()" class="px-3 py-2 sm:py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-slate-200 focus:outline-none focus:border-sky-500">
-            <option value="all">Todos los módulos</option>
-          </select>
-          <select id="sigFilterProtocol" aria-label="Filtrar señales por protocolo" onchange="renderAllSensors()" class="px-3 py-2 sm:py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-slate-200 focus:outline-none focus:border-sky-500">
-            <option value="all">Todos los protocolos</option>
-            <option value="obd2_j1979">OBD-II SAE J1979</option>
-            <option value="uds_iso14229">UDS ISO 14229</option>
-            <option value="kwp2000">KWP2000</option>
-          </select>
-          <select id="sigFilterValidation" aria-label="Filtrar señales por estado de validación" onchange="renderAllSensors()" class="px-3 py-2 sm:py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-slate-200 focus:outline-none focus:border-sky-500">
-            <option value="all">Toda validación</option>
-            <option value="verified">verified (Verificada)</option>
-            <option value="captured">captured (Capturada)</option>
-            <option value="unverified">unverified (Sin validar)</option>
-          </select>
-        </div>
-      </div>
-      <div id="categoryPills" class="flex flex-wrap gap-2"></div>
-      <div id="allSensorsGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3"></div>
-    </section>
-
-    <!-- TAB 4: VISORES CUSTOM -->
-    <section id="tab_custom_views" class="hidden space-y-5">
-      <div class="glass-card rounded-2xl p-3.5 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 class="text-base sm:text-lg font-bold text-white">🎛️ Mis Visores Personalizados</h2>
-          <p class="text-xs text-slate-400">Configure, exporte o importe tableros combinando tarjetas, barras y gráficas en vivo.</p>
-        </div>
-        <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 w-full sm:w-auto">
-          <button onclick="exportCustomViews()" class="min-h-[36px] sm:min-h-0 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center justify-center">
-            ⬆️ Exportar JSON
-          </button>
-          <label class="min-h-[36px] sm:min-h-0 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer flex items-center justify-center">
-            ⬇️ Importar JSON
-            <input type="file" accept=".json" onchange="importCustomViews(event)" class="hidden" />
-          </label>
-          <button onclick="openViewBuilder(null)" class="col-span-2 sm:col-span-1 min-h-[36px] sm:min-h-0 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow flex items-center justify-center">
-            + Nuevo Visor Custom
-          </button>
-        </div>
-      </div>
-      <div id="customViewTabs" class="flex flex-wrap items-center gap-2"></div>
-      <div id="activeCustomViewHeader" class="hidden glass-card rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div class="min-w-0">
-          <h3 id="cvTitle" class="text-lg font-bold text-white"></h3>
-          <p id="cvDesc" class="text-xs text-slate-400"></p>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <button onclick="editActiveCustomView()" class="min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">✏️ Editar</button>
-          <button onclick="deleteActiveCustomView()" class="min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30">🗑️ Eliminar</button>
-        </div>
-      </div>
-      <div id="customViewWidgets" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
-    </section>
-
-    <!-- TAB 5: TERMINAL RAW OBD / AT / UDS -->
+    <!-- TAB 3: TERMINAL RAW AT / OBD / UDS -->
     <section id="tab_terminal" class="hidden space-y-4">
       <div class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl space-y-4">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 class="text-base sm:text-lg font-bold text-white">💻 Terminal Directa OBD-II / AT / UDS</h2>
-            <p class="text-xs text-slate-400">Envíe comandos crudos al adaptador o módulo ECU seleccionado con decodificación automática de tramas y NRC.</p>
+            <p class="text-xs text-slate-400">Envía comandos al adaptador o módulo ECU con decodificación automática de tramas y NRC.</p>
           </div>
           <div class="flex items-center gap-2">
             <select id="termModuleSelect" aria-label="Seleccionar módulo ECU destino para la terminal" onchange="onTermModuleChange(this.value)" class="px-2.5 py-1.5 rounded-lg text-[13px] sm:text-xs bg-slate-950 border border-slate-700 text-sky-300 font-mono">
               <option value="">Módulo actual</option>
             </select>
-            <button onclick="clearTerminal()" class="min-h-[36px] px-3 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Limpiar Consola</button>
+            <button onclick="clearTerminal()" class="min-h-[36px] px-3 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Limpiar</button>
           </div>
         </div>
 
         <div class="flex flex-wrap gap-1.5 text-xs font-mono">
-          <button onclick="sendQuickCmd('ATZ')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-300">ATZ (Reset)</button>
+          <button onclick="sendQuickCmd('ATZ')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-300">ATZ (Reiniciar)</button>
           <button onclick="sendQuickCmd('ATRV')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-emerald-300">ATRV (Voltaje)</button>
           <button onclick="sendQuickCmd('ATDP')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-amber-300">ATDP (Protocolo)</button>
           <button onclick="sendQuickCmd('0902')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-purple-300">0902 (VIN)</button>
           <button onclick="sendQuickCmd('0100')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200">0100 (PIDs)</button>
-          <button onclick="sendQuickCmd('0105')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200">0105 (Coolant)</button>
+          <button onclick="sendQuickCmd('0105')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200">0105 (ECT)</button>
           <button onclick="sendQuickCmd('03')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-red-300">03 (DTCs)</button>
           <button onclick="sendQuickCmd('22F190')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300">22F190 (UDS VIN)</button>
           <button onclick="sendQuickCmd('1902AF')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-pink-300">1902AF (UDS DTCs)</button>
         </div>
 
         <div id="termOutput" class="h-72 overflow-y-auto bg-slate-950 border border-slate-800 rounded-xl p-3 font-mono text-xs space-y-1.5 break-all">
-          <div class="text-slate-400">// Terminal lista. Conecte un adaptador y envíe un comando (ej: ATRV, 0105, 22F190, 1902AF)...</div>
+          <div class="text-slate-400">// Terminal lista. Conecta un adaptador y envía un comando (ej: ATRV, 0105, 22F190, 1902AF)...</div>
         </div>
 
         <div class="space-y-1.5">
@@ -976,80 +663,151 @@
       </div>
     </section>
 
-    <!-- TAB 6: SESIONES SQLITE, BUS CRUDO & GRABACIONES OFFLINE -->
-    <section id="tab_recordings" class="hidden space-y-5">
-      <!-- Sesiones SQLite & Bus Crudo -->
-      <div class="glass-card rounded-2xl p-3.5 sm:p-6 space-y-4">
-        <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+    <!-- TAB 4: SESIONES (Sub-tabs: Grabaciones | Nube / SQLite | Raw Bus) -->
+    <section id="tab_sessions" class="hidden space-y-5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div id="sessionsSubNav" role="tablist" aria-label="Subsecciones de sesiones" class="subtab-bar">
+          <button type="button" onclick="switchSubTab('sessions', 'recordings')" id="subnav_sessions_recordings" role="tab" aria-selected="true" aria-controls="sessionsSub_recordings" class="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition bg-sky-500 text-slate-950 shadow">
+            Grabaciones
+          </button>
+          <button type="button" onclick="switchSubTab('sessions', 'cloud')" id="subnav_sessions_cloud" role="tab" aria-selected="false" aria-controls="sessionsSub_cloud" class="px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition text-slate-300 hover:text-white hover:bg-slate-800/80">
+            Nube / SQLite
+          </button>
+          <button type="button" onclick="switchSubTab('sessions', 'rawbus')" id="subnav_sessions_rawbus" role="tab" aria-selected="false" aria-controls="sessionsSub_rawbus" class="px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition text-slate-300 hover:text-white hover:bg-slate-800/80">
+            Raw Bus
+          </button>
+        </div>
+      </div>
+
+      <!-- Sub-tab 1: Grabaciones IndexedDB -->
+      <div id="sessionsSub_recordings" class="space-y-4">
+        <div class="glass-card rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 class="text-base sm:text-lg font-bold text-white">🗄️ Sesiones de Diagnóstico & Bus Crudo (SQLite / Buffer)</h2>
-            <p class="text-xs text-slate-400">Inspeccione tramas CAN TX/RX, códigos negativos UDS (NRC), latencias y exporte en JSONL o CSV.</p>
+            <h2 class="text-base sm:text-lg font-bold text-white">📁 Grabaciones CSV en el Navegador (IndexedDB)</h2>
+            <p class="text-xs text-slate-400">Telemetría guardada localmente para consulta sin conexión.</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button onclick="clearAllStoredRecordings()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30">
+              🗑️ Borrar todas
+            </button>
           </div>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <!-- Grupo Local / Offline -->
-          <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-bold text-sky-300">📱 Buffer Local &amp; Archivos JSONL</span>
-              <span class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-sky-500/15 text-sky-300 border border-sky-500/30">Siempre disponible</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button onclick="loadClientRawBus()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">
-                📡 Bus Local (<span id="clientRawCount">0</span>)
-              </button>
-              <button onclick="startClientBufferReplay()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30">
-                ▶ Replay Bus Local
-              </button>
-              <input id="inpReplayJsonl" type="file" accept=".jsonl,.json,.txt" onchange="loadJsonlReplayFile(event)" class="hidden" />
-              <button type="button" onclick="document.getElementById('inpReplayJsonl').click()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-purple-500 hover:bg-purple-400 text-slate-950">
-                📂 Cargar JSONL Replay
-              </button>
-            </div>
-          </div>
-
-          <!-- Grupo SQLite / Cloud Backend -->
-          <div id="sqliteActionsGroup" class="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-bold text-emerald-300">☁️ Servidor SQLite / Cloud Sync</span>
-              <span id="sqliteActionsBadge" class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-slate-800 text-slate-300 border border-slate-700">Requiere backend SQLite</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <input id="inpUploadJsonlSql" type="file" accept=".jsonl,.json,.txt" onchange="uploadJsonlFileToSql(event)" class="hidden" />
-              <button id="btnUploadJsonlSql" type="button" onclick="document.getElementById('inpUploadJsonlSql').click()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 disabled:opacity-45 disabled:cursor-not-allowed">
-                ☁️ Subir JSONL a SQLite
-              </button>
-              <button id="btnUploadLocalBusSql" type="button" onclick="uploadLocalBusToSql()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 disabled:opacity-45 disabled:cursor-not-allowed">
-                ☁️ Subir Bus Local a SQLite
-              </button>
-              <button id="btnSyncProfilesCloud" type="button" onclick="syncProfilesFromCloud()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30">
-                🔄 Sync Perfiles Nube
-              </button>
-              <button id="btnRefreshSqlite" onclick="refreshSqliteSessions()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-45 disabled:cursor-not-allowed">
-                🔄 Actualizar SQLite
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div id="sqliteSessionsList" class="space-y-2"></div>
-
-        <!-- Inspector de raw_bus_logs -->
-        <div id="rawBusInspectorPanel" class="hidden bg-slate-950/80 border border-slate-800 rounded-2xl p-4 space-y-3">
+        <div id="recordingViewerPanel" class="hidden glass-card rounded-2xl p-3.5 sm:p-6 space-y-4 border-t-2 border-t-sky-500/60">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
-              <h3 id="rawBusSessionTitle" class="text-sm font-bold text-white">Inspector de Bus Crudo</h3>
-              <p id="rawBusSessionMeta" class="text-xs text-slate-400 font-mono"></p>
+              <h3 id="rvTitle" class="text-base font-bold text-white"></h3>
+              <p id="rvMeta" class="text-xs text-slate-400 font-mono"></p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
-              <button onclick="exportRawBusJsonl()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-slate-950">⬇️ Exportar JSONL</button>
-              <button onclick="exportRawBusCsv()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950">⬇️ Exportar CSV</button>
-              <button type="button" onclick="document.getElementById('rawBusInspectorPanel').classList.add('hidden')" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center bg-slate-800 text-slate-300 hover:text-white transition" aria-label="Cerrar">
+              <button onclick="downloadActiveRecordingCsv()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950">⬇️ CSV</button>
+              <button onclick="downloadActiveRecordingJson()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-200 border border-slate-700">⬇️ JSON</button>
+              <button onclick="shareActiveRecording()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30" title="Compartir archivo CSV">📤 Compartir</button>
+              <button type="button" onclick="document.getElementById('recordingViewerPanel').classList.add('hidden')" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center bg-slate-800 text-slate-300 hover:text-white transition" aria-label="Cerrar">
                 <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
               </button>
             </div>
           </div>
-          <p class="text-[11px] text-slate-400 sm:hidden">Toque una fila para expandir la trama hexadecimal completa.</p>
+
+          <div id="rvStatsGrid" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center"></div>
+
+          <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2 text-[11px]">
+              <span class="font-bold text-slate-300">Gráfica de la Sesión</span>
+              <div class="flex items-center gap-3">
+                <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-400 inline-block"></span> Refrigerante (°C)</span>
+                <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-purple-400 inline-block"></span> MAP (kPa)</span>
+                <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block"></span> RPM (/20)</span>
+              </div>
+            </div>
+            <div class="h-52 w-full">
+              <canvas id="rvChart" class="w-full h-full"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div id="recordingsList" class="space-y-3"></div>
+      </div>
+
+      <!-- Sub-tab 2: Nube / SQLite & Replay JSONL -->
+      <div id="sessionsSub_cloud" class="hidden space-y-4">
+        <div class="glass-card rounded-2xl p-3.5 sm:p-6 space-y-4">
+          <div>
+            <h2 class="text-base sm:text-lg font-bold text-white">🗄️ Sesiones SQLite y Replay</h2>
+            <p class="text-xs text-slate-400">Sincroniza con el servidor SQLite o reproduce capturas JSONL sin conexión.</p>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-bold text-sky-300">📱 Buffer local y JSONL</span>
+                <span class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-sky-500/15 text-sky-300 border border-sky-500/30">Siempre disponible</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button onclick="loadClientRawBus()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">
+                  📡 Bus Local (<span id="clientRawCount">0</span>)
+                </button>
+                <button onclick="startClientBufferReplay()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30">
+                  ▶ Replay Bus Local
+                </button>
+                <input id="inpReplayJsonl" type="file" accept=".jsonl,.json,.txt" onchange="loadJsonlReplayFile(event)" class="hidden" />
+                <button type="button" onclick="document.getElementById('inpReplayJsonl').click()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-purple-500 hover:bg-purple-400 text-slate-950">
+                  📂 Cargar JSONL Replay
+                </button>
+              </div>
+            </div>
+
+            <div id="sqliteActionsGroup" class="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-bold text-emerald-300">☁️ Servidor SQLite / Nube</span>
+                <span id="sqliteActionsBadge" class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-slate-800 text-slate-300 border border-slate-700">Requiere servidor SQLite</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <input id="inpUploadJsonlSql" type="file" accept=".jsonl,.json,.txt" onchange="uploadJsonlFileToSql(event)" class="hidden" />
+                <button id="btnUploadJsonlSql" type="button" onclick="document.getElementById('inpUploadJsonlSql').click()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 disabled:opacity-45 disabled:cursor-not-allowed">
+                  ☁️ Subir JSONL a SQLite
+                </button>
+                <button id="btnUploadLocalBusSql" type="button" onclick="uploadLocalBusToSql()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 disabled:opacity-45 disabled:cursor-not-allowed">
+                  ☁️ Subir Bus Local
+                </button>
+                <button id="btnSyncProfilesCloud" type="button" onclick="syncProfilesFromCloud()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30">
+                  🔄 Sync Perfiles
+                </button>
+                <button id="btnRefreshSqlite" onclick="refreshSqliteSessions()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-45 disabled:cursor-not-allowed">
+                  🔄 Actualizar
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div id="sqliteSessionsList" class="space-y-2"></div>
+        </div>
+      </div>
+
+      <!-- Sub-tab 3: Raw Bus Inspector -->
+      <div id="sessionsSub_rawbus" class="hidden space-y-4">
+        <div class="glass-card rounded-2xl p-3.5 sm:p-5 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base sm:text-lg font-bold text-white">📡 Inspector de Bus Crudo (TX / RX / NRC)</h2>
+            <p class="text-xs text-slate-400">Analiza tramas CAN, respuestas negativas UDS y latencias de cada transacción.</p>
+          </div>
+          <button type="button" onclick="loadClientRawBus()" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">
+            📡 Cargar Buffer Local
+          </button>
+        </div>
+
+        <div id="rawBusInspectorPanel" class="glass-card rounded-2xl p-4 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 id="rawBusSessionTitle" class="text-sm font-bold text-white">Inspector de Bus Crudo</h3>
+              <p id="rawBusSessionMeta" class="text-xs text-slate-400 font-mono">Carga el buffer local o selecciona una sesión en Nube / SQLite.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button onclick="exportRawBusJsonl()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-slate-950">⬇️ Exportar JSONL</button>
+              <button onclick="exportRawBusCsv()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950">⬇️ Exportar CSV</button>
+            </div>
+          </div>
+          <p class="text-[11px] text-slate-400 sm:hidden">Toca una fila para expandir la trama hexadecimal completa.</p>
           <div class="overflow-x-auto max-h-96 overflow-y-auto">
             <table class="w-full text-left text-xs sm:text-[11px] font-mono border-collapse">
               <thead class="sticky top-0 bg-slate-900 text-slate-300 border-b border-slate-800">
@@ -1063,64 +821,105 @@
                   <th class="py-2 px-2 text-right">Latencia</th>
                 </tr>
               </thead>
-              <tbody id="rawBusTableBody" class="divide-y divide-slate-800/60"></tbody>
+              <tbody id="rawBusTableBody" class="divide-y divide-slate-800/60">
+                <tr><td colspan="7" class="py-6 text-center text-slate-400">Sin tramas cargadas. Presiona "Cargar Buffer Local" o inspecciona una sesión SQLite.</td></tr>
+              </tbody>
             </table>
           </div>
         </div>
       </div>
+    </section>
 
-      <!-- Grabaciones guardadas en el navegador (IndexedDB) -->
-      <div class="glass-card rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 class="text-base sm:text-lg font-bold text-white">📁 Grabaciones CSV en el Navegador (IndexedDB)</h2>
-          <p class="text-xs text-slate-400">Cada grabación de telemetría se persiste localmente en IndexedDB para uso sin conexión.</p>
-        </div>
-        <div class="flex items-center gap-2">
-          <button onclick="clearAllStoredRecordings()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30">
-            🗑️ Borrar Todas
+    <!-- TAB 5: EXPLORAR (Sub-tabs: Señales y PIDs | Visores Custom) -->
+    <section id="tab_explore" class="hidden space-y-5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div id="exploreSubNav" role="tablist" aria-label="Subsecciones de exploración" class="subtab-bar">
+          <button type="button" onclick="switchSubTab('explore', 'signals')" id="subnav_explore_signals" role="tab" aria-selected="true" aria-controls="exploreSub_signals" class="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition bg-sky-500 text-slate-950 shadow">
+            Señales y PIDs (<span id="sensorCountBadge">38</span>)
+          </button>
+          <button type="button" onclick="switchSubTab('explore', 'views')" id="subnav_explore_views" role="tab" aria-selected="false" aria-controls="exploreSub_views" class="px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition text-slate-300 hover:text-white hover:bg-slate-800/80">
+            Visores Custom (<span id="viewsCountBadge">2</span>)
           </button>
         </div>
       </div>
 
-      <!-- Visor / Reproductor de Grabación Seleccionada -->
-      <div id="recordingViewerPanel" class="hidden glass-card rounded-2xl p-3.5 sm:p-6 space-y-4 border-t-2 border-t-sky-500/60">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h3 id="rvTitle" class="text-base font-bold text-white"></h3>
-            <p id="rvMeta" class="text-xs text-slate-400 font-mono"></p>
+      <!-- Sub-tab 1: Señales y PIDs -->
+      <div id="exploreSub_signals" class="space-y-4">
+        <div class="glass-card rounded-2xl p-4 sm:p-5 space-y-3">
+          <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div>
+              <h2 class="text-base sm:text-lg font-bold text-white">Catálogo de Señales (OBD-II y UDS)</h2>
+              <p class="text-xs text-slate-400">Filtra por módulo, protocolo o validación, y crea señales personalizadas.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button onclick="openSignalModal()" class="min-h-[36px] sm:min-h-0 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition">
+                + Nueva Señal
+              </button>
+              <button onclick="scanAllSensors()" id="btnScanAll" class="min-h-[36px] sm:min-h-0 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition">
+                ⚡ Barrido Completo
+              </button>
+            </div>
           </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <button onclick="downloadActiveRecordingCsv()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950">⬇️ CSV</button>
-            <button onclick="downloadActiveRecordingJson()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-200 border border-slate-700">⬇️ JSON</button>
-            <button onclick="shareActiveRecording()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30" title="Compartir archivo CSV">📤 Compartir</button>
-            <button type="button" onclick="document.getElementById('recordingViewerPanel').classList.add('hidden')" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center bg-slate-800 text-slate-300 hover:text-white transition" aria-label="Cerrar">
-              <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+            <input id="sensorSearch" aria-label="Buscar señales por nombre, PID o DID" oninput="renderAllSensors()" type="text" placeholder="Buscar por nombre, PID o DID..." class="px-3 py-2 sm:py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white focus:outline-none focus:border-sky-500" />
+            <select id="sigFilterModule" aria-label="Filtrar señales por módulo ECU" onchange="renderAllSensors()" class="px-3 py-2 sm:py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-slate-200 focus:outline-none focus:border-sky-500">
+              <option value="all">Todos los módulos</option>
+            </select>
+            <select id="sigFilterProtocol" aria-label="Filtrar señales por protocolo" onchange="renderAllSensors()" class="px-3 py-2 sm:py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-slate-200 focus:outline-none focus:border-sky-500">
+              <option value="all">Todos los protocolos</option>
+              <option value="obd2_j1979">OBD-II SAE J1979</option>
+              <option value="uds_iso14229">UDS ISO 14229</option>
+              <option value="kwp2000">KWP2000</option>
+            </select>
+            <select id="sigFilterValidation" aria-label="Filtrar señales por estado de validación" onchange="renderAllSensors()" class="px-3 py-2 sm:py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-slate-200 focus:outline-none focus:border-sky-500">
+              <option value="all">Toda validación</option>
+              <option value="verified">Verificada (verified)</option>
+              <option value="captured">Capturada (captured)</option>
+              <option value="unverified">Sin validar (unverified)</option>
+            </select>
+          </div>
+        </div>
+        <div id="categoryPills" class="flex flex-wrap gap-2"></div>
+        <div id="allSensorsGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3"></div>
+      </div>
+
+      <!-- Sub-tab 2: Visores Custom -->
+      <div id="exploreSub_views" class="hidden space-y-5">
+        <div class="glass-card rounded-2xl p-3.5 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 class="text-base sm:text-lg font-bold text-white">🎛️ Visores Custom</h2>
+            <p class="text-xs text-slate-400">Tableros personalizados con tarjetas, medidores y gráficas en vivo.</p>
+          </div>
+          <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 w-full sm:w-auto">
+            <button onclick="exportCustomViews()" class="min-h-[36px] sm:min-h-0 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center justify-center">
+              ⬆️ Exportar JSON
+            </button>
+            <label class="min-h-[36px] sm:min-h-0 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer flex items-center justify-center">
+              ⬇️ Importar JSON
+              <input type="file" accept=".json" onchange="importCustomViews(event)" class="hidden" />
+            </label>
+            <button onclick="openViewBuilder(null)" class="col-span-2 sm:col-span-1 min-h-[36px] sm:min-h-0 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow flex items-center justify-center">
+              + Nuevo Visor
             </button>
           </div>
         </div>
-
-        <div id="rvStatsGrid" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center"></div>
-
-        <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3">
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-2 text-[11px]">
-            <span class="font-bold text-slate-300">Gráfica de la Sesión Grabada</span>
-            <div class="flex items-center gap-3">
-              <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-400 inline-block"></span> Coolant (°C)</span>
-              <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-purple-400 inline-block"></span> MAP (kPa)</span>
-              <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block"></span> RPM (/20)</span>
-            </div>
+        <div id="customViewTabs" class="flex flex-wrap items-center gap-2"></div>
+        <div id="activeCustomViewHeader" class="hidden glass-card rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="min-w-0">
+            <h3 id="cvTitle" class="text-lg font-bold text-white"></h3>
+            <p id="cvDesc" class="text-xs text-slate-400"></p>
           </div>
-          <div class="h-52 w-full">
-            <canvas id="rvChart" class="w-full h-full"></canvas>
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="editActiveCustomView()" class="min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">✏️ Editar</button>
+            <button onclick="deleteActiveCustomView()" class="min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30">🗑️ Eliminar</button>
           </div>
         </div>
+        <div id="customViewWidgets" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
       </div>
-
-      <div id="recordingsList" class="space-y-3"></div>
     </section>
   </main>
 
-  <!-- MODAL DE CONEXIÓN OBD-II + CONEXIONES GUARDADAS -->
+  <!-- MODAL DE CONEXIÓN LIMPIO (#connectionModal) -->
   <div id="connectionModal" class="hidden fixed inset-0 z-50 overflow-y-auto bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="connModalTitle">
     <div class="fixed inset-0" onclick="closeConnectModal()" aria-hidden="true"></div>
 
@@ -1129,8 +928,8 @@
         <div class="flex items-center gap-3">
           <div class="w-9 h-9 rounded-xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400 text-lg font-bold">⚡</div>
           <div>
-            <h2 id="connModalTitle" class="text-sm sm:text-base font-bold text-white leading-tight">Gestor de Conexiones OBD-II</h2>
-            <p class="text-[11px] sm:text-xs text-slate-400">Seleccione una conexión guardada o configure un adaptador</p>
+            <h2 id="connModalTitle" class="text-sm sm:text-base font-bold text-white leading-tight">Conectar Adaptador OBD-II</h2>
+            <p class="text-[11px] sm:text-xs text-slate-400">Elige una conexión guardada o un método de transporte</p>
           </div>
         </div>
         <button type="button" onclick="closeConnectModal()" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
@@ -1138,7 +937,7 @@
         </button>
       </div>
 
-      <!-- Conexiones Guardadas (/api/connections) -->
+      <!-- 1. Conexiones Guardadas (1-clic) -->
       <div class="px-4 py-2.5 bg-slate-950/80 border-b border-slate-800 shrink-0 space-y-2">
         <div class="flex items-center justify-between text-[11px]">
           <span class="font-bold text-slate-300 uppercase tracking-wider">Conexiones Guardadas</span>
@@ -1147,14 +946,14 @@
         <div id="savedConnectionsList" class="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto"></div>
       </div>
 
-      <!-- Pestañas de transporte -->
+      <!-- 2. Pestañas de transporte -->
       <div class="p-2.5 sm:p-3 bg-slate-950/60 border-b border-slate-800 shrink-0">
         <div class="grid grid-cols-4 gap-1 p-1 bg-slate-950 rounded-xl border border-slate-800">
           <button type="button" onclick="switchConnTab('ble')" id="tabBtn_ble" class="min-h-[44px] sm:min-h-0 py-2 px-1 text-center rounded-lg text-xs font-bold transition bg-sky-500 text-slate-950 shadow">
-            <span class="block text-base sm:inline sm:mr-1">🔵</span><span class="truncate">BLE</span>
+            <span class="block text-base sm:inline sm:mr-1">🔵</span><span class="truncate">Bluetooth</span>
           </button>
           <button type="button" onclick="switchConnTab('serial')" id="tabBtn_serial" class="min-h-[44px] sm:min-h-0 py-2 px-1 text-center rounded-lg text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60">
-            <span class="block text-base sm:inline sm:mr-1">🔌</span><span class="truncate">Serial</span>
+            <span class="block text-base sm:inline sm:mr-1">🔌</span><span class="truncate">USB Serial</span>
           </button>
           <button type="button" onclick="switchConnTab('wifi')" id="tabBtn_wifi" class="min-h-[44px] sm:min-h-0 py-2 px-1 text-center rounded-lg text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60">
             <span class="block text-base sm:inline sm:mr-1">📡</span><span class="truncate">Wi-Fi</span>
@@ -1166,16 +965,14 @@
       </div>
 
       <div class="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1 text-xs">
-        <!-- PESTAÑA 1: BLE -->
+        <!-- PESTAÑA 1: BLUETOOTH -->
         <div id="connPanel_ble" class="space-y-3">
-          <div class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-2">
+          <div class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-1.5">
             <div class="flex items-center justify-between gap-2">
               <span class="font-bold text-slate-200 text-xs sm:text-sm">Bluetooth Low Energy (BLE 4.0+)</span>
-              <span id="bleSupportPill" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Navegador Compatible</span>
+              <span id="bleSupportPill" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Compatible</span>
             </div>
-            <p class="text-slate-400 leading-relaxed">
-              Conexión directa sin cables para Chrome/Edge en Android y escritorio. Compatible con vLinker, Veepeak, OBDLink y clones ELM327 BLE.
-            </p>
+            <p class="text-slate-400">Conexión inalámbrica directa con adaptadores vLinker, Veepeak, OBDLink y ELM327 BLE.</p>
           </div>
 
           <details class="rounded-xl bg-slate-950/60 border border-slate-800">
@@ -1192,34 +989,32 @@
           </details>
 
           <button onclick="connectMode('ble')" id="btnConnBle" class="w-full min-h-[48px] py-3 px-4 rounded-xl text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition shadow-lg shadow-sky-500/20 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-wait">
-            <span>🔵</span> Buscar y Conectar Adaptador BLE
+            <span>🔵</span> Conectar por Bluetooth
           </button>
         </div>
 
-        <!-- PESTAÑA 2: SERIAL -->
+        <!-- PESTAÑA 2: USB SERIAL -->
         <div id="connPanel_serial" class="hidden space-y-4">
-          <div class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-2">
+          <div class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-1.5">
             <div class="flex items-center justify-between gap-2">
-              <span class="font-bold text-slate-200 text-xs sm:text-sm">Web Serial (Cables USB & COM)</span>
-              <span id="serialSupportPill" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Navegador Compatible</span>
+              <span class="font-bold text-slate-200 text-xs sm:text-sm">Web Serial (USB / Puerto COM)</span>
+              <span id="serialSupportPill" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Compatible</span>
             </div>
-            <p class="text-slate-400 leading-relaxed">
-              Para cables OBD2 USB (FTDI, CH340, Prolific, CP2102) o adaptadores Bluetooth clásico emparejados a puerto serie COM.
-            </p>
+            <p class="text-slate-400">Para cables USB (FTDI, CH340, CP2102) o puertos serie COM emparejados.</p>
           </div>
 
           <div class="space-y-1.5">
-            <label for="inpBaud" class="block text-xs font-semibold text-slate-300">Velocidad del Puerto (Baudrate)</label>
+            <label for="inpBaud" class="block text-xs font-semibold text-slate-300">Velocidad (baud)</label>
             <select id="inpBaud" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono text-slate-200 focus:border-sky-500 focus:outline-none">
-              <option value="38400">38400 baud (Estándar ELM327 más común)</option>
-              <option value="115200">115200 baud (Alta velocidad / vLinker / STN)</option>
-              <option value="9600">9600 baud (Interfaces lentas o antiguas)</option>
-              <option value="230400">230400 baud (Ultra rápida / STN / OBDLink)</option>
+              <option value="38400">38400 baud (ELM327 estándar)</option>
+              <option value="115200">115200 baud (Alta velocidad / STN)</option>
+              <option value="9600">9600 baud (Interfaces antiguas)</option>
+              <option value="230400">230400 baud (OBDLink / vLinker)</option>
             </select>
           </div>
 
           <button onclick="connectMode('serial')" id="btnConnSerial" class="w-full min-h-[48px] py-3 px-4 rounded-xl text-sm font-bold bg-indigo-500 hover:bg-indigo-400 text-white transition shadow-lg shadow-indigo-500/20 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-wait">
-            <span>🔌</span> Abrir Selector de Puerto Serial / COM
+            <span>🔌</span> Seleccionar Puerto USB Serial
           </button>
         </div>
 
@@ -1227,12 +1022,10 @@
         <div id="connPanel_wifi" class="hidden space-y-4">
           <div id="wifiTransportBanner" class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-1.5">
             <div class="flex items-center justify-between gap-2">
-              <span id="wifiTransportTitle" class="font-bold text-slate-200 text-xs sm:text-sm">Wi-Fi Bridge (TCP Local via Python)</span>
-              <span id="wifiSupportPill" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700">Bridge Local</span>
+              <span id="wifiTransportTitle" class="font-bold text-slate-200 text-xs sm:text-sm">Wi-Fi Bridge (Puente Python local)</span>
+              <span id="wifiSupportPill" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700">Bridge local</span>
             </div>
-            <p id="wifiTransportHelp" class="text-slate-400 leading-relaxed">
-              Conecta al adaptador ELM327 Wi-Fi (192.168.0.10:35000) usando el servicio Bridge Python local o socket TCP nativo en Android.
-            </p>
+            <p id="wifiTransportHelp" class="text-slate-400">Conecta al adaptador ELM327 Wi-Fi mediante el puente Python local.</p>
           </div>
 
           <div class="flex items-center justify-between p-3 rounded-xl bg-slate-950/80 border border-slate-800 text-xs">
@@ -1245,7 +1038,7 @@
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div class="space-y-1">
-              <label for="inpIp" class="block text-xs font-semibold text-slate-300">IP del Adaptador</label>
+              <label for="inpIp" class="block text-xs font-semibold text-slate-300">IP del adaptador</label>
               <input id="inpIp" type="text" value="192.168.0.10" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
             </div>
             <div class="space-y-1">
@@ -1255,7 +1048,7 @@
           </div>
 
           <div id="bridgeUrlGroup" class="space-y-1">
-            <label for="inpBridgeUrl" class="block text-xs font-semibold text-slate-300">URL del Servicio Bridge</label>
+            <label for="inpBridgeUrl" class="block text-xs font-semibold text-slate-300">URL del Bridge local</label>
             <input id="inpBridgeUrl" type="text" value="http://127.0.0.1:8080" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
           </div>
 
@@ -1270,31 +1063,19 @@
 
           <div id="bridgeHelpWrapper" class="border border-slate-800 rounded-xl overflow-hidden">
             <button type="button" onclick="toggleBridgeInstructions()" id="btnBridgeHelp" aria-expanded="false" aria-controls="bridgeHelpBox" class="w-full min-h-[44px] p-3 bg-slate-950/90 text-left text-xs font-semibold text-slate-300 hover:text-white flex items-center justify-between">
-              <span class="flex items-center gap-2"><span>💡</span> ¿Por qué hace falta el script Bridge en Wi-Fi?</span>
+              <span class="flex items-center gap-2"><span>💡</span> Puente Wi-Fi local (Bridge Python)</span>
               <span id="bridgeChevron" class="text-slate-400 text-xs">▾</span>
             </button>
-            <div id="bridgeHelpBox" class="hidden p-3.5 bg-slate-950/70 border-t border-slate-800 text-xs space-y-3">
-              <p class="text-slate-400 leading-relaxed">
-                Los navegadores web no pueden abrir sockets TCP directos a <code>192.168.0.10:35000</code> por seguridad del navegador. El servidor Python puentea TCP y habilita la base SQLite local.
-              </p>
-              <div class="flex flex-wrap gap-2">
-                <a href="./downloads/obd2-wifi-bridge.py" download="obd2-wifi-bridge.py" class="px-3.5 py-2 rounded-xl font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs transition inline-flex items-center gap-1.5 shadow">
-                  ⬇️ Descargar obd2-wifi-bridge.py
+            <div id="bridgeHelpBox" class="hidden p-3 bg-slate-950/70 border-t border-slate-800 text-xs space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-slate-400">Ejecuta el puente local para conectar por TCP desde el navegador:</span>
+                <a href="./downloads/obd2-wifi-bridge.py" download="obd2-wifi-bridge.py" class="px-3 py-1.5 rounded-lg font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] transition inline-flex items-center gap-1">
+                  ⬇️ obd2-wifi-bridge.py
                 </a>
               </div>
-              <div class="space-y-1">
-                <div class="flex justify-between items-center">
-                  <span class="font-bold text-sky-300 text-[11px]">🪟 Windows (PowerShell):</span>
-                  <button onclick="copyCmd('cmdWin')" class="text-[11px] text-slate-300 hover:text-white underline">Copiar</button>
-                </div>
-                <code id="cmdWin" class="block p-2 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300 break-all select-all">irm https://pgtoopx.github.io/obd2-studio/downloads/obd2-wifi-bridge.py -OutFile obd2-wifi-bridge.py; python obd2-wifi-bridge.py</code>
-              </div>
-              <div class="space-y-1">
-                <div class="flex justify-between items-center">
-                  <span class="font-bold text-amber-300 text-[11px]">🐧 Linux (Terminal):</span>
-                  <button onclick="copyCmd('cmdLin')" class="text-[11px] text-slate-300 hover:text-white underline">Copiar</button>
-                </div>
-                <code id="cmdLin" class="block p-2 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300 break-all select-all">curl -fsSL https://pgtoopx.github.io/obd2-studio/downloads/obd2-wifi-bridge.py -o obd2-wifi-bridge.py && python3 obd2-wifi-bridge.py</code>
+              <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-950 border border-slate-800">
+                <code id="cmdBridgeRun" class="text-[11px] font-mono text-slate-300 truncate select-all">python obd2-wifi-bridge.py</code>
+                <button type="button" onclick="copyCmd('cmdBridgeRun')" class="px-2 py-1 rounded text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 shrink-0">Copiar</button>
               </div>
             </div>
           </div>
@@ -1302,54 +1083,22 @@
 
         <!-- PESTAÑA 4: DEMO -->
         <div id="connPanel_demo" class="hidden space-y-4">
-          <div class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-2">
-            <span class="font-bold text-slate-200 text-xs sm:text-sm">Simulador Multi-Vehículo y UDS</span>
-            <p class="text-slate-400 leading-relaxed">
-              Simula telemetría dinámica, discovery de ECUs (7E8/7E9), tramas ATH1 ISO-TP, DIDs UDS (`22F190`/`22F187`) y DTCs (`1902AF`/`03`) adaptado al perfil de vehículo activo.
-            </p>
+          <div class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-1.5">
+            <span class="font-bold text-slate-200 text-xs sm:text-sm">Simulador Multi-Vehículo</span>
+            <p class="text-slate-400">Simula telemetría en vivo, detección ECU, tramas ISO-TP, DIDs UDS y DTCs según el perfil activo.</p>
           </div>
           <button onclick="connectMode('demo')" id="btnDemo" class="w-full min-h-[48px] py-3.5 px-4 rounded-xl text-sm font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-wait">
             <span>🎮</span> Iniciar Simulación Demo
           </button>
         </div>
 
-        <!-- Cloud Sync (SQLite Remoto) -->
+        <!-- Guardar conexión actual (opcional) -->
         <div class="pt-3 border-t border-slate-800 space-y-2">
-          <div class="flex items-center justify-between gap-2">
-            <label for="inpCloudUrl" class="text-[11px] font-semibold text-slate-300">URL Backend SQLite / Cloud Sync</label>
-            <button type="button" onclick="syncProfilesFromCloud()" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30 transition">
-              🔄 Sync Perfiles Nube
-            </button>
-          </div>
-          <input id="inpCloudUrl" type="url" value="https://obd2.cognifycl.online" onchange="onCloudUrlChange(this.value)" placeholder="https://obd2.cognifycl.online" class="w-full min-h-[42px] py-1.5 px-3 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
-        </div>
-
-        <!-- Auto-Detección al conectar -->
-        <div class="pt-2 border-t border-slate-800">
-          <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-            <input id="chkAutoDetectOnConnect" type="checkbox" onchange="onAutoDetectPrefChange(this.checked)" class="accent-sky-400 rounded w-4 h-4" />
-            <span>Auto-detectar vehículo/combustible al conectar (VIN + <code class="font-mono text-sky-300">0151</code> + <code class="font-mono text-sky-300">0101</code>)</span>
-          </label>
-        </div>
-
-        <!-- Guardar conexión actual -->
-        <div class="pt-3 border-t border-slate-800 space-y-2">
-          <label for="inpSaveConnName" class="block text-[11px] font-semibold text-slate-300">Guardar configuración actual como conexión</label>
+          <label for="inpSaveConnName" class="block text-[11px] font-semibold text-slate-300">Guardar conexión actual (opcional)</label>
           <div class="flex gap-2">
             <input id="inpSaveConnName" type="text" placeholder="Nombre (ej: Taller vLinker BLE)" class="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white" />
             <button onclick="saveCurrentConnectionProfile()" class="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700">💾 Guardar</button>
           </div>
-        </div>
-
-        <!-- App Android (APK) -->
-        <div id="apkModalBox" class="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div class="min-w-0 space-y-0.5">
-            <div class="font-bold text-slate-200">📱 App Android (APK)</div>
-            <div id="apkModalMeta" class="text-[11px] font-mono text-slate-400 truncate">Comprobando versión...</div>
-          </div>
-          <a id="btnDownloadApkModal" href="./downloads/obd2-studio-debug.apk" download="obd2-studio-debug.apk" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/35 transition inline-flex items-center gap-1.5 shrink-0">
-            <span>⬇️</span> Descargar APK
-          </a>
         </div>
 
         <div id="connModalDisconnectSection" class="hidden pt-3 border-t border-slate-800">
@@ -1401,7 +1150,7 @@
           <input id="vpYear" aria-label="Año del vehículo" type="number" placeholder="Año" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white" />
           <select id="vpFuel" aria-label="Tipo de combustible" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white">
             <option value="universal">Universal</option>
-            <option value="gasoline">Gasolina / Nafta</option>
+            <option value="gasoline">Gasolina</option>
             <option value="diesel">Diésel</option>
             <option value="hybrid">Híbrido</option>
           </select>
@@ -1448,7 +1197,7 @@
         </select>
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <input id="modName" aria-label="Nombre del módulo" type="text" placeholder="Nombre (ej: Módulo Transmisión)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white" />
+        <input id="modName" aria-label="Nombre del módulo" type="text" placeholder="Nombre (ej: Transmisión)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white" />
         <select id="modBusProtocol" aria-label="Protocolo de bus ELM327" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono">
           <option value="ATSP6">ATSP6 (CAN 11b 500k)</option>
           <option value="ATSP8">ATSP8 (CAN 11b 250k)</option>
@@ -1465,24 +1214,24 @@
         <input id="modRx" aria-label="Identificador RX" type="text" value="7E9" placeholder="RX ID (ej: 7E9)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono uppercase" />
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <input id="modSessionCmd" aria-label="Comando de sesión UDS" type="text" value="1003" placeholder="Session CMD (ej: 1003)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono uppercase" />
-        <select id="modDiscoveryStatus" aria-label="Estado de descubrimiento" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white">
-          <option value="assumed">assumed</option>
-          <option value="discovered">discovered</option>
-          <option value="verified">verified</option>
+        <input id="modSessionCmd" aria-label="Comando de sesión UDS" type="text" value="1003" placeholder="Sesión (ej: 1003)" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono uppercase" />
+        <select id="modDiscoveryStatus" aria-label="Estado de detección" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white">
+          <option value="assumed">Asumido (assumed)</option>
+          <option value="discovered">Detectado (discovered)</option>
+          <option value="verified">Verificado (verified)</option>
         </select>
       </div>
       <div class="grid grid-cols-2 gap-2">
         <div>
-          <label for="modKeepaliveCmd" class="block text-[11px] text-slate-300 mb-0.5">Keepalive CMD</label>
+          <label for="modKeepaliveCmd" class="block text-[11px] text-slate-300 mb-0.5">Keepalive</label>
           <input id="modKeepaliveCmd" aria-label="Comando keepalive UDS" type="text" value="3E80" placeholder="ej: 3E80" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono uppercase" />
         </div>
         <div>
-          <label for="modCanBaud" class="block text-[11px] text-slate-300 mb-0.5">CAN Baud (kbps)</label>
+          <label for="modCanBaud" class="block text-[11px] text-slate-300 mb-0.5">Velocidad CAN (kbps)</label>
           <input id="modCanBaud" aria-label="Velocidad CAN en kbps" type="number" value="500" min="1" max="2000" placeholder="500" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono" />
         </div>
       </div>
-      <input id="modNotes" aria-label="Notas del módulo ECU" type="text" placeholder="Notas / DIDs de descubrimiento (opcional)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white" />
+      <input id="modNotes" aria-label="Notas del módulo ECU" type="text" placeholder="Notas del módulo (opcional)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white" />
       <div class="flex justify-end gap-2 pt-2">
         <button onclick="closeModuleModal()" class="min-h-[40px] px-3 py-2 rounded-xl bg-slate-800 text-slate-200">Cancelar</button>
         <button onclick="saveModuleFromModal()" class="min-h-[40px] px-4 py-2 rounded-xl font-bold bg-emerald-500 text-slate-950">Guardar Módulo</button>
@@ -1490,19 +1239,19 @@
     </div>
   </div>
 
-  <!-- MODAL NUEVA SEÑAL & TEST DECODE -->
+  <!-- MODAL NUEVA SEÑAL & PROBAR DECODIFICACIÓN -->
   <div id="signalModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="signalModalTitle">
     <div class="fixed inset-0" onclick="closeSignalModal()" aria-hidden="true"></div>
     <div class="relative bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl z-10">
       <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
-        <h3 id="signalModalTitle" class="text-base font-bold text-white">Definir Señal & Probar Decodificador</h3>
+        <h3 id="signalModalTitle" class="text-base font-bold text-white">Definir Señal y Probar Decodificación</h3>
         <button type="button" onclick="closeSignalModal()" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
           <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
         </button>
       </div>
       <div class="p-5 overflow-y-auto space-y-3 text-xs">
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          <input id="sigKey" aria-label="Clave de señal" type="text" placeholder="signal_key (ej: 221234)" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono" />
+          <input id="sigKey" aria-label="Clave de señal" type="text" placeholder="Clave (ej: 221234)" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono" />
           <input id="sigModule" aria-label="Módulo ECU de la señal" type="text" value="ECM" placeholder="Módulo (ECM)" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono uppercase" />
           <input id="sigCmd" aria-label="Comando hexadecimal" type="text" placeholder="Comando (ej: 221234)" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono uppercase" />
           <input id="sigPrefix" aria-label="Prefijo de respuesta" type="text" placeholder="Prefijo resp (ej: 621234)" class="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono uppercase" />
@@ -1528,10 +1277,10 @@
             </select>
           </div>
           <div>
-            <label for="sigSigned" class="text-[11px] text-slate-300">signed</label>
+            <label for="sigSigned" class="text-[11px] text-slate-300">signo</label>
             <select id="sigSigned" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white">
-              <option value="false">false</option>
-              <option value="true">true</option>
+              <option value="false">sin signo</option>
+              <option value="true">con signo</option>
             </select>
           </div>
           <div>
@@ -1549,19 +1298,19 @@
             <input id="sigDiv" type="number" step="any" value="1" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono" />
           </div>
           <div>
-            <label for="sigOffset" class="text-[11px] text-slate-300">add_offset</label>
+            <label for="sigOffset" class="text-[11px] text-slate-300">desplazamiento</label>
             <input id="sigOffset" type="number" step="any" value="0" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono" />
           </div>
           <div>
-            <label for="sigRound" class="text-[11px] text-slate-300">round_digits</label>
+            <label for="sigRound" class="text-[11px] text-slate-300">decimales</label>
             <input id="sigRound" type="number" placeholder="auto" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono" />
           </div>
           <div>
             <label for="sigValidation" class="text-[11px] text-slate-300">validación</label>
             <select id="sigValidation" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white">
-              <option value="unverified">unverified</option>
-              <option value="captured">captured</option>
-              <option value="verified">verified</option>
+              <option value="unverified">Sin validar</option>
+              <option value="captured">Capturada</option>
+              <option value="verified">Verificada</option>
             </select>
           </div>
         </div>
@@ -1576,7 +1325,7 @@
             <option value="general">General</option>
           </select>
           <select id="sigSpecial" aria-label="Decodificador especial" class="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white">
-            <option value="">Sin decodificador especial (fórmula declarativa)</option>
+            <option value="">Fórmula declarativa (estándar)</option>
             <option value="ascii">ascii</option>
             <option value="hex">hex</option>
             <option value="atrv">atrv</option>
@@ -1584,16 +1333,16 @@
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
           <div>
-            <label for="sigMin" class="text-[11px] text-slate-300">min_val</label>
+            <label for="sigMin" class="text-[11px] text-slate-300">Mínimo</label>
             <input id="sigMin" type="number" step="any" value="0" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono" />
           </div>
           <div>
-            <label for="sigMax" class="text-[11px] text-slate-300">max_val</label>
+            <label for="sigMax" class="text-[11px] text-slate-300">Máximo</label>
             <input id="sigMax" type="number" step="any" value="100" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono" />
           </div>
           <div class="col-span-2">
-            <label for="sigDesc" class="text-[11px] text-slate-300">descripción</label>
-            <input id="sigDesc" type="text" placeholder="Descripción o notas de la señal" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white" />
+            <label for="sigDesc" class="text-[11px] text-slate-300">Descripción</label>
+            <input id="sigDesc" type="text" placeholder="Notas o descripción de la señal" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white" />
           </div>
         </div>
 
@@ -1622,9 +1371,8 @@
           </div>
         </details>
 
-        <!-- Caja de prueba de decodificación -->
         <div class="p-3 rounded-xl bg-slate-950 border border-sky-500/30 space-y-2">
-          <div class="font-bold text-sky-300">Probar Decodificación (Test Decode)</div>
+          <div class="font-bold text-sky-300">Probar decodificación</div>
           <div class="flex gap-2">
             <input id="sigTestRaw" aria-label="Trama hexadecimal de prueba" type="text" placeholder="Ej: 7E8 04 62 12 34 00 7C" class="flex-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[13px] sm:text-xs text-white font-mono" />
             <button onclick="testSignalDecode()" class="min-h-[40px] px-3 py-1.5 rounded-lg font-bold bg-sky-500 text-slate-950">Probar</button>
@@ -1644,7 +1392,7 @@
     <div class="fixed inset-0" onclick="closeViewBuilder()" aria-hidden="true"></div>
     <div class="relative bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl z-10">
       <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
-        <h3 id="builderModalTitle" class="text-base font-bold text-white">Crear Visor Custom</h3>
+        <h3 id="builderModalTitle" class="text-base font-bold text-white">Nuevo Visor Personalizado</h3>
         <button type="button" onclick="closeViewBuilder()" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
           <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
         </button>
@@ -1663,8 +1411,8 @@
             </select>
           </div>
           <div class="sm:col-span-3">
-            <label for="vbName" class="block text-slate-300 mb-1 font-semibold">Nombre del Visor</label>
-            <input id="vbName" type="text" placeholder="Ej: Prueba en Carretera Turbo + Coolant" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white" />
+            <label for="vbName" class="block text-slate-300 mb-1 font-semibold">Nombre del visor</label>
+            <input id="vbName" type="text" placeholder="Ej: Prueba en ruta" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white" />
           </div>
         </div>
         <div>
@@ -1673,7 +1421,7 @@
         </div>
         <div>
           <div class="flex items-center justify-between gap-2 mb-2">
-            <label for="vbFilter" class="text-slate-200 font-bold">Sensores y Widget</label>
+            <label for="vbFilter" class="text-slate-200 font-bold">Señales y tipo de vista</label>
             <input id="vbFilter" oninput="renderBuilderSensorList()" type="text" placeholder="Filtrar..." class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white w-40" />
           </div>
           <div id="vbSensorList" class="space-y-1.5 max-h-64 overflow-y-auto pr-1"></div>
@@ -1691,7 +1439,7 @@
     <div class="fixed inset-0" onclick="closeQuickAddModal()" aria-hidden="true"></div>
     <div class="relative bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl z-10">
       <div class="flex justify-between items-center gap-2">
-        <h3 id="quickAddModalTitle" class="text-sm font-bold text-white">Agregar Sensor a Visor Custom</h3>
+        <h3 id="quickAddModalTitle" class="text-sm font-bold text-white">Agregar Señal a Visor Custom</h3>
         <button type="button" onclick="closeQuickAddModal()" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
           <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
         </button>
@@ -1700,11 +1448,11 @@
       <div class="space-y-2 text-xs">
         <label for="quickAddViewSelect" class="block text-slate-300">Visor destino:</label>
         <select id="quickAddViewSelect" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white"></select>
-        <label for="quickAddWidgetType" class="block text-slate-300 mt-2">Tipo de widget:</label>
+        <label for="quickAddWidgetType" class="block text-slate-300 mt-2">Tipo de vista:</label>
         <select id="quickAddWidgetType" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white">
-          <option value="gauge">Barra / Gauge con alertas</option>
-          <option value="chart">Gráfica en Tiempo Real</option>
-          <option value="card">Tarjeta Numérica Simple</option>
+          <option value="gauge">Barra / Medidor con alertas</option>
+          <option value="chart">Gráfica en vivo</option>
+          <option value="card">Tarjeta numérica</option>
         </select>
       </div>
       <div class="flex justify-end gap-2 pt-2">
@@ -1718,27 +1466,25 @@
   <div id="settingsModal" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
     <div class="fixed inset-0" onclick="closeSettingsModal()" aria-hidden="true"></div>
     <div class="relative w-full max-w-5xl max-h-[92vh] bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl flex flex-col overflow-hidden z-10">
-      <!-- Sticky Header -->
       <div class="px-4 sm:px-5 py-3 border-b border-slate-800 bg-slate-900/95 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div class="flex items-center gap-2.5 min-w-0">
           <div class="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-lg shrink-0">⚙️</div>
           <div class="min-w-0">
-            <h2 id="settingsModalTitle" class="text-sm sm:text-base font-bold text-white truncate">Configuraciones y Mantenedores</h2>
-            <p class="text-[11px] text-slate-400 truncate">Preferencias del escáner, alertas acústicas, red y CRUD multi-vehículo</p>
+            <h2 id="settingsModalTitle" class="text-sm sm:text-base font-bold text-white truncate">Configuración y Mantenedores</h2>
+            <p class="text-[11px] text-slate-400 truncate">Preferencias, alertas acústicas, red y perfiles multi-vehículo</p>
           </div>
         </div>
         <div class="flex items-center gap-2 w-full sm:w-auto justify-end">
           <input id="settingsSectionSearch" type="search" oninput="filterSettingsSections(this.value)" placeholder="Filtrar sección..." aria-label="Filtrar secciones de configuración" class="flex-1 sm:w-48 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-sky-500" />
-          <button type="button" onclick="closeSettingsModal()" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar configuraciones">
+          <button type="button" onclick="closeSettingsModal()" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar configuración">
             <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
           </button>
         </div>
       </div>
 
-      <!-- Body: Sidebar Nav + Scrollable Content -->
       <div class="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
         <nav id="settingsNavList" aria-label="Secciones de configuración" class="w-full md:w-60 shrink-0 bg-slate-950/70 border-b md:border-b-0 md:border-r border-slate-800 p-2 md:p-3 flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto">
-          <button type="button" id="setNav_appearance" onclick="switchSettingsSection('appearance')" data-keywords="apariencia tema claro oscuro pantalla wake lock compacto" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 bg-sky-500 text-slate-950">
+          <button type="button" id="setNav_appearance" onclick="switchSettingsSection('appearance')" data-keywords="apariencia tema claro oscuro pantalla mantener activa compacto" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 bg-sky-500 text-slate-950">
             <span>🎨</span><span class="whitespace-nowrap">Apariencia y Pantalla</span>
           </button>
           <button type="button" id="setNav_audio" onclick="switchSettingsSection('audio')" data-keywords="sonido audio alertas alarma volumen tono dtc dpf temperatura bateria" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
@@ -1753,20 +1499,20 @@
           <button type="button" id="setNav_modules" onclick="switchSettingsSection('modules')" data-keywords="modulos ecu can tx rx keepalive baud protocolo" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
             <span>🧩</span><span class="whitespace-nowrap">Módulos ECU</span>
           </button>
-          <button type="button" id="setNav_signals" onclick="switchSettingsSection('signals')" data-keywords="senales pids dids formulas decode umbrales" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
+          <button type="button" id="setNav_signals" onclick="switchSettingsSection('signals')" data-keywords="senales pids dids formulas decodificacion umbrales" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
             <span>📊</span><span class="whitespace-nowrap">Señales y PIDs</span>
           </button>
           <button type="button" id="setNav_functions" onclick="switchSettingsSection('functions')" data-keywords="funciones presets comandos uds diagnostico" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
             <span>⚡</span><span class="whitespace-nowrap">Funciones del Vehículo</span>
           </button>
-          <button type="button" id="setNav_configs" onclick="switchSettingsSection('configs')" data-keywords="configs configuraciones dpf hollín soot regeneracion json" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
-            <span>🛡️</span><span class="whitespace-nowrap">Configs &amp; DPF</span>
+          <button type="button" id="setNav_configs" onclick="switchSettingsSection('configs')" data-keywords="configs configuraciones dpf hollin regeneracion json" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
+            <span>🛡️</span><span class="whitespace-nowrap">Configs y DPF</span>
           </button>
-          <button type="button" id="setNav_connections" onclick="switchSettingsSection('connections')" data-keywords="conexiones guardadas wifi ble serial demo default" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
+          <button type="button" id="setNav_connections" onclick="switchSettingsSection('connections')" data-keywords="conexiones guardadas wifi ble serial demo predeterminada" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
             <span>🔌</span><span class="whitespace-nowrap">Conexiones Guardadas</span>
           </button>
-          <button type="button" id="setNav_data_backup" onclick="switchSettingsSection('data_backup')" data-keywords="sesiones datos respaldo backup json indexeddb sqlite version" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
-            <span>💾</span><span class="whitespace-nowrap">Sesiones, Datos y Respaldo</span>
+          <button type="button" id="setNav_data_backup" onclick="switchSettingsSection('data_backup')" data-keywords="sesiones datos respaldo backup json indexeddb sqlite apk version" class="shrink-0 md:w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-2 text-slate-300 hover:bg-slate-800">
+            <span>💾</span><span class="whitespace-nowrap">Datos y Respaldo</span>
           </button>
         </nav>
 
@@ -1775,7 +1521,7 @@
           <section id="setSec_appearance" class="space-y-4">
             <div>
               <h3 class="text-sm sm:text-base font-bold text-white">🎨 Apariencia y Pantalla</h3>
-              <p class="text-[11px] text-slate-400">Personalice el contraste visual para taller interior o luz solar directa y el comportamiento de pantalla.</p>
+              <p class="text-[11px] text-slate-400">Ajusta el tema visual y el comportamiento de la pantalla.</p>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button type="button" id="setThemeCardDark" onclick="setAppTheme('dark')" class="p-3.5 rounded-2xl border text-left transition bg-slate-950 border-sky-500/60 ring-1 ring-sky-500/40 space-y-2">
@@ -1783,7 +1529,7 @@
                   <span class="font-bold text-white text-sm">🌙 Modo Oscuro (Taller)</span>
                   <span id="setThemeBadgeDark" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/40">Activo</span>
                 </div>
-                <p class="text-[11px] text-slate-400">Fondo oscuro de bajo deslumbramiento ideal para cabina nocturna o taller.</p>
+                <p class="text-[11px] text-slate-400">Fondo oscuro de bajo deslumbramiento para cabina o taller.</p>
                 <div class="flex gap-1.5 pt-1">
                   <span class="w-6 h-3 rounded bg-slate-950 border border-slate-700"></span>
                   <span class="w-6 h-3 rounded bg-slate-900 border border-slate-700"></span>
@@ -1795,7 +1541,7 @@
                   <span class="font-bold text-white text-sm">☀️ Modo Claro (Exterior)</span>
                   <span id="setThemeBadgeLight" class="hidden px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/40">Activo</span>
                 </div>
-                <p class="text-[11px] text-slate-400">Alto contraste sobre fondo claro para visibilidad bajo luz solar intensa.</p>
+                <p class="text-[11px] text-slate-400">Alto contraste sobre fondo claro para luz solar directa.</p>
                 <div class="flex gap-1.5 pt-1">
                   <span class="w-6 h-3 rounded bg-slate-100 border border-slate-300"></span>
                   <span class="w-6 h-3 rounded bg-white border border-slate-300"></span>
@@ -1808,10 +1554,10 @@
               <label class="flex items-start justify-between gap-3 cursor-pointer">
                 <div>
                   <div class="font-bold text-slate-200 flex items-center gap-2">
-                    <span>💡 Mantener pantalla encendida (Wake Lock)</span>
+                    <span>💡 Mantener pantalla activa</span>
                     <span id="setWakeLockStatus" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">Inactivo</span>
                   </div>
-                  <div class="text-[11px] text-slate-400 mt-0.5">Evita que el dispositivo apague la pantalla durante sesiones de diagnóstico activas.</div>
+                  <div class="text-[11px] text-slate-400 mt-0.5">Evita que el dispositivo apague la pantalla durante una sesión activa.</div>
                 </div>
                 <input id="setKeepScreenAwake" type="checkbox" onchange="updateAppSetting('keepScreenAwake', this.checked)" class="mt-0.5 accent-sky-400 w-4 h-4 shrink-0" />
               </label>
@@ -1820,7 +1566,7 @@
                 <label class="flex items-start justify-between gap-3 cursor-pointer">
                   <div>
                     <div class="font-bold text-slate-200">📐 Modo compacto de taller</div>
-                    <div class="text-[11px] text-slate-400 mt-0.5">Reduce márgenes y relleno de tarjetas y tablas para mostrar más sensores en pantalla.</div>
+                    <div class="text-[11px] text-slate-400 mt-0.5">Reduce márgenes de tarjetas y tablas para mostrar más datos.</div>
                   </div>
                   <input id="setCompactUi" type="checkbox" onchange="updateAppSetting('compactUi', this.checked)" class="mt-0.5 accent-sky-400 w-4 h-4 shrink-0" />
                 </label>
@@ -1829,8 +1575,8 @@
               <div class="border-t border-slate-800/80 pt-3">
                 <label class="flex items-start justify-between gap-3 cursor-pointer">
                   <div>
-                    <div class="font-bold text-slate-200">📈 Mostrar indicadores Mín / Máx en tarjetas</div>
-                    <div class="text-[11px] text-slate-400 mt-0.5">Muestra u oculta los picos mínimos y máximos registrados en el Monitor en Vivo.</div>
+                    <div class="font-bold text-slate-200">📈 Mostrar indicadores Mín / Máx</div>
+                    <div class="text-[11px] text-slate-400 mt-0.5">Muestra los picos mínimos y máximos en el Monitor en Vivo.</div>
                   </div>
                   <input id="setShowMinMaxBadges" type="checkbox" onchange="updateAppSetting('showMinMaxBadges', this.checked)" class="mt-0.5 accent-sky-400 w-4 h-4 shrink-0" />
                 </label>
@@ -1843,7 +1589,7 @@
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 class="text-sm sm:text-base font-bold text-white">🔔 Sonidos y Alertas Acústicas</h3>
-                <p class="text-[11px] text-slate-400">Configure volumen, tono, umbrales térmicos/eléctricos y eventos que disparan alertas sonoras.</p>
+                <p class="text-[11px] text-slate-400">Volumen, tono, umbrales térmicos/eléctricos y eventos de alerta.</p>
               </div>
               <button type="button" onclick="testSettingsAudio()" class="min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition shadow">
                 🔊 Probar sonido
@@ -1883,29 +1629,29 @@
             </div>
 
             <div class="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
-              <div class="font-bold text-slate-200">Umbrales y Eventos Disparadores</div>
+              <div class="font-bold text-slate-200">Umbrales y Eventos</div>
               <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label for="setAlertEctWarn" class="block text-[11px] text-slate-300 mb-1">Alerta ECT Advertencia (°C)</label>
+                  <label for="setAlertEctWarn" class="block text-[11px] text-slate-300 mb-1">Alerta ECT advertencia (°C)</label>
                   <input id="setAlertEctWarn" type="number" min="60" max="130" step="1" value="96" onchange="updateAppSetting('alertEctWarn', Number(this.value))" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
                 </div>
                 <div>
-                  <label for="setAlertEctCrit" class="block text-[11px] text-slate-300 mb-1">Alerta ECT Crítica (°C)</label>
+                  <label for="setAlertEctCrit" class="block text-[11px] text-slate-300 mb-1">Alerta ECT crítica (°C)</label>
                   <input id="setAlertEctCrit" type="number" min="70" max="140" step="1" value="103" onchange="updateAppSetting('alertEctCrit', Number(this.value))" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
                 </div>
                 <div>
-                  <label for="setAlertBatLow" class="block text-[11px] text-slate-300 mb-1">Alerta Batería Baja (V)</label>
+                  <label for="setAlertBatLow" class="block text-[11px] text-slate-300 mb-1">Alerta batería baja (V)</label>
                   <input id="setAlertBatLow" type="number" min="9" max="14" step="0.1" value="11.8" onchange="updateAppSetting('alertBatLow', Number(this.value))" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
                 </div>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-slate-800/80 pt-3">
                 <label class="flex items-center gap-2.5 cursor-pointer text-slate-200">
                   <input id="setAlertOnDtc" type="checkbox" onchange="updateAppSetting('alertOnDtc', this.checked)" class="accent-amber-400 w-4 h-4" />
-                  <span>Sonar al detectar nuevos DTCs en escaneo</span>
+                  <span>Sonar al detectar nuevos DTCs</span>
                 </label>
                 <label class="flex items-center gap-2.5 cursor-pointer text-slate-200">
                   <input id="setAlertOnDpfRegen" type="checkbox" onchange="updateAppSetting('alertOnDpfRegen', this.checked)" class="accent-amber-400 w-4 h-4" />
-                  <span>Sonar al iniciar regeneración activa DPF</span>
+                  <span>Sonar al iniciar regeneración DPF</span>
                 </label>
               </div>
             </div>
@@ -1914,24 +1660,20 @@
           <!-- 3. TELEMETRÍA Y RED -->
           <section id="setSec_telemetry_network" class="hidden space-y-4">
             <div>
-              <h3 class="text-sm sm:text-base font-bold text-white">📡 Telemetría, Automatización y Red</h3>
-              <p class="text-[11px] text-slate-400">Frecuencia de muestreo, automatización al conectar, URLs de backend y valores predeterminados del adaptador.</p>
+              <h3 class="text-sm sm:text-base font-bold text-white">📡 Telemetría y Red</h3>
+              <p class="text-[11px] text-slate-400">Frecuencia de muestreo, automatización al conectar, servidor SQLite y valores predeterminados.</p>
             </div>
 
             <div class="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
               <div class="font-bold text-slate-200">Muestreo y Automatización</div>
-              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label for="setPollIntervalMs" class="block text-[11px] text-slate-300 mb-1">Polling Adaptador Vivo (ms)</label>
+                  <label for="setPollIntervalMs" class="block text-[11px] text-slate-300 mb-1">Intervalo adaptador en vivo (ms)</label>
                   <input id="setPollIntervalMs" type="number" min="200" max="3000" step="50" value="450" onchange="updateAppSetting('pollIntervalMs', Number(this.value))" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
                 </div>
                 <div>
-                  <label for="setDemoPollIntervalMs" class="block text-[11px] text-slate-300 mb-1">Polling Modo Demo (ms)</label>
+                  <label for="setDemoPollIntervalMs" class="block text-[11px] text-slate-300 mb-1">Intervalo modo Demo (ms)</label>
                   <input id="setDemoPollIntervalMs" type="number" min="200" max="3000" step="50" value="500" onchange="updateAppSetting('demoPollIntervalMs', Number(this.value))" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
-                </div>
-                <div>
-                  <label for="setDpfProfileId" class="block text-[11px] text-slate-300 mb-1">Calibración DPF base</label>
-                  <select id="setDpfProfileId" onchange="updateAppSetting('dpfProfileId', this.value)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"></select>
                 </div>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-slate-800/80 pt-3">
@@ -1941,26 +1683,26 @@
                 </label>
                 <label class="flex items-center gap-2.5 cursor-pointer text-slate-200">
                   <input id="setAutoRecordOnConnect" type="checkbox" onchange="updateAppSetting('autoRecordOnConnect', this.checked)" class="accent-emerald-400 w-4 h-4" />
-                  <span>Iniciar grabación CSV (IndexedDB) automáticamente</span>
+                  <span>Iniciar grabación CSV automáticamente</span>
                 </label>
               </div>
             </div>
 
             <div class="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="font-bold text-slate-200">Red, Cloud Sync y Bridge Local</div>
+                <div class="font-bold text-slate-200">Red, Nube SQLite y Bridge Local</div>
                 <div class="flex flex-wrap items-center gap-1.5">
-                  <button type="button" onclick="testCloudConnection()" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">🩺 Probar Conexión</button>
-                  <button type="button" onclick="syncProfilesFromCloud()" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">🔄 Sync Perfiles</button>
+                  <button type="button" onclick="testCloudConnection()" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">🩺 Probar conexión</button>
+                  <button type="button" onclick="syncProfilesFromCloud()" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">🔄 Sync perfiles</button>
                 </div>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label for="setCloudUrl" class="block text-[11px] text-slate-300 mb-1">URL Backend SQLite / Cloud</label>
+                  <label for="setCloudUrl" class="block text-[11px] text-slate-300 mb-1">URL servidor SQLite / Nube</label>
                   <input id="setCloudUrl" type="url" placeholder="https://obd2.cognifycl.online" onchange="updateAppSetting('cloudUrl', this.value)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
                 </div>
                 <div>
-                  <label for="setBridgeUrl" class="block text-[11px] text-slate-300 mb-1">URL Wi-Fi Bridge Local</label>
+                  <label for="setBridgeUrl" class="block text-[11px] text-slate-300 mb-1">URL Wi-Fi Bridge local</label>
                   <input id="setBridgeUrl" type="url" placeholder="http://127.0.0.1:8080" onchange="updateAppSetting('bridgeUrl', this.value)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
                 </div>
               </div>
@@ -1968,18 +1710,18 @@
             </div>
 
             <div class="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
-              <div class="font-bold text-slate-200">Valores Predeterminados del Adaptador</div>
+              <div class="font-bold text-slate-200">Valores predeterminados del adaptador</div>
               <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label for="setDefaultWifiIp" class="block text-[11px] text-slate-300 mb-1">IP Wi-Fi predeterminada</label>
+                  <label for="setDefaultWifiIp" class="block text-[11px] text-slate-300 mb-1">IP Wi-Fi</label>
                   <input id="setDefaultWifiIp" type="text" placeholder="192.168.0.10" onchange="updateAppSetting('defaultWifiIp', this.value)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
                 </div>
                 <div>
-                  <label for="setDefaultWifiPort" class="block text-[11px] text-slate-300 mb-1">Puerto TCP predeterminado</label>
+                  <label for="setDefaultWifiPort" class="block text-[11px] text-slate-300 mb-1">Puerto TCP</label>
                   <input id="setDefaultWifiPort" type="number" min="1" max="65535" placeholder="35000" onchange="updateAppSetting('defaultWifiPort', Number(this.value))" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono" />
                 </div>
                 <div>
-                  <label for="setDefaultSerialBaud" class="block text-[11px] text-slate-300 mb-1">Baudrate Serial</label>
+                  <label for="setDefaultSerialBaud" class="block text-[11px] text-slate-300 mb-1">Velocidad (baud)</label>
                   <select id="setDefaultSerialBaud" onchange="updateAppSetting('defaultSerialBaud', Number(this.value))" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono">
                     <option value="38400">38400</option>
                     <option value="115200">115200</option>
@@ -2009,7 +1751,7 @@
             </div>
           </section>
 
-          <!-- 4..10 DYNAMIC MAINTAINER SECTIONS -->
+          <!-- 4..10 MANTENEDORES DINÁMICOS -->
           <section id="setSec_vehicles" class="hidden space-y-4"><div id="settingsVehiclesBody" class="space-y-3"></div></section>
           <section id="setSec_modules" class="hidden space-y-4"><div id="settingsModulesBody" class="space-y-3"></div></section>
           <section id="setSec_signals" class="hidden space-y-4"><div id="settingsSignalsBody" class="space-y-3"></div></section>
@@ -2022,7 +1764,7 @@
     </div>
   </div>
 
-  <!-- MODAL DIÁLOGO IN-APP (REEMPLAZA alert / confirm / prompt NATIVOS) -->
+  <!-- MODAL DIÁLOGO IN-APP -->
   <div id="appDialogModal" class="hidden fixed inset-0 z-[55] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="appDialogTitle">
     <div id="appDialogBackdrop" class="fixed inset-0" aria-hidden="true"></div>
     <div class="relative bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl z-10">
@@ -2043,9 +1785,20 @@
     </div>
   </div>
 
+  <!-- Scripts ordenados sin requerir bundler -->
   <script src="./js/obd-core.js"></script>
   <script src="./js/storage.js"></script>
   <script src="./js/transports.js"></script>
+  <script src="./js/state.js"></script>
+  <script src="./js/dialogs.js"></script>
+  <script src="./js/charts.js"></script>
+  <script src="./js/connections.js"></script>
+  <script src="./js/live-monitor.js"></script>
+  <script src="./js/ecu-scanner.js"></script>
+  <script src="./js/catalog-views.js"></script>
+  <script src="./js/terminal.js"></script>
+  <script src="./js/sessions.js"></script>
+  <script src="./js/settings.js"></script>
   <script src="./js/app.js"></script>
 </body>
 </html>
