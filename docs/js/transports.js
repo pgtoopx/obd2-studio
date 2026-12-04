@@ -2594,7 +2594,8 @@
     return Boolean(
       global.Capacitor &&
         ((typeof global.Capacitor.isNativePlatform === "function" && global.Capacitor.isNativePlatform()) ||
-          global.Capacitor.Plugins?.ElmTcp)
+          global.Capacitor.Plugins?.ElmTcp ||
+          global.Capacitor.Plugins?.ElmBluetooth)
     );
   }
 
@@ -2772,6 +2773,145 @@
       return this._enqueue(async () => {
         const t0 = performance.now();
         const raw = await this._sendTcpCommand(cmd, timeoutMs, delayMs);
+        this._logBus(cmd, raw, performance.now() - t0);
+        return raw;
+      });
+    }
+
+    async disconnect() {
+      this.mode = "disconnected";
+      const plugin = this._plugin || this._getPlugin();
+      this._plugin = null;
+      if (plugin && typeof plugin.disconnect === "function") {
+        try {
+          await plugin.disconnect();
+        } catch (_) {}
+      }
+    }
+  }
+
+  /** Driver 4C: Capacitor Bluetooth Nativo (Android BLE GATT + Classic SPP RFCOMM via Plugin ElmBluetooth) */
+  class CapacitorBluetoothTransport extends DirectELMEngine {
+    constructor() {
+      super();
+      this.address = "";
+      this.deviceName = "";
+      this.btMode = "auto";
+      this._plugin = null;
+    }
+
+    static _getPlugin() {
+      return global.Capacitor?.Plugins?.ElmBluetooth || null;
+    }
+
+    _getPlugin() {
+      return CapacitorBluetoothTransport._getPlugin();
+    }
+
+    static async listDevices(opts = {}) {
+      const plugin = CapacitorBluetoothTransport._getPlugin();
+      if (!plugin || typeof plugin.listDevices !== "function") {
+        return { ok: false, devices: [], message: "Plugin nativo Capacitor ElmBluetooth no disponible." };
+      }
+      try {
+        const res = await plugin.listDevices({
+          scanMs: Number(opts.scanMs ?? 3000) || 3000,
+          namePrefix: String(opts.namePrefix || "").trim(),
+        });
+        const devices = Array.isArray(res?.devices) ? res.devices : [];
+        return { ok: true, devices };
+      } catch (e) {
+        return { ok: false, devices: [], message: e?.message || String(e) };
+      }
+    }
+
+    async connect(options = {}) {
+      const plugin = this._getPlugin();
+      if (!plugin || typeof plugin.connect !== "function") {
+        return { ok: false, message: "Plugin nativo Capacitor ElmBluetooth no disponible." };
+      }
+
+      const address = String(options.address || "").trim();
+      if (!address) {
+        return { ok: false, message: "Selecciona un adaptador Bluetooth de la lista para conectar." };
+      }
+
+      try {
+        const res = await plugin.connect({
+          address,
+          transport: String(options.transport || "auto"),
+          serviceUuid: String(options.serviceUuid || "").trim(),
+          notifyUuid: String(options.notifyUuid || "").trim(),
+          writeUuid: String(options.writeUuid || "").trim(),
+          bleProfiles: BLE_PROFILES,
+          timeoutMs: Number(options.timeoutMs ?? 8000) || 8000,
+        });
+        if (res && res.ok === false) {
+          this.mode = "disconnected";
+          return {
+            ok: false,
+            message: res.message || res.error || `No se pudo conectar por Bluetooth a ${address}.`,
+          };
+        }
+
+        this._plugin = plugin;
+        this.address = res?.address || address;
+        this.deviceName = res?.name || options.name || address;
+        this.btMode = res?.mode || "ble";
+        this.mode = "ble";
+        this.lastError = null;
+
+        await this._enqueue(() => this.initELM());
+        this.protocol = this.protocol || `Bluetooth Nativo (${this.btMode.toUpperCase()})`;
+        return {
+          ok: true,
+          address: this.address,
+          name: this.deviceName,
+          btMode: this.btMode,
+          message: `Conectado por Bluetooth Nativo (${this.btMode.toUpperCase()}) a ${this.deviceName}`,
+        };
+      } catch (e) {
+        this.mode = "disconnected";
+        this._plugin = null;
+        this.lastError = e?.message || String(e);
+        return { ok: false, message: `Error Bluetooth Nativo: ${this.lastError}` };
+      }
+    }
+
+    async _sendBtCommand(cmd, timeoutMs = 1500, delayMs = 0) {
+      const plugin = this._plugin || this._getPlugin();
+      if (!plugin) return "";
+      try {
+        const res = await plugin.sendCommand({
+          cmd: String(cmd || ""),
+          timeoutMs: Number(timeoutMs) || 1500,
+          delayMs: Number(delayMs) || 0,
+        });
+        if (res && typeof res === "object" && res.ok === false && /no conectado|not connected|closed|cerrado/i.test(res.error || res.message || "")) {
+          this.mode = "disconnected";
+        }
+        const raw = typeof res === "string" ? res : (res?.raw ?? res?.response ?? res?.data ?? "");
+        return String(raw || "").replace(/>/g, "").trim();
+      } catch (e) {
+        this.lastError = e?.message || String(e);
+        if (/no conectado|not connected|closed|cerrado|desconexi/i.test(this.lastError)) {
+          this.mode = "disconnected";
+        }
+        return "";
+      }
+    }
+
+    async _sendTracked(cmd, timeoutMs = 1500, ctx = {}) {
+      const t0 = performance.now();
+      const raw = await this._sendBtCommand(cmd, timeoutMs, ctx.delayMs || 0);
+      this._logBus(cmd, raw, performance.now() - t0, ctx);
+      return raw;
+    }
+
+    async sendAT(cmd, timeoutMs = 1500, delayMs = 0) {
+      return this._enqueue(async () => {
+        const t0 = performance.now();
+        const raw = await this._sendBtCommand(cmd, timeoutMs, delayMs);
         this._logBus(cmd, raw, performance.now() - t0);
         return raw;
       });
@@ -3193,6 +3333,7 @@
     DemoTransport,
     WiFiBridgeTransport,
     CapacitorTcpTransport,
+    CapacitorBluetoothTransport,
     ReplayTransport,
     isCapacitorNative,
     saveOrShareNativeFile,

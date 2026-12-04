@@ -160,7 +160,9 @@ function openConnectModal(defaultTab = null) {
     prefillConnectionModalDefaults();
   }
   modal.classList.remove("hidden");
-  const tabToOpen = defaultTab || (transportType !== "disconnected" && transportType !== "replay" ? transportType : "ble");
+  const isCapacitor = Boolean(window.OBDTransports?.isCapacitorNative?.());
+  const defaultFallback = isCapacitor && window.Capacitor?.Plugins?.ElmTcp ? "wifi" : "ble";
+  const tabToOpen = defaultTab || (transportType !== "disconnected" && transportType !== "replay" ? transportType : defaultFallback);
   switchConnTab(tabToOpen);
   detectCapabilities();
   checkLocalBridgeAvailability();
@@ -414,26 +416,47 @@ async function checkApkUpdatesAndSetLinks() {
 }
 
 function detectCapabilities() {
+  const isCapacitor = Boolean(window.OBDTransports?.isCapacitorNative?.());
+  const hasCapacitorBt = Boolean(isCapacitor && window.Capacitor?.Plugins?.ElmBluetooth);
+  const bleTitle = document.getElementById("bleTransportTitle");
+  const bleHelp = document.getElementById("bleTransportHelp");
   const bleBtn = document.getElementById("btnConnBle");
   const serBtn = document.getElementById("btnConnSerial");
   const blePill = document.getElementById("bleSupportPill");
   const serPill = document.getElementById("serialSupportPill");
+  const nativeBtPicker = document.getElementById("nativeBtPicker");
 
-  if (navigator.bluetooth) {
+  if (hasCapacitorBt) {
+    if (bleTitle) bleTitle.innerText = "Bluetooth Nativo (BLE y Clásico SPP)";
+    if (bleHelp) bleHelp.innerText = "Conexión directa Android con adaptadores ELM327, vLinker, Veepeak y OBDLink (BLE o Clásico emparejado).";
+    if (blePill) {
+      blePill.innerText = "BT Nativo";
+      blePill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
+    }
+    if (bleBtn) {
+      bleBtn.title = "Conectar por Bluetooth Nativo (BLE / Clásico SPP)";
+      bleBtn.classList.remove("opacity-60");
+    }
+    nativeBtPicker?.classList.remove("hidden");
+  } else if (navigator.bluetooth) {
     if (blePill) {
       blePill.innerText = "Compatible";
       blePill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
     }
     bleBtn?.classList.remove("opacity-60");
+    nativeBtPicker?.classList.add("hidden");
   } else {
     if (bleBtn) {
-      bleBtn.title = "Tu navegador no soporta Web Bluetooth (usa Chrome/Edge en Android o escritorio)";
+      bleBtn.title = isCapacitor
+        ? "Bluetooth nativo no disponible en esta versión del APK (usa TCP Wi-Fi Nativo o Chrome en Android para BLE)"
+        : "Tu navegador no soporta Web Bluetooth (usa Chrome/Edge en Android o escritorio)";
       bleBtn.classList.add("opacity-60");
     }
     if (blePill) {
-      blePill.innerText = "No compatible";
+      blePill.innerText = isCapacitor ? "No en APK" : "No compatible";
       blePill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30";
     }
+    nativeBtPicker?.classList.add("hidden");
   }
 
   if (navigator.serial) {
@@ -456,7 +479,7 @@ function detectCapabilities() {
   const wifiTitle = document.getElementById("wifiTransportTitle");
   const wifiPill = document.getElementById("wifiSupportPill");
   const wifiHelp = document.getElementById("wifiTransportHelp");
-  const hasCapacitorTcp = Boolean(window.OBDTransports?.isCapacitorNative?.() && window.Capacitor?.Plugins?.ElmTcp);
+  const hasCapacitorTcp = Boolean(isCapacitor && window.Capacitor?.Plugins?.ElmTcp);
   if (hasCapacitorTcp) {
     if (wifiTitle) wifiTitle.innerText = "TCP Wi-Fi Nativo (Android)";
     if (wifiPill) {
@@ -464,9 +487,11 @@ function detectCapabilities() {
       wifiPill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
     }
     if (wifiHelp) {
-      wifiHelp.innerText = "Conexión TCP directa por Wi-Fi al adaptador ELM327 (192.168.0.10:35000) sin puente Python.";
+      wifiHelp.innerText = "Conexión TCP directa por Wi-Fi al adaptador ELM327 (192.168.0.10:35000). Conéctate primero al Wi-Fi del adaptador en Ajustes de Android.";
     }
     document.getElementById("bridgeHelpWrapper")?.classList.add("hidden");
+    document.getElementById("bridgeUrlGroup")?.classList.add("hidden");
+    document.getElementById("btnWifi")?.classList.add("hidden");
   } else {
     if (wifiTitle) wifiTitle.innerText = "Wi-Fi Bridge (Puente Python local)";
     if (wifiPill) {
@@ -477,6 +502,8 @@ function detectCapabilities() {
       wifiHelp.innerText = "Conecta al adaptador ELM327 Wi-Fi mediante el puente Python local.";
     }
     document.getElementById("bridgeHelpWrapper")?.classList.remove("hidden");
+    document.getElementById("bridgeUrlGroup")?.classList.remove("hidden");
+    document.getElementById("btnWifi")?.classList.remove("hidden");
   }
 }
 
@@ -565,6 +592,10 @@ async function checkLocalBridgeAvailability() {
 }
 
 function toggleBridgeHelp(forceOpen = null) {
+  if (window.OBDTransports?.isCapacitorNative?.() && window.Capacitor?.Plugins?.ElmTcp) {
+    openConnectModal("wifi");
+    return;
+  }
   openConnectModal("wifi");
   toggleBridgeInstructions(forceOpen);
 }
@@ -576,6 +607,84 @@ async function copyCmd(elId) {
     showConnAlert("Comando copiado al portapapeles.", "success");
   } catch (_) {
     showConnAlert("Copie el comando manualmente desde el recuadro.", "info");
+  }
+}
+
+let selectedNativeBtDevice = null;
+let lastNativeBtDevices = [];
+
+function selectNativeBtDevice(address) {
+  const dev = lastNativeBtDevices.find((d) => d.address === address) || null;
+  selectedNativeBtDevice = dev;
+  renderNativeBtDevices(lastNativeBtDevices);
+}
+
+function renderNativeBtDevices(devices) {
+  const listEl = document.getElementById("nativeBtDeviceList");
+  if (!listEl) return;
+  if (!Array.isArray(devices) || devices.length === 0) {
+    listEl.innerHTML = `<p class="text-slate-400 text-[11px]">No se encontraron adaptadores. Enciende el Bluetooth y toca «Buscar».</p>`;
+    return;
+  }
+  listEl.innerHTML = devices.map((d) => {
+    const isSel = selectedNativeBtDevice?.address === d.address;
+    const typeLabel = d.type === "classic" ? "Clásico" : d.type === "dual" ? "Dual" : "BLE";
+    const bondedBadge = d.bonded ? `<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">Emparejado</span>` : "";
+    const rssiText = d.rssi && d.rssi < 0 ? `<span class="text-slate-400 text-[10px] font-mono">${d.rssi} dBm</span>` : "";
+    return `
+      <button type="button" onclick="selectNativeBtDevice('${escapeHtml(d.address)}')"
+        class="w-full text-left p-2.5 rounded-xl border transition flex items-center justify-between gap-2 ${
+          isSel
+            ? "bg-sky-500/15 border-sky-400 text-white"
+            : "bg-slate-900/70 border-slate-800 hover:border-slate-600 text-slate-200"
+        }">
+        <div class="min-w-0">
+          <div class="font-semibold truncate">${escapeHtml(d.name || d.address)}</div>
+          <div class="text-[10px] font-mono text-slate-400 truncate">${escapeHtml(d.address)}</div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          ${bondedBadge}
+          <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-semibold">${typeLabel}</span>
+          ${rssiText}
+        </div>
+      </button>
+    `;
+  }).join("");
+}
+
+async function scanNativeBluetoothDevices() {
+  const btn = document.getElementById("btnScanNativeBt");
+  const listEl = document.getElementById("nativeBtDeviceList");
+  if (!window.OBDTransports?.CapacitorBluetoothTransport) return [];
+  if (btn) {
+    btn.disabled = true;
+    btn.innerText = "Buscando...";
+  }
+  if (listEl) {
+    listEl.innerHTML = `<p class="text-sky-300 text-[11px]">Escaneando adaptadores BLE y dispositivos emparejados...</p>`;
+  }
+  try {
+    const namePrefix = document.getElementById("inpBleDeviceFilter")?.value?.trim() || "";
+    const res = await OBDTransports.CapacitorBluetoothTransport.listDevices({ scanMs: 3000, namePrefix });
+    if (!res.ok) {
+      if (listEl) listEl.innerHTML = `<p class="text-red-300 text-[11px]">${escapeHtml(res.message || "No se pudo escanear Bluetooth.")}</p>`;
+      showConnAlert(res.message || "No se pudo escanear Bluetooth.", "error");
+      return [];
+    }
+    lastNativeBtDevices = res.devices || [];
+    if (selectedNativeBtDevice && !lastNativeBtDevices.some((d) => d.address === selectedNativeBtDevice.address)) {
+      selectedNativeBtDevice = null;
+    }
+    if (!selectedNativeBtDevice && lastNativeBtDevices.length > 0) {
+      selectedNativeBtDevice = lastNativeBtDevices[0];
+    }
+    renderNativeBtDevices(lastNativeBtDevices);
+    return lastNativeBtDevices;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerText = "🔍 Buscar";
+    }
   }
 }
 
@@ -600,17 +709,48 @@ async function connectMode(mode, savedConn = null) {
     showConnAlert(`Iniciando conexión (${mode.toUpperCase()})...`, "info");
 
     if (mode === "ble") {
-      const t = new OBDTransports.WebBluetoothTransport();
-      const res = await t.connect({
-        deviceFilter: document.getElementById("inpBleDeviceFilter")?.value?.trim() || "",
-        serviceUuid: document.getElementById("inpBleServiceUuid")?.value?.trim() || "",
-        notifyUuid: document.getElementById("inpBleNotifyUuid")?.value?.trim() || "",
-        writeUuid: document.getElementById("inpBleWriteUuid")?.value?.trim() || "",
-      });
-      if (!res.ok) return showConnAlert(res.message, "error");
-      activeTransport = t;
-      transportType = "ble";
-      showConnAlert(res.message, "success");
+      const hasCapacitorBt = Boolean(window.OBDTransports?.isCapacitorNative?.() && window.Capacitor?.Plugins?.ElmBluetooth);
+      if (hasCapacitorBt) {
+        let targetDev = selectedNativeBtDevice;
+        if (!targetDev && savedConn?.config?.address) {
+          targetDev = { address: savedConn.config.address, name: savedConn.name || savedConn.config.address, type: "auto" };
+        }
+        if (!targetDev) {
+          const found = await scanNativeBluetoothDevices();
+          targetDev = selectedNativeBtDevice || found[0] || null;
+        }
+        if (!targetDev) {
+          return showConnAlert("No se encontró ningún adaptador Bluetooth. Enciende el Bluetooth y verifica que el adaptador esté conectado.", "error");
+        }
+        const t = new OBDTransports.CapacitorBluetoothTransport();
+        const res = await t.connect({
+          address: targetDev.address,
+          name: targetDev.name,
+          transport: targetDev.type === "classic" ? "classic" : targetDev.type === "ble" ? "ble" : "auto",
+          serviceUuid: document.getElementById("inpBleServiceUuid")?.value?.trim() || "",
+          notifyUuid: document.getElementById("inpBleNotifyUuid")?.value?.trim() || "",
+          writeUuid: document.getElementById("inpBleWriteUuid")?.value?.trim() || "",
+        });
+        if (!res.ok) return showConnAlert(res.message, "error");
+        activeTransport = t;
+        transportType = "ble";
+        showConnAlert(res.message, "success");
+      } else {
+        if (window.OBDTransports?.isCapacitorNative?.() && !navigator.bluetooth) {
+          return showConnAlert("El plugin Bluetooth nativo no está disponible en esta compilación del APK. Usa TCP Wi-Fi Nativo.", "info");
+        }
+        const t = new OBDTransports.WebBluetoothTransport();
+        const res = await t.connect({
+          deviceFilter: document.getElementById("inpBleDeviceFilter")?.value?.trim() || "",
+          serviceUuid: document.getElementById("inpBleServiceUuid")?.value?.trim() || "",
+          notifyUuid: document.getElementById("inpBleNotifyUuid")?.value?.trim() || "",
+          writeUuid: document.getElementById("inpBleWriteUuid")?.value?.trim() || "",
+        });
+        if (!res.ok) return showConnAlert(res.message, "error");
+        activeTransport = t;
+        transportType = "ble";
+        showConnAlert(res.message, "success");
+      }
     } else if (mode === "serial") {
       const baud = document.getElementById("inpBaud")?.value || 38400;
       const t = new OBDTransports.WebSerialTransport();
@@ -718,6 +858,10 @@ async function refreshVehicleInfo() {
 }
 
 async function connectWifiVLink() {
+  if (window.OBDTransports?.isCapacitorNative?.() && window.Capacitor?.Plugins?.ElmTcp) {
+    showConnAlert("En la app móvil, conecta tu teléfono al Wi-Fi del adaptador (ej. V-LINK) desde Ajustes de Android y toca «Conectar por Wi-Fi».", "info");
+    return;
+  }
   try {
     showConnAlert("Conectando interfaz Wi-Fi del equipo a V-LINK...", "info");
     const res = await fetch(`${getBridgeUrl()}/api/wifi/connect`, {

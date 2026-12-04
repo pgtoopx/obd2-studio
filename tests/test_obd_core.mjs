@@ -244,3 +244,77 @@ test("catalog.json carries universal active vehicle and declarative family confi
   assert.equal(catalogJson.vehicles.generic_diesel.configs.dpf.temp_regen_active, 550);
   assert.equal(catalogJson.vehicles.ssangyong_musso_2022_d22dtr.configs.dpf.temp_regen_active, 560);
 });
+
+test("CapacitorBluetoothTransport lists devices, connects, sends AT commands, and disconnects", async () => {
+  const obdCore = loadOBDCore();
+  const code = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "transports.js"), "utf8");
+  const calls = [];
+  const mockElmBluetooth = {
+    async listDevices(opts) {
+      calls.push(["listDevices", opts]);
+      return {
+        ok: true,
+        devices: [{ address: "AA:BB:CC:11:22:33", name: "vLinker MC+", type: "ble", bonded: true, rssi: -55 }],
+      };
+    },
+    async connect(opts) {
+      calls.push(["connect", opts]);
+      return { ok: true, mode: "ble", address: opts.address, name: "vLinker MC+" };
+    },
+    async sendCommand(opts) {
+      calls.push(["sendCommand", opts.cmd]);
+      if (opts.cmd === "ATI") return { ok: true, raw: "ELM327 v2.3" };
+      if (opts.cmd === "ATDP") return { ok: true, raw: "AUTO, ISO 15765-4 (CAN 11/500)" };
+      return { ok: true, raw: "OK" };
+    },
+    async disconnect() {
+      calls.push(["disconnect"]);
+      return { ok: true };
+    },
+  };
+
+  const sandbox = {
+    window: null,
+    OBDCore: obdCore,
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: { ElmBluetooth: mockElmBluetooth },
+    },
+    performance: { now: () => Date.now() },
+    console,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math,
+    JSON,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Map,
+    Set,
+    RegExp,
+    Error,
+    Promise,
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(code, sandbox);
+
+  assert.equal(sandbox.OBDTransports.isCapacitorNative(), true);
+  const listed = await sandbox.OBDTransports.CapacitorBluetoothTransport.listDevices({ scanMs: 2500 });
+  assert.equal(listed.ok, true);
+  assert.equal(listed.devices.length, 1);
+  assert.equal(listed.devices[0].address, "AA:BB:CC:11:22:33");
+
+  const bt = new sandbox.OBDTransports.CapacitorBluetoothTransport();
+  const conn = await bt.connect({ address: "AA:BB:CC:11:22:33", name: "vLinker MC+" });
+  assert.equal(conn.ok, true);
+  assert.equal(bt.mode, "ble");
+  assert.ok(calls.some(([name, arg]) => name === "connect" && Array.isArray(arg.bleProfiles)));
+  assert.ok(calls.some(([name, arg]) => name === "sendCommand" && arg === "ATZ"));
+
+  await bt.disconnect();
+  assert.equal(bt.mode, "disconnected");
+  assert.ok(calls.some(([name]) => name === "disconnect"));
+});
