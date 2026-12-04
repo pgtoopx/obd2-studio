@@ -45,8 +45,11 @@ async function refreshSqliteSessions() {
           <button onclick="inspectSqliteSession(${s.id})" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">
             🔍 Inspeccionar Bus
           </button>
-          <a href="${escapeHtml(getApiPrefix())}/api/sessions/${s.id}/export?format=jsonl" download="obd2_session_${s.id}.jsonl" onclick="return handleSqliteJsonlExport(event, ${s.id})" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">
-            ⬇ JSONL
+          <a href="${escapeHtml(getApiPrefix())}/api/sessions/${s.id}/export?format=csv" download="session_${s.id}.csv" onclick="return handleSqliteExport(event, ${s.id}, 'csv')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">
+            ⬇ Procesado
+          </a>
+          <a href="${escapeHtml(getApiPrefix())}/api/sessions/${s.id}/export?format=jsonl" download="obd2_session_${s.id}.jsonl" onclick="return handleSqliteExport(event, ${s.id}, 'jsonl')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">
+            ⬇ Raw
           </a>
         </div>
       </div>
@@ -138,14 +141,17 @@ async function startSqliteReplay(sessionId) {
   await _activateReplayTransport(t, res);
 }
 
-async function handleSqliteJsonlExport(ev, sessionId) {
+async function handleSqliteExport(ev, sessionId, format = "jsonl") {
   if (!window.OBDTransports?.isCapacitorNative?.()) return true;
   if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+  const isCsv = format === "csv";
+  const filename = isCsv ? `session_${sessionId}.csv` : `obd2_session_${sessionId}.jsonl`;
+  const mime = isCsv ? "text/csv" : "application/x-ndjson";
   try {
-    const resp = await fetch(`${getApiPrefix()}/api/sessions/${sessionId}/export?format=jsonl`);
+    const resp = await fetch(`${getApiPrefix()}/api/sessions/${sessionId}/export?format=${encodeURIComponent(format)}`);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const jsonl = await resp.text();
-    const res = await OBDTransports.saveOrShareNativeFile(`obd2_session_${sessionId}.jsonl`, jsonl, "application/x-ndjson");
+    const body = await resp.text();
+    const res = await OBDTransports.saveOrShareNativeFile(filename, body, mime);
     if (res?.ok) {
       showConnAlert(`Sesión #${sessionId} exportada (${res.filename}).`, "success");
     }
@@ -342,13 +348,29 @@ async function exportRawBusJsonl() {
   }
 }
 
-function exportRawBusCsv() {
+async function exportRawBusCsv() {
   if (!currentRawBusRows.length) return showConnAlert("No hay tramas para exportar.", "info");
   const csv = OBDTransports.rawBusBuffer.exportCsv(currentRawBusRows);
   const filename = currentRawBusSource.type === "sqlite" && currentRawBusSource.sessionId
     ? `raw_bus_session_${currentRawBusSource.sessionId}.csv`
     : `raw_bus_${Date.now()}.csv`;
-  triggerDownload(filename, csv, "text/csv;charset=utf-8;");
+  await shareOrDownloadFile(filename, csv, "text/csv", "Raw Bus CSV", "Exportación de tramas OBD2 Studio");
+}
+
+function _syncActiveRecordingRawRows() {
+  if (!activeRecording) return;
+  if (!Array.isArray(activeRecording.rawRows)) activeRecording.rawRows = [];
+  const all = OBDTransports?.rawBusBuffer?.list() || [];
+  const startIso = activeRecording.startedAt || "";
+  const seen = new Set(activeRecording.rawRows.map((r) => `${r.iso_time || ""}|${r.cmd || ""}|${r.raw || ""}`));
+  for (const entry of all) {
+    if (startIso && entry.iso_time && entry.iso_time < startIso) continue;
+    const key = `${entry.iso_time || ""}|${entry.cmd || ""}|${entry.raw || ""}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      activeRecording.rawRows.push(entry);
+    }
+  }
 }
 
 async function startCsvLogging() {
@@ -365,6 +387,7 @@ async function startCsvLogging() {
     transport: transportType,
     vin: vehicleInfo?.vin || "--",
     rows: [],
+    rawRows: [],
   };
   await OBDStorage.saveRecording(activeRecording);
   if (dot) dot.className = "w-2 h-2 rounded-full bg-red-500 pulse-dot";
@@ -385,6 +408,7 @@ async function stopCsvLogging() {
   if (lbl) lbl.innerText = "CSV";
   pill?.classList.add("hidden");
   if (activeRecording) {
+    _syncActiveRecordingRawRows();
     activeRecording.endedAt = new Date().toISOString();
     await OBDStorage.saveRecording(activeRecording);
     const total = activeRecording.rows.length;
@@ -421,6 +445,7 @@ function captureCsvRow() {
     }
   });
   activeRecording.rows.push(row);
+  _syncActiveRecordingRawRows();
   const n = activeRecording.rows.length;
   const cnt = document.getElementById("recLiveCount");
   if (cnt) cnt.innerText = String(n);
@@ -454,8 +479,10 @@ async function refreshStoredRecordingsList() {
     return;
   }
 
-  container.innerHTML = list.map((rec) => {
+  container.innerHTML = list.map((rec, idx) => {
+    const recNum = list.length - idx;
     const rows = rec.rows || [];
+    const rawCount = rec.rawRows?.length || 0;
     const dt = rec.startedAt ? new Date(rec.startedAt).toLocaleString() : rec.id;
     const isCurrent = activeRecording && activeRecording.id === rec.id;
     const maxCool = rows.reduce((m, r) => (typeof r["0105"] === "number" && r["0105"] > m ? r["0105"] : m), -99);
@@ -464,19 +491,20 @@ async function refreshStoredRecordingsList() {
       <div class="glass-card rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
-            <span class="text-sm font-bold text-white">${escapeHtml(dt)}</span>
+            <span class="text-sm font-bold text-white">Grabación ${recNum}</span>
+            <span class="text-xs text-slate-400 font-mono">${escapeHtml(dt)}</span>
             ${isCurrent ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-500/20 text-red-300 border border-red-500/40">GRABANDO</span>` : ""}
             <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-sky-300">${escapeHtml((rec.transport || "obd").toUpperCase())}</span>
           </div>
           <div class="text-xs text-slate-400 font-mono mt-1">
-            Muestras: <strong class="text-white">${rows.length}</strong> • VIN: ${escapeHtml(rec.vin || "--")} • Máx ECT: ${maxCool > -99 ? maxCool + "°C" : "--"} • Máx RPM: ${maxRpm || "--"}
+            Muestras: <strong class="text-white">${rows.length}</strong> • Raw: <strong class="text-white">${rawCount}</strong> • VIN: ${escapeHtml(rec.vin || "--")} • Máx ECT: ${maxCool > -99 ? maxCool + "°C" : "--"} • Máx RPM: ${maxRpm || "--"}
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
           <button onclick="viewStoredRecording('${escapeHtml(rec.id)}')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">👁️ Ver gráfica</button>
-          <button onclick="shareStoredRecording('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">📤 Compartir</button>
-          <button onclick="downloadStoredCsv('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">⬇️ CSV</button>
-          <button onclick="downloadStoredJson('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">⬇️ JSON</button>
+          <button onclick="downloadStoredCsv('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">⬇️ Descargar procesado</button>
+          <button onclick="downloadStoredRaw('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">⬇️ Descargar raw</button>
+          <button onclick="uploadStoredRecordingToCloud('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30">☁️ Subir a la nube</button>
           <button onclick="deleteStoredRecording('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30" aria-label="Eliminar grabación">🗑️</button>
         </div>
       </div>`;
@@ -519,16 +547,55 @@ async function viewStoredRecording(id) {
 
 async function downloadStoredCsv(id) {
   const rec = await OBDStorage.getRecording(id);
-  if (!rec || !rec.rows?.length) return showConnAlert("La grabación no tiene muestras.", "info");
+  if (!rec || !rec.rows?.length) return showConnAlert("La grabación no tiene muestras procesadas.", "info");
   const stamp = (rec.startedAt || id).replace(/[:.]/g, "-").slice(0, 19);
-  triggerDownload(`obd2_log_${stamp}.csv`, rowsToCsv(rec.rows), "text/csv;charset=utf-8;");
+  await shareOrDownloadFile(`obd2_procesado_${stamp}.csv`, rowsToCsv(rec.rows), "text/csv", "Telemetría Procesada OBD2", `VIN: ${rec.vin || "--"}`);
+}
+
+async function downloadStoredRaw(id) {
+  const rec = await OBDStorage.getRecording(id);
+  const rawRows = rec?.rawRows || [];
+  if (!rawRows.length) return showConnAlert("Esta grabación no tiene tramas raw registradas.", "info");
+  const stamp = (rec.startedAt || id).replace(/[:.]/g, "-").slice(0, 19);
+  const jsonl = rawRows.map((r) => JSON.stringify(r)).join("\n");
+  await shareOrDownloadFile(`obd2_raw_${stamp}.jsonl`, jsonl, "application/x-ndjson", "Tramas Raw OBD2", `VIN: ${rec.vin || "--"}`);
+}
+
+async function uploadStoredRecordingToCloud(id) {
+  const rec = await OBDStorage.getRecording(id);
+  const rawRows = rec?.rawRows || [];
+  if (!rawRows.length) {
+    return showConnAlert("Esta grabación no tiene tramas raw para subir a la nube.", "info");
+  }
+  const stamp = (rec.startedAt || id).replace(/[:.]/g, "-").slice(0, 19);
+  try {
+    const content = rawRows.map((r) => JSON.stringify(r)).join("\n");
+    const res = await apiFetchJson("/api/sessions/import-jsonl", {
+      method: "POST",
+      body: JSON.stringify({
+        content,
+        filename: `grabacion_${stamp}.jsonl`,
+        vehicle_slug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+        vin: rec.vin && rec.vin !== "--" ? rec.vin : (vehicleInfo?.vin || null),
+      }),
+    });
+    if (!res.ok || !res.data?.ok) {
+      return showConnAlert(res.data?.error || "Error subiendo grabación a la nube.", "error");
+    }
+    OBDCore.ProfileStore.backendAvailable = true;
+    updateBackendBadge();
+    await refreshSqliteSessions();
+    showConnAlert(`Grabación subida a la nube como Sesión #${res.data.session_id} (${res.data.imported_count} tramas).`, "success");
+  } catch (e) {
+    showConnAlert(`Error subiendo a la nube (¿sin conexión al servidor?): ${e.message}`, "error");
+  }
 }
 
 async function downloadStoredJson(id) {
   const rec = await OBDStorage.getRecording(id);
   if (!rec) return;
   const stamp = (rec.startedAt || id).replace(/[:.]/g, "-").slice(0, 19);
-  triggerDownload(`obd2_log_${stamp}.json`, JSON.stringify(rec, null, 2), "application/json");
+  await shareOrDownloadFile(`obd2_log_${stamp}.json`, JSON.stringify(rec, null, 2), "application/json", "Grabación OBD2 JSON", `VIN: ${rec.vin || "--"}`);
 }
 
 function downloadActiveRecordingCsv() { if (viewedRecording) downloadStoredCsv(viewedRecording.id); }
@@ -636,12 +703,7 @@ async function exportDiagnosticReport() {
   </body></html>`;
 
   const filename = `reporte_obd2_${new Date().toISOString().slice(0, 10)}.html`;
-  if (navigator.share) {
-    await shareOrDownloadFile(filename, html, "text/html", "Reporte de Diagnóstico OBD2 Studio", `Reporte OBD-II - VIN: ${vehicleInfo?.vin || "--"}`);
-  } else {
-    triggerDownload(filename, html, "text/html;charset=utf-8;");
-    showConnAlert("Reporte HTML descargado.", "success");
-  }
+  await shareOrDownloadFile(filename, html, "text/html", "Reporte de Diagnóstico OBD2 Studio", `Reporte OBD-II - VIN: ${vehicleInfo?.vin || "--"}`);
 }
 
 function triggerDownload(filename, content, mime) {

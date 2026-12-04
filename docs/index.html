@@ -668,13 +668,13 @@
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div id="sessionsSubNav" role="tablist" aria-label="Subsecciones de sesiones" class="subtab-bar">
           <button type="button" onclick="switchSubTab('sessions', 'recordings')" id="subnav_sessions_recordings" role="tab" aria-selected="true" aria-controls="sessionsSub_recordings" class="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition bg-sky-500 text-slate-950 shadow">
-            Grabaciones
-          </button>
-          <button type="button" onclick="switchSubTab('sessions', 'cloud')" id="subnav_sessions_cloud" role="tab" aria-selected="false" aria-controls="sessionsSub_cloud" class="px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition text-slate-300 hover:text-white hover:bg-slate-800/80">
-            Nube / SQLite
+            Procesados
           </button>
           <button type="button" onclick="switchSubTab('sessions', 'rawbus')" id="subnav_sessions_rawbus" role="tab" aria-selected="false" aria-controls="sessionsSub_rawbus" class="px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition text-slate-300 hover:text-white hover:bg-slate-800/80">
-            Raw Bus
+            Raw
+          </button>
+          <button type="button" onclick="switchSubTab('sessions', 'cloud')" id="subnav_sessions_cloud" role="tab" aria-selected="false" aria-controls="sessionsSub_cloud" class="px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition text-slate-300 hover:text-white hover:bg-slate-800/80">
+            Subir a la nube
           </button>
         </div>
       </div>
@@ -683,8 +683,8 @@
       <div id="sessionsSub_recordings" class="space-y-4">
         <div class="glass-card rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 class="text-base sm:text-lg font-bold text-white">📁 Grabaciones CSV en el Navegador (IndexedDB)</h2>
-            <p class="text-xs text-slate-400">Telemetría guardada localmente para consulta sin conexión.</p>
+            <h2 class="text-base sm:text-lg font-bold text-white">📁 Grabaciones (Procesados y Raw)</h2>
+            <p class="text-xs text-slate-400">Telemetría guardada localmente para descargar procesado (CSV), raw (JSONL) o subir a la nube.</p>
           </div>
           <div class="flex items-center gap-2">
             <button onclick="clearAllStoredRecordings()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30">
@@ -700,9 +700,9 @@
               <p id="rvMeta" class="text-xs text-slate-400 font-mono"></p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
-              <button onclick="downloadActiveRecordingCsv()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950">⬇️ CSV</button>
+              <button onclick="downloadActiveRecordingCsv()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950">⬇️ Procesado</button>
               <button onclick="downloadActiveRecordingJson()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-200 border border-slate-700">⬇️ JSON</button>
-              <button onclick="shareActiveRecording()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30" title="Compartir archivo CSV">📤 Compartir</button>
+              <button onclick="shareActiveRecording()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30" title="Compartir archivo procesado">📤 Compartir</button>
               <button type="button" onclick="document.getElementById('recordingViewerPanel').classList.add('hidden')" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center bg-slate-800 text-slate-300 hover:text-white transition" aria-label="Cerrar">
                 <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
               </button>
@@ -733,8 +733,8 @@
       <div id="sessionsSub_cloud" class="hidden space-y-4">
         <div class="glass-card rounded-2xl p-3.5 sm:p-6 space-y-4">
           <div>
-            <h2 class="text-base sm:text-lg font-bold text-white">🗄️ Sesiones SQLite y Replay</h2>
-            <p class="text-xs text-slate-400">Sincroniza con el servidor SQLite o reproduce capturas JSONL sin conexión.</p>
+            <h2 class="text-base sm:text-lg font-bold text-white">☁️ Subir a la nube (SQLite) y Replay</h2>
+            <p class="text-xs text-slate-400">Sube tus capturas a la nube o reproduce sesiones guardadas sin conexión.</p>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -788,7 +788,7 @@
       <div id="sessionsSub_rawbus" class="hidden space-y-4">
         <div class="glass-card rounded-2xl p-3.5 sm:p-5 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 class="text-base sm:text-lg font-bold text-white">📡 Inspector de Bus Crudo (TX / RX / NRC)</h2>
+              <h2 class="text-base sm:text-lg font-bold text-white">📡 Raw (Inspector de Bus Crudo)</h2>
             <p class="text-xs text-slate-400">Analiza tramas CAN, respuestas negativas UDS y latencias de cada transacción.</p>
           </div>
           <button type="button" onclick="loadClientRawBus()" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">
@@ -803,8 +803,8 @@
               <p id="rawBusSessionMeta" class="text-xs text-slate-400 font-mono">Carga el buffer local o selecciona una sesión en Nube / SQLite.</p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
-              <button onclick="exportRawBusJsonl()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-slate-950">⬇️ Exportar JSONL</button>
-              <button onclick="exportRawBusCsv()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950">⬇️ Exportar CSV</button>
+              <button onclick="exportRawBusJsonl()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-slate-950">⬇️ Descargar Raw</button>
+              <button onclick="exportRawBusCsv()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950">⬇️ Descargar Procesado</button>
             </div>
           </div>
           <p class="text-[11px] text-slate-400 sm:hidden">Toca una fila para expandir la trama hexadecimal completa.</p>
