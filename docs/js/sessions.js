@@ -391,10 +391,11 @@ async function startCsvLogging() {
   };
   await OBDStorage.saveRecording(activeRecording);
   if (dot) dot.className = "w-2 h-2 rounded-full bg-red-500 pulse-dot";
-  if (lbl) lbl.innerText = "Guardar";
+  if (lbl) lbl.innerText = "Detener";
+  document.getElementById("btnLog")?.classList.add("text-red-300", "bg-red-500/10");
   pill?.classList.remove("hidden");
   if (cnt) cnt.innerText = "0";
-  showConnAlert("Grabando en almacenamiento local (IndexedDB)...", "info");
+  showConnAlert("Grabando sesión (procesado y raw)...", "info");
   await refreshStoredRecordingsList();
 }
 
@@ -405,7 +406,8 @@ async function stopCsvLogging() {
   const pill = document.getElementById("recLivePill");
   isRecordingCsv = false;
   if (dot) dot.className = "w-2 h-2 rounded-full bg-slate-500";
-  if (lbl) lbl.innerText = "CSV";
+  if (lbl) lbl.innerText = "Grabar";
+  document.getElementById("btnLog")?.classList.remove("text-red-300", "bg-red-500/10");
   pill?.classList.add("hidden");
   if (activeRecording) {
     _syncActiveRecordingRawRows();
@@ -475,7 +477,7 @@ async function refreshStoredRecordingsList() {
   if (!container) return;
 
   if (!list.length) {
-    container.innerHTML = `<div class="glass-card rounded-2xl p-6 text-center text-xs text-slate-400">No hay grabaciones guardadas aún. Presione <strong>CSV</strong> en la barra superior para grabar una sesión.</div>`;
+    container.innerHTML = `<div class="glass-card rounded-2xl p-6 text-center text-xs text-slate-400">No hay grabaciones guardadas aún. Presione <strong>Grabar</strong> en la barra superior para iniciar una sesión.</div>`;
     return;
   }
 

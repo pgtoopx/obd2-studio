@@ -62,9 +62,9 @@
             <button onclick="toggleAudioAlert()" id="btnAudio" class="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold text-slate-400 hover:text-amber-300 hover:bg-slate-800/80 transition" title="Alarma acústica si Refrigerante >= 96°C o Batería < 11.8V" aria-label="Alternar alarma acústica de temperatura y batería">
               <span id="audioIcon">🔕</span>
             </button>
-            <button onclick="toggleLogging()" id="btnLog" class="h-8 px-2 rounded-lg text-[11px] sm:text-xs font-semibold text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 transition flex items-center gap-1" title="Grabar sesión en archivo CSV" aria-label="Grabar sesión de telemetría en CSV">
+            <button onclick="toggleLogging()" id="btnLog" class="h-8 px-2 rounded-lg text-[11px] sm:text-xs font-semibold text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 transition flex items-center gap-1" title="Grabar sesión (procesado y raw)" aria-label="Grabar sesión de telemetría">
               <span id="logDot" class="w-2 h-2 sm:w-1.5 sm:h-1.5 rounded-full bg-slate-500"></span>
-              <span id="logLabel">CSV</span>
+              <span id="logLabel">Grabar</span>
             </button>
             <button onclick="exportDiagnosticReport()" id="btnReport" class="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold text-slate-400 hover:text-sky-300 hover:bg-slate-800/80 transition" title="Exportar informe de diagnóstico en HTML" aria-label="Exportar informe de diagnóstico HTML">
               📄
