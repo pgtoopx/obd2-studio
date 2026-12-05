@@ -179,12 +179,6 @@ function closeConnectModal() {
   }
 }
 
-function onConnBadgeClick() {
-  if (transportType === "disconnected") {
-    openConnectModal();
-  }
-}
-
 function switchConnTab(tab) {
   ["ble", "serial", "wifi", "demo"].forEach((t) => {
     const btn = document.getElementById(`tabBtn_${t}`);
@@ -903,9 +897,8 @@ function updateConnectionHeader() {
 
   if (transportType === "disconnected") {
     if (badge) {
-      badge.className = "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700 hover:border-sky-500/60 cursor-pointer transition shrink-0";
-      badge.title = "Desconectado — clic para conectar";
-      badge.removeAttribute("aria-disabled");
+      badge.className = "hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700 shrink-0";
+      badge.title = "Desconectado";
     }
     if (dot) dot.className = "w-2 h-2 rounded-full bg-slate-500";
     if (txt) txt.innerText = "Desconectado";
@@ -926,7 +919,6 @@ function updateConnectionHeader() {
     if (badge) {
       badge.className = `inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border shrink-0 cursor-default ${cls}`;
       badge.title = `Conectado (${label})`;
-      badge.setAttribute("aria-disabled", "true");
     }
     if (dot) dot.className = `w-2 h-2 rounded-full ${dotCls} pulse-dot`;
     if (txt) txt.innerText = label;
