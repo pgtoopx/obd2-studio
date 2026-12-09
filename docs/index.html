@@ -1144,6 +1144,13 @@
             <select id="vpExtends" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white"></select>
           </div>
         </div>
+        <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+          <div class="flex flex-col sm:flex-row gap-2">
+            <input id="vpLookupVin" aria-label="VIN para autocompletar" type="text" maxlength="17" placeholder="VIN (ej: 1FTFW1E85MFA00001)" class="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono uppercase" />
+            <button type="button" onclick="autofillVehicleModalFromVin()" class="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white shrink-0">Auto-completar VIN</button>
+          </div>
+          <p id="vpAutofillStatus" class="hidden text-[11px] text-slate-400"></p>
+        </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label for="vpSlug" class="block text-slate-300 mb-1">Slug único</label>
