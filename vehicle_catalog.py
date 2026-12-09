@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import json
 import os
 import sqlite3
+import zipfile
 
 DEFAULT_REFERENCE_DB_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "data", "reference_vehicles.sqlite"
@@ -156,12 +157,17 @@ class OfflineVehicleCatalog:
     def import_gor3a_json(self, payload):
         """Import hierarchical gor3a/vehicle-makes-models JSON into SQLite."""
         self.ensure_schema()
-        groups = payload if isinstance(payload, list) else payload.get("groups", [])
+        if isinstance(payload, list):
+            groups = payload
+        elif isinstance(payload, dict) and "makes" in payload:
+            groups = [payload]
+        else:
+            groups = payload.get("groups", [])
         counts = {"makes": 0, "models": 0, "generations": 0, "engines": 0}
 
         with self._connect() as conn:
             for group in groups:
-                group_name = str(group.get("name") or "").strip() or None
+                group_name = str(group.get("group") or group.get("name") or "").strip() or None
                 for make_obj in group.get("makes") or []:
                     make_name = str(make_obj.get("name") or "").strip()
                     if not make_name:
@@ -191,8 +197,8 @@ class OfflineVehicleCatalog:
 
                         for gen_obj in model_obj.get("generations") or []:
                             gen_name = str(gen_obj.get("name") or "Default").strip()
-                            y_start = gen_obj.get("year_start")
-                            y_end = gen_obj.get("year_end")
+                            y_start = gen_obj.get("yearStart", gen_obj.get("year_start"))
+                            y_end = gen_obj.get("yearEnd", gen_obj.get("year_end"))
                             conn.execute(
                                 """
                                 INSERT OR IGNORE INTO ref_generations
@@ -212,11 +218,31 @@ class OfflineVehicleCatalog:
                             counts["generations"] += 1
 
                             for eng_obj in gen_obj.get("engines") or []:
-                                eng_name = str(eng_obj.get("name") or "").strip()
+                                eng_name = str(eng_obj.get("label") or eng_obj.get("name") or "").strip()
                                 if not eng_name:
                                     continue
-                                fuel_type = str(eng_obj.get("fuel_type") or "universal").strip()
-                                specs = eng_obj.get("specs") or {}
+                                raw_fuel = str(eng_obj.get("fuelType") or eng_obj.get("fuel_type") or "universal").strip()
+                                fuel_lower = raw_fuel.lower()
+                                if "diesel" in fuel_lower:
+                                    fuel_type = "diesel"
+                                elif "hybrid" in fuel_lower:
+                                    fuel_type = "hybrid"
+                                elif "electric" in fuel_lower:
+                                    fuel_type = "electric"
+                                elif "gasoline" in fuel_lower or "petrol" in fuel_lower:
+                                    fuel_type = "gasoline"
+                                else:
+                                    fuel_type = raw_fuel or "universal"
+
+                                specs = dict(eng_obj.get("specs") or {})
+                                for k in (
+                                    "cylinders", "displacementCc", "powerHp", "torqueNm",
+                                    "transmission", "drivetrain", "fuelEconomyCombinedL100",
+                                    "curbWeightKg", "zeroToHundredKmhS", "topSpeedKmh",
+                                ):
+                                    if eng_obj.get(k) is not None and k not in specs:
+                                        specs[k] = eng_obj[k]
+
                                 conn.execute(
                                     """
                                     INSERT INTO ref_engines (generation_id, name, fuel_type, specs_json)
@@ -229,6 +255,20 @@ class OfflineVehicleCatalog:
                                 )
                                 counts["engines"] += 1
         return counts
+
+    def import_gor3a_zip(self, zip_path):
+        """Import all per-make JSON files inside a gor3a vehicle-data-json.zip archive."""
+        totals = {"files": 0, "makes": 0, "models": 0, "generations": 0, "engines": 0}
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            for name in zf.namelist():
+                if not name.endswith(".json"):
+                    continue
+                payload = json.loads(zf.read(name).decode("utf-8"))
+                res = self.import_gor3a_json(payload)
+                totals["files"] += 1
+                for k in ("makes", "models", "generations", "engines"):
+                    totals[k] += res[k]
+        return totals
 
     def list_makes(self):
         if not self.is_available():

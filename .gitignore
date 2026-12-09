@@ -6,6 +6,7 @@ custom_views.json
 data/*.db
 data/*.db-wal
 data/*.db-shm
+data/*.sqlite
 mobile/node_modules/
 mobile/www/
 mobile/android/.gradle/
