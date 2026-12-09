@@ -5,6 +5,8 @@ import tempfile
 import unittest
 
 from db import StudioDB
+from obdb_importer import import_obdb_signalset
+from protocol_engine import decode_signal
 from vehicle_catalog import OfflineVehicleCatalog, lookup_wmi
 
 
@@ -97,6 +99,90 @@ class TestOfflineVehicleCatalog(unittest.TestCase):
         self.assertEqual(lookup_wmi("JTDKN3DU5A0123456")["make"], "Toyota")
         self.assertEqual(lookup_wmi("9BWZZZ377VT004251")["make"], "Volkswagen")
         self.assertIsNone(lookup_wmi("XX"))
+
+
+class TestOBDbImporter(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="obd2_obdb_test_")
+        self.studio_db = StudioDB(os.path.join(self._tmp.name, "studio.db"))
+        self.studio_db.create_vehicle({"slug": "ford_f150", "name": "Ford F-150"})
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_import_obdb_v3_normalizes_bix_and_decodes_signal(self):
+        # Simulate OBDb v3 signalset where cmd {"22": "0163"} has 3-byte prefix 62 01 63 (24 bits).
+        # bix=24 points to the first payload byte after 62 01 63 -> normalized bix=0.
+        signalset = {
+            "commands": [
+                {
+                    "hdr": "7E0",
+                    "rax": "7E8",
+                    "cmd": {"22": "0163"},
+                    "signals": [
+                        {
+                            "id": "BOOST_AIR_T",
+                            "name": "Boost Air Temp",
+                            "fmt": {
+                                "bix": 24,
+                                "len": 16,
+                                "div": 10,
+                                "add": -273.1,
+                                "unit": "°C",
+                            },
+                        }
+                    ],
+                }
+            ]
+        }
+        res = import_obdb_signalset(self.studio_db, "ford_f150", signalset)
+        self.assertEqual(res["modules_imported"], 1)
+        self.assertEqual(res["signals_imported"], 1)
+
+        profile = self.studio_db.resolve_vehicle_profile("ford_f150")
+        sig = next(s for s in profile["signals"] if s["signal_key"] == "BOOST_AIR_T")
+        self.assertEqual(sig["command"], "220163")
+        self.assertEqual(sig["response_prefix"], "620163")
+        self.assertEqual(sig["bix"], 0)
+        self.assertEqual(sig["source"], "obdb")
+
+        # 0x0B73 = 2931 -> 2931 / 10 - 273.1 = 20.0 °C
+        decoded = decode_signal(sig, [0x0B, 0x73])
+        self.assertAlmostEqual(decoded, 20.0, places=1)
+
+    def test_import_obdb_year_override_inherits_base(self):
+        base_set = {
+            "commands": [
+                {
+                    "hdr": "7E0",
+                    "rax": "7E8",
+                    "cmd": {"22": "0100"},
+                    "signals": [{"id": "BASE_SIG", "fmt": {"bix": 24, "len": 8}}],
+                }
+            ]
+        }
+        override_set = {
+            "commands": [
+                {
+                    "hdr": "7E0",
+                    "rax": "7E8",
+                    "cmd": {"22": "0200"},
+                    "signals": [{"id": "YEAR_SIG", "fmt": {"bix": 24, "len": 8}}],
+                }
+            ]
+        }
+        import_obdb_signalset(self.studio_db, "ford_f150", base_set)
+        import_obdb_signalset(
+            self.studio_db,
+            "ford_f150_2021",
+            override_set,
+            base_slug="ford_f150",
+            vehicle_name="Ford F-150 (2021+)",
+        )
+        profile = self.studio_db.resolve_vehicle_profile("ford_f150_2021")
+        keys = {s["signal_key"] for s in profile["signals"]}
+        self.assertIn("BASE_SIG", keys)
+        self.assertIn("YEAR_SIG", keys)
 
 
 if __name__ == "__main__":
