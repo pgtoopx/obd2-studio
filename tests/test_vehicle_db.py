@@ -1,13 +1,22 @@
 """Tests for offline vehicle catalog, OBDb importer, and VIN auto-fill."""
 
+import io
+import json
 import os
 import tempfile
+import threading
 import unittest
+from http.server import ThreadingHTTPServer
+from unittest import mock
+from urllib.request import Request, urlopen
 
 from db import StudioDB
+from obd_bridge import OBDBridge
 from obdb_importer import import_obdb_signalset
 from protocol_engine import decode_signal
+from server import StudioHandler
 from vehicle_catalog import OfflineVehicleCatalog, lookup_wmi
+from vin_lookup import autofill_vehicle_from_vin, decode_vin_nhtsa
 
 
 class TestOfflineVehicleCatalog(unittest.TestCase):
@@ -183,6 +192,133 @@ class TestOBDbImporter(unittest.TestCase):
         keys = {s["signal_key"] for s in profile["signals"]}
         self.assertIn("BASE_SIG", keys)
         self.assertIn("YEAR_SIG", keys)
+
+
+class TestVinAutoFillAndServerRoutes(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="obd2_vin_srv_")
+        self.db_path = os.path.join(self._tmp.name, "studio.db")
+        self.ref_path = os.path.join(self._tmp.name, "reference.sqlite")
+        self.catalog_path = os.path.join(self._tmp.name, "catalog.json")
+        self.db = StudioDB(self.db_path)
+        self.catalog = OfflineVehicleCatalog(self.ref_path)
+        self.catalog.import_gor3a_json([
+            {
+                "name": "Ford",
+                "makes": [
+                    {
+                        "name": "Ford",
+                        "models": [
+                            {
+                                "name": "F-150",
+                                "generations": [
+                                    {
+                                        "name": "XIV",
+                                        "year_start": 2021,
+                                        "year_end": 2025,
+                                        "engines": [
+                                            {
+                                                "name": "3.5L EcoBoost V6",
+                                                "fuel_type": "gasoline",
+                                                "specs": {"displacement_cc": 3496, "power_hp": 400},
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ])
+        self.bridge = OBDBridge(db=self.db)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+        self.server.studio_db = self.db
+        self.server.studio_bridge = self.bridge
+        self.server.catalog_path = self.catalog_path
+        self.server.reference_catalog = self.catalog
+        self.base_url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.bridge.disconnect()
+        self.server.shutdown()
+        self.server.server_close()
+        self._tmp.cleanup()
+
+    def test_decode_vin_nhtsa_and_offline_fallback(self):
+        fake_nhtsa = {
+            "Results": [
+                {
+                    "Make": "FORD",
+                    "Model": "F-150",
+                    "ModelYear": "2021",
+                    "DisplacementL": "3.5",
+                    "EngineCylinders": "6",
+                    "FuelTypePrimary": "Gasoline",
+                    "BodyClass": "Pickup",
+                }
+            ]
+        }
+
+        class _FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                self.close()
+
+        opener = lambda req, timeout=5.0: _FakeResp(json.dumps(fake_nhtsa).encode("utf-8"))
+        res = autofill_vehicle_from_vin("1FTFW1E85MFA00001", catalog=self.catalog, opener=opener)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["source"], "nhtsa_vpic")
+        self.assertEqual(res["vehicle"]["make"], "FORD")
+        self.assertEqual(res["vehicle"]["year"], 2021)
+        self.assertEqual(res["vehicle"]["fuel_type"], "gasoline")
+        self.assertEqual(len(res["catalog_matches"]), 1)
+
+        # Offline fallback when opener raises network error
+        def _fail_opener(req, timeout=5.0):
+            raise OSError("Network unreachable")
+
+        fb = autofill_vehicle_from_vin("1FTFW1E85MFA00001", catalog=self.catalog, opener=_fail_opener)
+        self.assertTrue(fb["ok"])
+        self.assertEqual(fb["source"], "offline_wmi")
+        self.assertEqual(fb["vehicle"]["make"], "Ford")
+
+    def test_reference_and_autofill_endpoints(self):
+        with urlopen(f"{self.base_url}/api/reference/makes") as r:
+            body = json.loads(r.read().decode("utf-8"))
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["makes"], ["Ford"])
+
+        with urlopen(f"{self.base_url}/api/reference/engines?make=Ford&model=F-150&year=2022") as r:
+            body = json.loads(r.read().decode("utf-8"))
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["engines"][0]["specs"]["power_hp"], 400)
+
+        self.db.create_vehicle({"slug": "my_f150", "name": "My F-150"})
+        req = Request(
+            f"{self.base_url}/api/vehicles/my_f150/import-obdb",
+            data=json.dumps({
+                "signalset": {
+                    "commands": [
+                        {
+                            "hdr": "7E0",
+                            "rax": "7E8",
+                            "cmd": {"22": "0100"},
+                            "signals": [{"id": "TEST_OBDB", "fmt": {"bix": 24, "len": 8}}],
+                        }
+                    ]
+                }
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(req) as r:
+            imp = json.loads(r.read().decode("utf-8"))
+        self.assertTrue(imp["ok"])
+        self.assertEqual(imp["signals_imported"], 1)
 
 
 if __name__ == "__main__":

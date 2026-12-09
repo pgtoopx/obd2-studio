@@ -17,8 +17,11 @@ from urllib.request import Request, urlopen
 
 from db import DEFAULT_CATALOG_PATH, DEFAULT_CUSTOM_VIEWS, get_db
 from obd_bridge import OBDBridge, connect_wifi_ssid, get_wifi_status
+from obdb_importer import import_obdb_signalset
 from pid_catalog import CATEGORIES, SENSOR_CATALOG
 from protocol_engine import decode_signal, extract_response_payload
+from vehicle_catalog import OfflineVehicleCatalog
+from vin_lookup import autofill_vehicle_from_vin
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "docs")
@@ -418,6 +421,30 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if path == "/api/views":
             return self._send_json({"views": load_views(self._db, self._bridge.vehicle_slug)})
 
+        # --- Rutas Catálogo de Referencia Offline ---
+        if path == "/api/reference/makes":
+            ref = getattr(self.server, "reference_catalog", None) or OfflineVehicleCatalog()
+            return self._send_json({"ok": True, "makes": ref.list_makes()})
+
+        if path == "/api/reference/models":
+            ref = getattr(self.server, "reference_catalog", None) or OfflineVehicleCatalog()
+            make = qs.get("make", [""])[0]
+            return self._send_json({"ok": True, "make": make, "models": ref.list_models(make)})
+
+        if path == "/api/reference/engines":
+            ref = getattr(self.server, "reference_catalog", None) or OfflineVehicleCatalog()
+            make = qs.get("make", [""])[0]
+            model = qs.get("model", [""])[0]
+            year_raw = qs.get("year", [""])[0].strip()
+            year = int(year_raw) if year_raw.isdigit() else None
+            return self._send_json({
+                "ok": True,
+                "make": make,
+                "model": model,
+                "year": year,
+                "engines": ref.list_engines(make, model, year=year),
+            })
+
         # --- Rutas Multi-Vehículo ---
         if path == "/api/vehicles":
             return self._send_json({
@@ -751,6 +778,21 @@ class StudioHandler(SimpleHTTPRequestHandler):
             })
 
         # --- Rutas Multi-Vehículo POST ---
+        if path == "/api/vehicles/autofill-vin":
+            ref = getattr(self.server, "reference_catalog", None) or OfflineVehicleCatalog()
+            vin = body.get("vin", "")
+            res = autofill_vehicle_from_vin(vin, catalog=ref)
+            target_slug = str(body.get("vehicle_slug") or "").strip()
+            if res.get("ok") and body.get("apply") and target_slug:
+                if not self._db.get_vehicle(target_slug):
+                    return self._send_json({"ok": False, "error": f"Vehículo '{target_slug}' no encontrado"}, 404)
+                selection = dict(res.get("vehicle") or {})
+                selection["specs"] = res.get("specs") or {}
+                applied = OfflineVehicleCatalog.apply_specs_to_vehicle(self._db, target_slug, selection)
+                self._refresh_catalog()
+                res["applied"] = applied
+            return self._send_json(res, 200 if res.get("ok") else 400)
+
         if path == "/api/vehicles/select":
             slug = body.get("slug", "")
             ok, msg = self._bridge.set_vehicle(slug)
@@ -810,6 +852,21 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     fn = self._db.upsert_function(slug, body)
                     self._refresh_catalog()
                     return self._send_json({"ok": True, "function": fn}, 201)
+                except Exception as e:
+                    return self._send_json({"ok": False, "error": str(e)}, 400)
+
+            if sub == "import-obdb":
+                signalset = body.get("signalset", body)
+                try:
+                    res = import_obdb_signalset(
+                        self._db,
+                        slug,
+                        signalset,
+                        base_slug=body.get("base_slug"),
+                        vehicle_name=body.get("vehicle_name"),
+                    )
+                    self._refresh_catalog()
+                    return self._send_json({"ok": True, **res}, 201)
                 except Exception as e:
                     return self._send_json({"ok": False, "error": str(e)}, 400)
 
