@@ -5,6 +5,7 @@ Sirve la UI web interactiva y los endpoints REST JSON para diagnóstico multi-ve
 
 import csv
 import io
+import ipaddress
 import json
 import os
 import re
@@ -29,6 +30,64 @@ VIEWS_FILE = os.path.join(BASE_DIR, "custom_views.json")
 LOGS_DIR = os.environ.get("OBD_LOGS_DIR") or os.path.join(BASE_DIR, "logs")
 APP_META_PATH = os.path.join(STATIC_DIR, "app-meta.json")
 APK_RELEASE_CACHE_TTL = 300.0
+MAX_JSON_BODY_BYTES = 2 * 1024 * 1024
+
+
+class _PayloadTooLargeError(ValueError):
+    pass
+
+
+class _BadRequestError(ValueError):
+    pass
+
+
+def _parse_int_param(value, default, min_val=None, max_val=None, name="parámetro"):
+    if value is None or value == "":
+        return default
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise _BadRequestError(f"{name} inválido: debe ser un entero") from exc
+    if min_val is not None and parsed < min_val:
+        raise _BadRequestError(f"{name} inválido: mínimo {min_val}")
+    if max_val is not None and parsed > max_val:
+        raise _BadRequestError(f"{name} inválido: máximo {max_val}")
+    return parsed
+
+
+def _parse_float_param(value, default, min_val=None, max_val=None, name="parámetro"):
+    if value is None or value == "":
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise _BadRequestError(f"{name} inválido: debe ser numérico") from exc
+    if min_val is not None and parsed < min_val:
+        raise _BadRequestError(f"{name} inválido: mínimo {min_val}")
+    if max_val is not None and parsed > max_val:
+        raise _BadRequestError(f"{name} inválido: máximo {max_val}")
+    return parsed
+
+
+def _validate_connect_target(host, port):
+    host_str = str(host or "").strip()
+    if not host_str or len(host_str) > 253:
+        raise _BadRequestError("Host/IP de adaptador inválido")
+    port_int = _parse_int_param(port, 35000, min_val=1, max_val=65535, name="port")
+    if os.environ.get("OBD_ALLOW_PUBLIC_TARGET") == "1":
+        return host_str, port_int
+    low = host_str.lower()
+    if low == "localhost" or low.endswith(".local"):
+        return host_str, port_int
+    try:
+        addr = ipaddress.ip_address(host_str)
+    except ValueError as exc:
+        raise _BadRequestError(
+            f"Destino '{host_str}' no permitido: use IP privada/loopback o hostname .local"
+        ) from exc
+    if not (addr.is_private or addr.is_loopback or addr.is_link_local):
+        raise _BadRequestError(f"IP pública '{host_str}' no permitida para conexión directa")
+    return host_str, port_int
 DEFAULT_APP_META = {
     "versionCode": 1,
     "versionName": "1.0.0",
@@ -314,11 +373,25 @@ class StudioHandler(SimpleHTTPRequestHandler):
             pass
 
     def _read_json(self):
-        length = int(self.headers.get("Content-Length", "0"))
-        if length <= 0:
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_len)
+        except (TypeError, ValueError) as exc:
+            raise _BadRequestError("Content-Length inválido") from exc
+        if length < 0:
+            raise _BadRequestError("Content-Length inválido")
+        if length > MAX_JSON_BODY_BYTES:
+            raise _PayloadTooLargeError(f"Payload excede el límite de {MAX_JSON_BODY_BYTES} bytes")
+        if length == 0:
             return {}
         raw = self.rfile.read(length)
-        return json.loads(raw.decode("utf-8"))
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            raise _BadRequestError("JSON inválido") from exc
+        if not isinstance(data, dict):
+            raise _BadRequestError("El cuerpo JSON debe ser un objeto")
+        return data
 
     def do_GET(self):
         parsed_url = urlparse(self.path)
@@ -476,7 +549,10 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
         # --- Rutas Sesiones y Logs ---
         if path == "/api/sessions":
-            limit = int(qs.get("limit", ["50"])[0])
+            try:
+                limit = _parse_int_param(qs.get("limit", ["50"])[0], 50, min_val=1, max_val=500, name="limit")
+            except _BadRequestError as exc:
+                return self._send_json({"ok": False, "error": str(exc)}, 400)
             return self._send_json({"ok": True, "sessions": self._db.list_sessions(limit=limit)})
 
         if len(parts) >= 3 and parts[0] == "api" and parts[1] == "sessions":
@@ -490,13 +566,19 @@ class StudioHandler(SimpleHTTPRequestHandler):
             if len(parts) == 3:
                 return self._send_json({"ok": True, "session": session})
             if len(parts) == 4 and parts[3] == "raw":
-                limit = int(qs.get("limit", ["500"])[0])
-                offset = int(qs.get("offset", ["0"])[0])
+                try:
+                    limit = _parse_int_param(qs.get("limit", ["500"])[0], 500, min_val=1, max_val=10000, name="limit")
+                    offset = _parse_int_param(qs.get("offset", ["0"])[0], 0, min_val=0, name="offset")
+                except _BadRequestError as exc:
+                    return self._send_json({"ok": False, "error": str(exc)}, 400)
                 logs = self._db.get_session_raw_logs(sid, limit=limit, offset=offset)
                 return self._send_json({"ok": True, "session_id": sid, "logs": logs})
             if len(parts) == 4 and parts[3] == "samples":
-                limit = int(qs.get("limit", ["5000"])[0])
-                offset = int(qs.get("offset", ["0"])[0])
+                try:
+                    limit = _parse_int_param(qs.get("limit", ["5000"])[0], 5000, min_val=1, max_val=50000, name="limit")
+                    offset = _parse_int_param(qs.get("offset", ["0"])[0], 0, min_val=0, name="offset")
+                except _BadRequestError as exc:
+                    return self._send_json({"ok": False, "error": str(exc)}, 400)
                 samples = self._db.get_session_samples(sid, limit=limit, offset=offset)
                 return self._send_json({"ok": True, "session_id": sid, "samples": samples})
             if len(parts) == 4 and parts[3] == "export":
@@ -539,18 +621,31 @@ class StudioHandler(SimpleHTTPRequestHandler):
         parts = [unquote(p) for p in path.strip("/").split("/") if p]
         try:
             body = self._read_json()
-        except Exception:
-            return self._send_json({"ok": False, "error": "JSON inválido"}, 400)
+        except _PayloadTooLargeError as exc:
+            self.close_connection = True
+            return self._send_json({"ok": False, "error": str(exc)}, 413)
+        except Exception as exc:
+            return self._send_json({"ok": False, "error": str(exc) or "JSON inválido"}, 400)
 
         if path == "/api/wifi/connect":
-            ssid = body.get("ssid", "V-LINK")
+            ssid = str(body.get("ssid", "V-LINK") or "").strip()
+            if not ssid or len(ssid) > 64 or any(c in ssid for c in ("\r", "\n", "\0")):
+                return self._send_json({"ok": False, "error": "SSID inválido"}, 400)
             ok, msg = connect_wifi_ssid(ssid)
             return self._send_json({"ok": ok, "message": msg, "wifi": get_wifi_status()})
 
         if path == "/api/connect":
-            ip = body.get("ip", "192.168.0.10")
-            port = int(body.get("port", 35000))
-            mode = body.get("mode", "live")
+            mode = str(body.get("mode", "live") or "live").strip().lower()
+            try:
+                if mode in ("live", "relay"):
+                    ip, port = _validate_connect_target(
+                        body.get("ip", "192.168.0.10"), body.get("port", 35000)
+                    )
+                else:
+                    ip = str(body.get("ip", "192.168.0.10"))
+                    port = _parse_int_param(body.get("port", 35000), 35000, min_val=1, max_val=65535, name="port")
+            except _BadRequestError as exc:
+                return self._send_json({"ok": False, "error": str(exc)}, 400)
             vehicle_slug = body.get("vehicle_slug")
             connection_id = body.get("connection_id")
             replay_session_id = body.get("replay_session_id")
@@ -595,13 +690,21 @@ class StudioHandler(SimpleHTTPRequestHandler):
             return self._send_json({"ok": True, "file": os.path.basename(p) if p else None})
 
         if path == "/api/raw":
-            cmd = body.get("cmd", "")
-            delay = float(body.get("delay", 0.08))
+            cmd = str(body.get("cmd", "") or "")
+            try:
+                delay = _parse_float_param(body.get("delay", 0.08), 0.08, min_val=0.0, max_val=5.0, name="delay")
+            except _BadRequestError as exc:
+                return self._send_json({"ok": False, "error": str(exc)}, 400)
             return self._send_json(self._bridge.send_raw(cmd, delay=delay))
 
         if path == "/api/batch":
             cmds = body.get("cmds", [])
-            delay = float(body.get("delay", 0.06))
+            if not isinstance(cmds, list):
+                return self._send_json({"ok": False, "error": "cmds debe ser una lista"}, 400)
+            try:
+                delay = _parse_float_param(body.get("delay", 0.06), 0.06, min_val=0.0, max_val=5.0, name="delay")
+            except _BadRequestError as exc:
+                return self._send_json({"ok": False, "error": str(exc)}, 400)
             watch_ids = body.get("watch_ids")
             module_code = body.get("module_code")
             return self._send_json(
@@ -610,7 +713,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
         # --- Scanner UDS / Multi-Módulo ---
         if path == "/api/scanner/discover-ecus":
-            timeout_ms = int(body.get("timeout_ms", 400))
+            try:
+                timeout_ms = _parse_int_param(
+                    body.get("timeout_ms", 400), 400, min_val=50, max_val=5000, name="timeout_ms"
+                )
+            except _BadRequestError as exc:
+                return self._send_json({"ok": False, "error": str(exc)}, 400)
             scan_mode = str(body.get("scan_mode") or "powertrain_11bit")
             bus_protocol = body.get("bus_protocol")
             res = self._bridge.discover_ecus(
@@ -893,8 +1001,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
         parts = [unquote(p) for p in path.strip("/").split("/") if p]
         try:
             body = self._read_json()
-        except Exception:
-            return self._send_json({"ok": False, "error": "JSON inválido"}, 400)
+        except _PayloadTooLargeError as exc:
+            self.close_connection = True
+            return self._send_json({"ok": False, "error": str(exc)}, 413)
+        except Exception as exc:
+            return self._send_json({"ok": False, "error": str(exc) or "JSON inválido"}, 400)
 
         try:
             if len(parts) == 3 and parts[0] == "api" and parts[1] == "vehicles":

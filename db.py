@@ -6,6 +6,7 @@ Usa exclusivamente la biblioteca estándar de Python (`sqlite3`, `json`, `os`, `
 import json
 import os
 import sqlite3
+import tempfile
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -693,19 +694,43 @@ class StudioDB:
     def __init__(self, db_path=None):
         self.db_path = db_path or os.environ.get("OBD_DB_PATH") or DEFAULT_DB_PATH
         self._lock = threading.RLock()
+        self._local = threading.local()
         db_dir = os.path.dirname(os.path.abspath(self.db_path))
         if db_dir:
             os.makedirs(db_dir, exist_ok=True)
         self._init_schema()
 
-    @contextmanager
-    def _connect(self):
+    def _open_connection(self):
         conn = sqlite3.connect(self.db_path, timeout=10.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        return conn
+
+    @contextmanager
+    def connection_scope(self):
+        """Reutiliza una única conexión SQLite en el hilo actual (reentrante)."""
+        existing = getattr(self._local, "conn", None)
+        if existing is not None:
+            yield existing
+            return
+        conn = self._open_connection()
+        self._local.conn = conn
         try:
-            conn.execute("PRAGMA foreign_keys = ON;")
-            conn.execute("PRAGMA journal_mode = WAL;")
-            conn.execute("PRAGMA busy_timeout = 5000;")
+            with conn:
+                yield conn
+        finally:
+            self._local.conn = None
+            conn.close()
+
+    @contextmanager
+    def _connect(self):
+        scoped = getattr(self._local, "conn", None)
+        if scoped is not None:
+            yield scoped
+            return
+        conn = self._open_connection()
+        try:
             with conn:
                 yield conn
         finally:
@@ -714,6 +739,7 @@ class StudioDB:
     def _init_schema(self):
         with self._lock:
             with self._connect() as conn:
+                conn.execute("PRAGMA journal_mode = WAL;")
                 conn.executescript(_SCHEMA_SQL)
                 cols = {
                     row["name"]
@@ -2778,33 +2804,46 @@ class StudioDB:
                 return {"ok": True, "session_id": sid, "imported_count": len(rows_to_insert)}
 
     def export_catalog_json(self, output_path=None):
-        """Exporta los perfiles resueltos, descripciones NRC y DTC a un archivo JSON para la PWA."""
+        """Exporta de forma atómica los perfiles resueltos, descripciones NRC y DTC a un archivo JSON para la PWA."""
         out_path = output_path or DEFAULT_CATALOG_PATH
         out_dir = os.path.dirname(os.path.abspath(out_path))
         if out_dir:
             os.makedirs(out_dir, exist_ok=True)
 
-        vehicles = self.list_vehicles()
-        resolved_profiles = {}
-        for v in vehicles:
-            resolved_profiles[v["slug"]] = self.resolve_vehicle_profile(v["slug"])
-
-        nrc_str_map = {f"{k:02X}": desc for k, desc in NRC_DESCRIPTIONS.items()}
-
-        payload = {
-            "version": 1,
-            "generated_at": _utc_now(),
-            "active_vehicle_slug": self.get_active_vehicle_slug(),
-            "categories": CATEGORIES,
-            "bus_protocols": BUS_PROTOCOLS,
-            "dtc_descriptions": DTC_DESCRIPTIONS,
-            "nrc_descriptions": nrc_str_map,
-            "vehicles": resolved_profiles,
-        }
-
         with self._lock:
-            with open(out_path, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh, ensure_ascii=False, indent=2)
+            with self.connection_scope():
+                vehicles = self.list_vehicles()
+                resolved_profiles = {}
+                for v in vehicles:
+                    resolved_profiles[v["slug"]] = self.resolve_vehicle_profile(v["slug"])
+                active_slug = self.get_active_vehicle_slug()
+
+            nrc_str_map = {f"{k:02X}": desc for k, desc in NRC_DESCRIPTIONS.items()}
+
+            payload = {
+                "version": 1,
+                "generated_at": _utc_now(),
+                "active_vehicle_slug": active_slug,
+                "categories": CATEGORIES,
+                "bus_protocols": BUS_PROTOCOLS,
+                "dtc_descriptions": DTC_DESCRIPTIONS,
+                "nrc_descriptions": nrc_str_map,
+                "vehicles": resolved_profiles,
+            }
+
+            fd, tmp_path = tempfile.mkstemp(prefix=".catalog_", suffix=".tmp", dir=out_dir or ".")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh, ensure_ascii=False, indent=2)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp_path, out_path)
+            except Exception:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+                raise
         return out_path
 
 

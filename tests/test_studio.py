@@ -2543,6 +2543,86 @@ class TestUniversalizationBaseline(unittest.TestCase):
         good_clear = bridge.clear_dtcs()
         self.assertTrue(good_clear["ok"])
 
+    def test_t3_security_concurrency_and_sqlite_hardening(self):
+        # 1. Server validation & SSRF guard
+        from server import StudioHandler
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_t3 = StudioDB(db_path=os.path.join(tmp_dir, "t3.db"))
+            db_t3.seed_defaults(custom_views_path=os.path.join(tmp_dir, "views.json"))
+            br_t3 = OBDBridge(db=db_t3)
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+            srv.studio_db = db_t3
+            srv.studio_bridge = br_t3
+            srv.catalog_path = os.path.join(tmp_dir, "catalog.json")
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                base = f"http://127.0.0.1:{srv.server_address[1]}"
+                st, bad_qs = _http_json(f"{base}/api/sessions?limit=notanint")
+                self.assertEqual(st, 400)
+                self.assertFalse(bad_qs["ok"])
+
+                st, bad_port = _http_json(f"{base}/api/connect", method="POST", payload={"mode": "live", "ip": "192.168.0.10", "port": "bad"})
+                self.assertEqual(st, 400)
+                self.assertFalse(bad_port["ok"])
+
+                st, ssrf = _http_json(f"{base}/api/connect", method="POST", payload={"mode": "live", "ip": "8.8.8.8", "port": 35000})
+                self.assertEqual(st, 400)
+                self.assertFalse(ssrf["ok"])
+
+                # Oversized Content-Length rejected with 413
+                req = Request(
+                    f"{base}/api/raw",
+                    data=b"{}",
+                    method="POST",
+                    headers={
+                        "Content-Type": "application/json",
+                        "Content-Length": str(5 * 1024 * 1024),
+                        "Connection": "close",
+                    },
+                )
+                try:
+                    urlopen(req, timeout=3)
+                    self.fail("Expected HTTP 413 for oversized Content-Length")
+                except HTTPError as exc:
+                    self.assertEqual(exc.code, 413)
+                    exc.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+            # 2. OBDBridge status/telemetry must not deadlock/stall while _bus_lock is held
+            self.assertTrue(hasattr(br_t3, "_bus_lock"))
+            acquired = threading.Event()
+            release = threading.Event()
+
+            def hold_bus():
+                with br_t3._bus_lock:
+                    acquired.set()
+                    release.wait(2.0)
+
+            holder = threading.Thread(target=hold_bus, daemon=True)
+            holder.start()
+            self.assertTrue(acquired.wait(1.0))
+            t0 = time.time()
+            st_snap = br_t3.get_status()
+            tel_snap = br_t3.get_telemetry_snapshot()
+            elapsed = time.time() - t0
+            release.set()
+            holder.join(timeout=1.0)
+            self.assertLess(elapsed, 0.5)
+            self.assertEqual(st_snap["mode"], "disconnected")
+            self.assertIn("latest", tel_snap)
+
+            # 3. StudioDB connection_scope reuses single connection cleanly and atomic export works
+            with db_t3.connection_scope() as c1:
+                with db_t3.connection_scope() as c2:
+                    self.assertIs(c1, c2)
+            cat_out = db_t3.export_catalog_json(os.path.join(tmp_dir, "cat_atomic.json"))
+            with open(cat_out, "r", encoding="utf-8") as fh:
+                parsed_cat = json.load(fh)
+            self.assertIn("vehicles", parsed_cat)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,7 @@ Usage:
   Linux:   python3 obd2-wifi-bridge.py
 """
 
+import ipaddress
 import json
 import os
 import platform
@@ -19,6 +20,24 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
+
+MAX_JSON_BODY_BYTES = 1024 * 1024
+
+
+def _validate_connect_target(host, port):
+    host_str = str(host or "").strip()
+    if not host_str or len(host_str) > 253:
+        raise ValueError("Invalid adapter host/IP")
+    port_int = int(port)
+    if port_int < 1 or port_int > 65535:
+        raise ValueError("Invalid port (1..65535)")
+    low = host_str.lower()
+    if low == "localhost" or low.endswith(".local"):
+        return host_str, port_int
+    addr = ipaddress.ip_address(host_str)
+    if not (addr.is_private or addr.is_loopback or addr.is_link_local):
+        raise ValueError(f"Public IP '{host_str}' not allowed")
+    return host_str, port_int
 
 
 def get_wifi_status():
@@ -86,15 +105,31 @@ class ELMRelay:
         self.battery_voltage = None
 
     def _raw_cmd(self, cmd, delay=0.06):
-        if not self.sock:
+        sock = self.sock
+        if not sock:
             raise RuntimeError("Socket not connected")
-        self.sock.sendall((cmd + "\r").encode("ascii"))
+        if hasattr(sock, "setblocking"):
+            try:
+                sock.setblocking(False)
+                while True:
+                    junk = sock.recv(1024)
+                    if not junk:
+                        break
+            except Exception:
+                pass
+            finally:
+                try:
+                    sock.setblocking(True)
+                    sock.settimeout(2.5)
+                except Exception:
+                    pass
+        sock.sendall((cmd + "\r").encode("ascii"))
         time.sleep(delay)
         raw = b""
         deadline = time.time() + 2.5
         while time.time() < deadline:
             try:
-                chunk = self.sock.recv(1024)
+                chunk = sock.recv(1024)
                 if not chunk:
                     break
                 raw += chunk
@@ -197,6 +232,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def _body(self):
         n = int(self.headers.get("Content-Length", "0"))
+        if n < 0 or n > MAX_JSON_BODY_BYTES:
+            raise ValueError("Invalid or oversized payload")
         return json.loads(self.rfile.read(n).decode("utf-8")) if n > 0 else {}
 
     def do_GET(self):
@@ -218,20 +255,43 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        b = self._body()
+        try:
+            b = self._body()
+            if not isinstance(b, dict):
+                raise ValueError("JSON body must be an object")
+        except Exception as e:
+            return self._json({"ok": False, "error": str(e)}, 400)
         if path == "/api/wifi/connect":
-            ok, msg = connect_wifi(b.get("ssid", "V-LINK"))
+            ssid = str(b.get("ssid", "V-LINK") or "").strip()
+            if not ssid or len(ssid) > 64 or any(c in ssid for c in ("\r", "\n", "\0")):
+                return self._json({"ok": False, "error": "Invalid SSID"}, 400)
+            ok, msg = connect_wifi(ssid)
             return self._json({"ok": ok, "message": msg, "wifi": get_wifi_status()})
         if path == "/api/connect":
-            ok, msg = relay.connect(b.get("ip", "192.168.0.10"), b.get("port", 35000))
+            try:
+                ip, port = _validate_connect_target(b.get("ip", "192.168.0.10"), b.get("port", 35000))
+            except Exception as e:
+                return self._json({"ok": False, "error": str(e)}, 400)
+            ok, msg = relay.connect(ip, port)
             return self._json({"ok": ok, "message": msg, "obd": {"mode": relay.mode, "adapter_version": relay.adapter_version, "battery_voltage": relay.battery_voltage}})
         if path == "/api/disconnect":
             relay.disconnect()
             return self._json({"ok": True})
         if path == "/api/raw":
-            return self._json(relay.send_raw(b.get("cmd", ""), float(b.get("delay", 0.07))))
+            try:
+                delay = max(0.0, min(5.0, float(b.get("delay", 0.07))))
+            except (TypeError, ValueError):
+                return self._json({"ok": False, "error": "Invalid delay"}, 400)
+            return self._json(relay.send_raw(str(b.get("cmd", "")), delay))
         if path == "/api/batch":
-            return self._json(relay.send_batch(b.get("cmds", []), float(b.get("delay", 0.05))))
+            cmds = b.get("cmds", [])
+            if not isinstance(cmds, list):
+                return self._json({"ok": False, "error": "cmds must be a list"}, 400)
+            try:
+                delay = max(0.0, min(5.0, float(b.get("delay", 0.05))))
+            except (TypeError, ValueError):
+                return self._json({"ok": False, "error": "Invalid delay"}, 400)
+            return self._json(relay.send_batch(cmds, delay))
         return self._json({"ok": False, "error": "Not found"}, 404)
 
 

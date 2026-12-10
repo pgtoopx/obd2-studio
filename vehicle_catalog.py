@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import json
 import os
 import sqlite3
+import threading
 import zipfile
 
 DEFAULT_REFERENCE_DB_PATH = os.path.join(
@@ -131,17 +132,20 @@ class OfflineVehicleCatalog:
 
     def __init__(self, db_path=None):
         self.db_path = db_path or DEFAULT_REFERENCE_DB_PATH
+        self._lock = threading.RLock()
 
     @contextmanager
     def _connect(self):
-        conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        try:
-            with conn:
-                yield conn
-        finally:
-            conn.close()
+        with self._lock:
+            conn = sqlite3.connect(self.db_path, timeout=10.0, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON;")
+            conn.execute("PRAGMA busy_timeout = 5000;")
+            try:
+                with conn:
+                    yield conn
+            finally:
+                conn.close()
 
     def ensure_schema(self):
         """Create reference catalog tables if they do not exist."""

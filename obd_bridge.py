@@ -181,6 +181,8 @@ def connect_wifi_ssid(ssid="V-LINK"):
 class OBDBridge:
     def __init__(self, db=None):
         self.lock = threading.RLock()
+        self._bus_lock = threading.RLock()
+        self._log_lock = threading.RLock()
         self.db = db or get_db()
         self.mode = "disconnected"  # disconnected | live | demo | relay | replay
         self.ip = "192.168.0.10"
@@ -320,28 +322,31 @@ class OBDBridge:
             return True, f"Vehículo activo cambiado a {profile['name']}"
 
     def _raw_cmd(self, cmd, delay=0.05):
-        if not self.sock:
+        sock = self.sock
+        if not sock:
             raise RuntimeError("Socket OBD no conectado")
         try:
-            self.sock.setblocking(False)
+            sock.setblocking(False)
             while True:
-                junk = self.sock.recv(1024)
+                junk = sock.recv(1024)
                 if not junk:
                     break
         except Exception:
             pass
         finally:
-            if self.sock:
-                self.sock.setblocking(True)
-                self.sock.settimeout(2.5)
+            try:
+                sock.setblocking(True)
+                sock.settimeout(2.5)
+            except Exception:
+                pass
 
-        self.sock.sendall((cmd + "\r").encode("ascii"))
+        sock.sendall((cmd + "\r").encode("ascii"))
         time.sleep(delay)
         raw = b""
         deadline = time.time() + 2.5
         while time.time() < deadline:
             try:
-                chunk = self.sock.recv(1024)
+                chunk = sock.recv(1024)
                 if not chunk:
                     break
                 raw += chunk
@@ -860,8 +865,8 @@ class OBDBridge:
         replay_session_id=None,
         replay_readonly=True,
     ):
-        with self.lock:
-            self.disconnect()
+        self.disconnect()
+        with self._bus_lock, self.lock:
             if mode == "replay":
                 if replay_session_id is None:
                     return False, "Se requiere replay_session_id para mode='replay'"
@@ -1054,7 +1059,7 @@ class OBDBridge:
     def disconnect(self):
         self._stop_poller()
         self.stop_log()
-        with self.lock:
+        with self._bus_lock, self.lock:
             if self.sock:
                 try:
                     self.sock.close()
@@ -1090,19 +1095,23 @@ class OBDBridge:
 
     def _stop_poller(self):
         self._stop_event.set()
-        if self.sock:
+        with self.lock:
+            sock = self.sock
+            thread = self._thread
+        if sock:
             try:
-                self.sock.shutdown(socket.SHUT_RDWR)
+                sock.shutdown(socket.SHUT_RDWR)
             except Exception:
                 pass
             try:
-                self.sock.close()
+                sock.close()
             except Exception:
                 pass
+        if thread and thread.is_alive():
+            thread.join(timeout=1.5)
+        with self._bus_lock, self.lock:
             self.sock = None
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=1.5)
-        self._thread = None
+            self._thread = None
 
     def set_watch_ids(self, ids):
         with self.lock:
@@ -1190,7 +1199,7 @@ class OBDBridge:
 
                 if has_bus_cmds:
                     if mod_code != "ECM" and mod_def:
-                        with self.lock:
+                        with self._bus_lock:
                             if self._stop_event.is_set() or not self.sock:
                                 break
                             for sc in build_module_switch_cmds(mod_def):
@@ -1199,14 +1208,14 @@ class OBDBridge:
                                 )
                         switched_mod = mod_def
                     elif mod_code == "ECM" and switched_mod is not None:
-                        with self.lock:
+                        with self._bus_lock:
                             self._restore_functional_bus(switched_mod)
                         switched_mod = None
 
                 for pid, items in pid_groups.items():
-                    if self._stop_event.is_set() or not self.sock:
+                    if self._stop_event.is_set():
                         break
-                    with self.lock:
+                    with self._bus_lock:
                         if not self.sock:
                             break
                         raw, _ = self._transact_logged(
@@ -1229,9 +1238,10 @@ class OBDBridge:
                                     "raw_hex": raw_hex,
                                 })
         finally:
-            if switched_mod is not None and self.sock:
-                with self.lock:
-                    self._restore_functional_bus(switched_mod)
+            if switched_mod is not None:
+                with self._bus_lock:
+                    if self.sock:
+                        self._restore_functional_bus(switched_mod)
 
         if self.active_session_id and samples_batch:
             try:
@@ -1420,20 +1430,23 @@ class OBDBridge:
                     current_mode = self.mode
 
                 if current_mode == "live":
-                    self._poll_once_live(targets)
+                    with self._bus_lock:
+                        self._poll_once_live(targets)
                 elif current_mode == "demo":
-                    with self.lock:
+                    with self._bus_lock, self.lock:
                         self._poll_once_demo(targets)
                 elif current_mode == "replay":
-                    with self.lock:
+                    with self._bus_lock, self.lock:
                         self._poll_once_replay(targets)
                 else:
                     break
 
-                self.last_poll_ms = round((time.time() - t0) * 1000)
-                self.poll_count += 1
+                with self.lock:
+                    self.last_poll_ms = round((time.time() - t0) * 1000)
+                    self.poll_count += 1
+                    is_logging = self.logging
 
-                if self.logging:
+                if is_logging:
                     self._write_log_row()
 
             except Exception as e:
@@ -1446,7 +1459,7 @@ class OBDBridge:
 
     def scan_all_sensors(self):
         """Realiza un barrido único de TODOS los sensores soportados."""
-        with self.lock:
+        with self._bus_lock, self.lock:
             if self.mode == "disconnected":
                 return False, "No hay conexión activa"
             targets = list(self.supported_ids)
@@ -1460,7 +1473,7 @@ class OBDBridge:
 
     def read_dtcs_and_freeze_frame(self):
         """Lee estado MIL, monitores de disponibilidad, DTCs (03, 07, 0A) y Freeze Frame (02)."""
-        with self.lock:
+        with self._bus_lock:
             if self.mode == "disconnected":
                 return {"ok": False, "error": "Desconectado"}
 
@@ -1629,7 +1642,7 @@ class OBDBridge:
 
     def clear_dtcs(self, force=False):
         """Ejecuta borrado Modo 04 verificando regla KOEO (motor apagado, contacto ON)."""
-        with self.lock:
+        with self._bus_lock:
             if self.mode == "disconnected":
                 return {"ok": False, "error": "No hay conexión activa"}
             if self.mode == "replay":
@@ -1708,44 +1721,53 @@ class OBDBridge:
 
     def start_log(self):
         with self.lock:
+            safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", (self.vehicle_slug or "generic")).strip("_") or "generic"
+            supported = list(self.supported_ids or [])
+        with self._log_lock:
             if self.logging:
                 return self.log_path
             os.makedirs(LOGS_DIR, exist_ok=True)
-            safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", (self.vehicle_slug or "generic")).strip("_") or "generic"
             fname = f"obd_log_{safe_slug}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
-            self.log_path = os.path.join(LOGS_DIR, fname)
-            self._log_file = open(self.log_path, "w", newline="", encoding="utf-8")
-            sup_set = set(self.supported_ids or [])
+            log_path = os.path.join(LOGS_DIR, fname)
+            log_file = open(log_path, "w", newline="", encoding="utf-8")
+            sup_set = set(supported)
             headers = []
             seen = set()
             for s in ALL_SAE_CATALOG:
                 if s["id"] in sup_set and s["id"] not in seen:
                     headers.append(s["id"])
                     seen.add(s["id"])
-            for sid in (self.supported_ids or []):
+            for sid in supported:
                 if sid not in seen:
                     headers.append(sid)
                     seen.add(sid)
             self._log_headers = ["Timestamp"] + headers
-            self._log_writer = csv.DictWriter(self._log_file, fieldnames=self._log_headers)
+            self._log_writer = csv.DictWriter(log_file, fieldnames=self._log_headers)
             self._log_writer.writeheader()
-            self._log_file.flush()
-            self.logging = True
-            return self.log_path
+            log_file.flush()
+            self._log_file = log_file
+            with self.lock:
+                self.log_path = log_path
+                self.logging = True
+            return log_path
 
     def _write_log_row(self):
-        if not self.logging or not self._log_writer:
-            return
-        row = {"Timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]}
-        for h in self._log_headers[1:]:
-            entry = self.latest.get(h)
-            row[h] = entry["value"] if entry else ""
-        self._log_writer.writerow(row)
-        self._log_file.flush()
+        with self.lock:
+            latest_snap = dict(self.latest)
+        with self._log_lock:
+            if not self.logging or not self._log_writer or not self._log_file:
+                return
+            row = {"Timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]}
+            for h in self._log_headers[1:]:
+                entry = latest_snap.get(h)
+                row[h] = entry["value"] if entry else ""
+            self._log_writer.writerow(row)
+            self._log_file.flush()
 
     def stop_log(self):
-        with self.lock:
-            self.logging = False
+        with self._log_lock:
+            with self.lock:
+                self.logging = False
             if self._log_file:
                 try:
                     self._log_file.close()
@@ -1786,7 +1808,7 @@ class OBDBridge:
             }
 
     def send_raw(self, cmd, delay=0.08):
-        with self.lock:
+        with self._bus_lock:
             if not self._is_connected():
                 return {"ok": False, "error": "Adaptador no conectado", "raw": ""}
             try:
@@ -1813,7 +1835,7 @@ class OBDBridge:
 
     def read_raw(self):
         """Lee última trama o estado crudo disponible en modo demo o live."""
-        with self.lock:
+        with self._bus_lock:
             if self.mode == "disconnected":
                 return {"ok": False, "error": "Adaptador no conectado", "raw": ""}
             if self.mode == "demo":
@@ -1822,7 +1844,7 @@ class OBDBridge:
             return self.send_raw("ATRV", delay=0.05)
 
     def send_batch(self, cmds, delay=0.06, watch_ids=None, module_code=None):
-        with self.lock:
+        with self._bus_lock:
             if not self._is_connected():
                 return {"ok": False, "error": "Adaptador no conectado", "results": {}}
             results = {}
@@ -1900,7 +1922,7 @@ class OBDBridge:
 
     def discover_ecus(self, scan_mode="powertrain_11bit", bus_protocol=None, timeout_ms=400):
         """Ejecuta descubrimiento seguro de módulos (solo lectura) y persiste nuevos módulos en SQLite."""
-        with self.lock:
+        with self._bus_lock:
             if not self._is_connected():
                 return {"ok": False, "error": "Adaptador no conectado", "ecus": [], "raw_logs": []}
 
@@ -1976,7 +1998,7 @@ class OBDBridge:
         Ejecuta una función diagnóstica del catálogo del vehículo o una lista explícita de comandos,
         cambiando al módulo CAN correspondiente y decodificando respuestas UDS / OBD-II.
         """
-        with self.lock:
+        with self._bus_lock:
             if not self._is_connected():
                 return {"ok": False, "error": "Adaptador no conectado"}
 
@@ -2142,7 +2164,7 @@ class OBDBridge:
         Historial post-borrado (0121, 0130, 0131, 014D, 014E), Modo 06 (0600/06xx) y Modo 09 (0906/0908),
         registrando todas las transacciones crudas en SQLite.
         """
-        with self.lock:
+        with self._bus_lock:
             if not self._is_connected():
                 return {"ok": False, "error": "Adaptador no conectado"}
 
@@ -2276,7 +2298,7 @@ class OBDBridge:
 
     def read_ecu_ident_sheet(self, module_code=None, did_list=None, session_cmd=None, vehicle_slug=None):
         """Lee la Ficha completa de Identificación ISO 14229 (F180..F19E) del módulo indicado."""
-        with self.lock:
+        with self._bus_lock:
             if not self._is_connected():
                 return {"ok": False, "error": "Adaptador no conectado"}
 
@@ -2312,7 +2334,7 @@ class OBDBridge:
 
     def read_module_dtcs(self, module_code=None, include_details=True, vehicle_slug=None):
         """Lee DTCs UDS de un módulo (19 02 AF) y opcionalmente Snapshot (19 04) + Extended Data (19 06)."""
-        with self.lock:
+        with self._bus_lock:
             if not self._is_connected():
                 return {"ok": False, "error": "Adaptador no conectado"}
 
@@ -2458,7 +2480,7 @@ class OBDBridge:
 
     def clear_module_dtcs(self, module_code=None, force=False, vehicle_slug=None):
         """Ejecuta borrado UDS `14 FF FF FF` en un módulo específico, aplicando guardia KOEO (010C RPM == 0)."""
-        with self.lock:
+        with self._bus_lock:
             if not self._is_connected():
                 return {"ok": False, "error": "Adaptador no conectado"}
             if self.mode == "replay":
@@ -2573,7 +2595,7 @@ class OBDBridge:
         vehicle_slug=None,
     ):
         """Ejecuta barrido controlado read-only `22 xxxx` y opcionalmente guarda hits en SQLite."""
-        with self.lock:
+        with self._bus_lock:
             if not self._is_connected():
                 return {"ok": False, "error": "Adaptador no conectado", "hits": [], "nrc_responses": []}
 
@@ -2622,7 +2644,7 @@ class OBDBridge:
         Lee VIN (`0902` / `22F190`), Fuel Type (`0151`) y tipo de encendido (`0101`),
         resuelve el mejor perfil de vehículo y opcionalmente lo activa en SQLite.
         """
-        with self.lock:
+        with self._bus_lock:
             if not self._is_connected():
                 return {"ok": False, "error": "Adaptador no conectado"}
 
