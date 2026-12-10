@@ -2623,6 +2623,66 @@ class TestUniversalizationBaseline(unittest.TestCase):
                 parsed_cat = json.load(fh)
             self.assertIn("vehicles", parsed_cat)
 
+    def test_t4_modularization_no_circular_import_and_test_decode_endpoint(self):
+        import subprocess
+        import sys
+        import protocol_frames
+        import seed_data
+        import release_checker
+        from server import StudioHandler
+
+        self.assertIn("ATSP6", protocol_frames.BUS_PROTOCOLS)
+        self.assertGreaterEqual(len(seed_data._EXTRA_SAE_SIGNALS_SEED), 10)
+        self.assertEqual(release_checker._parse_release_body_metadata("versionCode: 42")["versionCode"], 42)
+        self.assertEqual(StudioDB._infer_bus_protocol("kwp2000_iso14230", "10"), "ATSP5")
+        self.assertEqual(StudioDB._infer_bus_protocol("uds_iso14229", "18DA10F1", 250), "ATSP9")
+
+        # Verify pid_catalog -> protocol_engine and protocol_engine -> pid_catalog both work cleanly
+        proc = subprocess.run(
+            [sys.executable, "-c", "import pid_catalog, protocol_engine; assert pid_catalog.extract_data_bytes('7E8 03 41 05 7B', '41', '05') == ['7B']"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_t4 = StudioDB(db_path=os.path.join(tmp_dir, "t4.db"))
+            db_t4.seed_defaults(custom_views_path=os.path.join(tmp_dir, "views.json"))
+            br_t4 = OBDBridge(db=db_t4)
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+            srv.studio_db = db_t4
+            srv.studio_bridge = br_t4
+            srv.catalog_path = os.path.join(tmp_dir, "catalog.json")
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                base = f"http://127.0.0.1:{srv.server_address[1]}"
+                st, ok_dec = _http_json(
+                    f"{base}/api/signals/test-decode",
+                    method="POST",
+                    payload={"signal_key": "0105", "raw": "7E8 03 41 05 7B"},
+                )
+                self.assertEqual(st, 200)
+                self.assertTrue(ok_dec["ok"])
+                self.assertEqual(ok_dec["value"], 83)
+
+                st, nrc_dec = _http_json(
+                    f"{base}/api/signals/test-decode",
+                    method="POST",
+                    payload={"signal": {"command": "22F190", "response_prefix": "62F190", "bix": 0, "bit_len": 8}, "raw": "7E8 03 7F 22 31"},
+                )
+                self.assertEqual(st, 200)
+                self.assertFalse(nrc_dec["ok"])
+                self.assertEqual(nrc_dec["nrc"]["nrc"], "31")
+
+                st, bad_dec = _http_json(f"{base}/api/signals/test-decode", method="POST", payload={})
+                self.assertEqual(st, 400)
+                self.assertFalse(bad_dec["ok"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

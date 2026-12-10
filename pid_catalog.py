@@ -1049,14 +1049,11 @@ def extract_data_bytes(raw_str, expected_mode, expected_pid_hex):
     p = expected_pid_hex.upper()
 
     # Intentar primero parseo ISO-TP / ATH1 / ATH0 indexado para eliminar headers CAN, PCI (2N) y padding
-    try:
-        from protocol_engine import extract_response_payload
+    from protocol_frames import extract_response_payload
 
-        data_bytes, _, _ = extract_response_payload(raw_str, f"{m}{p}")
-        if data_bytes:
-            return data_bytes
-    except ImportError:
-        pass
+    data_bytes, _, _ = extract_response_payload(raw_str, f"{m}{p}")
+    if data_bytes:
+        return data_bytes
 
     upper_raw = raw_str.upper()
     if any(err in upper_raw for err in ("NO DATA", "ERROR", "UNABLE", "STOPPED")):

@@ -1,0 +1,432 @@
+"""Pure ELM327 / ISO-TP / KWP2000 frame parser and bus protocol metadata (zero catalog dependencies)."""
+
+import re
+
+NRC_DESCRIPTIONS = {
+    0x10: "Rechazo general del servicio (General Reject)",
+    0x11: "Servicio no soportado por el módulo (Service Not Supported)",
+    0x12: "Subfunción no soportada (Sub-Function Not Supported)",
+    0x13: "Longitud de mensaje incorrecta o formato inválido (Incorrect Message Length)",
+    0x14: "Respuesta demasiado larga (Response Too Long)",
+    0x21: "Módulo ocupado, reintentar solicitud (Busy Repeat Request)",
+    0x22: "Condiciones no correctas para ejecutar el servicio (Conditions Not Correct)",
+    0x24: "Error de secuencia de solicitud (Request Sequence Error)",
+    0x25: "Sin respuesta de componente de subred (No Response From Subnet Component)",
+    0x26: "Falla impide la ejecución de la acción solicitada",
+    0x31: "Solicitud fuera de rango — DID o parámetro no soportado (Request Out Of Range)",
+    0x33: "Acceso de seguridad denegado (Security Access Denied)",
+    0x35: "Llave de seguridad inválida (Invalid Key)",
+    0x36: "Cantidad máxima de intentos de seguridad excedida",
+    0x37: "Tiempo de retardo de seguridad aún no expirado",
+    0x70: "Carga o descarga no aceptada (Upload Download Not Accepted)",
+    0x71: "Transferencia de datos suspendida (Transfer Data Suspended)",
+    0x72: "Falla general de programación (General Programming Failure)",
+    0x73: "Contador de secuencia de bloque incorrecto",
+    0x78: "Solicitud recibida correctamente — respuesta pendiente (Response Pending)",
+    0x7E: "Subfunción no soportada en la sesión de diagnóstico activa",
+    0x7F: "Servicio no soportado en la sesión de diagnóstico activa",
+}
+
+_ELM_IGNORE_LINES = {
+    "OK",
+    "SEARCHING...",
+    "BUS INIT...",
+    "BUS INIT: ...OK",
+    "ACT ALERT",
+    "LV RESET",
+}
+
+_ELM_ERROR_MARKERS = (
+    "NO DATA",
+    "UNABLE TO CONNECT",
+    "CAN ERROR",
+    "BUS INIT: ERROR",
+    "BUS ERROR",
+    "DATA ERROR",
+    "BUFFER FULL",
+    "STOPPED",
+    "?",
+)
+
+_HEX_PAIR_RE = re.compile(r"^[0-9A-Fa-f]{2}$")
+_CAN_ID_RE = re.compile(r"^(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{8})$")
+_INDEXED_LINE_RE = re.compile(r"^([0-9A-Fa-f]+):\s*(.*)$")
+
+BUS_PROTOCOLS = {
+    "ATSP0": {
+        "code": "ATSP0",
+        "name": "Auto (Detección Automática ELM327)",
+        "family": "auto",
+        "can_bits": None,
+        "baud_kbps": None,
+        "protocol": "obd2_j1979",
+    },
+    "ATSP3": {
+        "code": "ATSP3",
+        "name": "ISO 9141-2 (5 baud init, 10.4 kbps)",
+        "family": "iso9141",
+        "can_bits": None,
+        "baud_kbps": 10.4,
+        "protocol": "kwp2000_iso14230",
+    },
+    "ATSP4": {
+        "code": "ATSP4",
+        "name": "ISO 14230-4 KWP2000 (5 baud init, 10.4 kbps)",
+        "family": "kwp2000",
+        "can_bits": None,
+        "baud_kbps": 10.4,
+        "protocol": "kwp2000_iso14230",
+    },
+    "ATSP5": {
+        "code": "ATSP5",
+        "name": "ISO 14230-4 KWP2000 (Fast init, 10.4 kbps)",
+        "family": "kwp2000",
+        "can_bits": None,
+        "baud_kbps": 10.4,
+        "protocol": "kwp2000_iso14230",
+    },
+    "ATSP6": {
+        "code": "ATSP6",
+        "name": "ISO 15765-4 CAN (11-bit, 500 kbps)",
+        "family": "can_11bit",
+        "can_bits": 11,
+        "baud_kbps": 500,
+        "protocol": "uds_iso14229",
+    },
+    "ATSP7": {
+        "code": "ATSP7",
+        "name": "ISO 15765-4 CAN (29-bit, 500 kbps)",
+        "family": "can_29bit",
+        "can_bits": 29,
+        "baud_kbps": 500,
+        "protocol": "uds_iso14229",
+    },
+    "ATSP8": {
+        "code": "ATSP8",
+        "name": "ISO 15765-4 CAN (11-bit, 250 kbps)",
+        "family": "can_11bit",
+        "can_bits": 11,
+        "baud_kbps": 250,
+        "protocol": "uds_iso14229",
+    },
+    "ATSP9": {
+        "code": "ATSP9",
+        "name": "ISO 15765-4 CAN (29-bit, 250 kbps)",
+        "family": "can_29bit",
+        "can_bits": 29,
+        "baud_kbps": 250,
+        "protocol": "uds_iso14229",
+    },
+}
+
+
+def describe_nrc(nrc):
+    """Devuelve descripción técnica legible para un código NRC ISO 14229."""
+    nrc_int = int(nrc, 16) if isinstance(nrc, str) else int(nrc)
+    return NRC_DESCRIPTIONS.get(
+        nrc_int,
+        f"Código de respuesta negativa UDS desconocido (0x{nrc_int:02X})",
+    )
+
+
+def _is_hex_byte(token):
+    return bool(_HEX_PAIR_RE.match(token))
+
+
+def _is_can_id(token):
+    return bool(_CAN_ID_RE.match(token))
+
+
+def _finalize_payload(rx_id, payload_hex, isotp_valid, frame_count, raw_frames):
+    payload_upper = [b.upper() for b in payload_hex]
+    payload_bytes = bytes(int(b, 16) for b in payload_upper)
+    sid = payload_upper[0] if payload_upper else None
+    is_negative = len(payload_upper) >= 3 and payload_upper[0] == "7F"
+    nrc_info = None
+    if is_negative:
+        nrc_hex = payload_upper[2]
+        nrc_info = {
+            "request_sid": payload_upper[1],
+            "nrc": nrc_hex,
+            "nrc_int": int(nrc_hex, 16),
+            "description": describe_nrc(nrc_hex),
+        }
+    return {
+        "rx_id": rx_id,
+        "payload": payload_upper,
+        "payload_bytes": payload_bytes,
+        "sid": sid,
+        "is_negative": is_negative,
+        "nrc": nrc_info,
+        "isotp_valid": isotp_valid,
+        "frame_count": frame_count,
+        "raw_frames": raw_frames,
+    }
+
+
+def _split_lines_or_flat_frames(raw_text):
+    """
+    Divide texto ELM327 en líneas lógicas de trama.
+    Soporta saltos de línea reales (\\r / \\n) y también salidas previamente aplanadas con espacios.
+    """
+    cleaned = raw_text.replace("\r\n", "\n").replace("\r", "\n").replace(">", "")
+    raw_lines = [ln.strip() for ln in cleaned.split("\n") if ln.strip()]
+
+    expanded = []
+    for ln in raw_lines:
+        upper = ln.upper()
+        if upper in _ELM_IGNORE_LINES or any(err == upper or err in upper for err in _ELM_ERROR_MARKERS):
+            expanded.append(ln)
+            continue
+        if ":" in ln:
+            expanded.append(ln)
+            continue
+        tokens = ln.split()
+        can_positions = [idx for idx, tok in enumerate(tokens) if _is_can_id(tok)]
+        if len(can_positions) > 1 and can_positions[0] == 0:
+            for pos_idx, start in enumerate(can_positions):
+                end = can_positions[pos_idx + 1] if pos_idx + 1 < len(can_positions) else len(tokens)
+                expanded.append(" ".join(tokens[start:end]))
+        else:
+            expanded.append(ln)
+    return expanded
+
+
+def parse_elm_frames(raw_text):
+    """
+    Parsea respuestas ELM327 con encabezados CAN (ATH1: 11-bit y 29-bit) o sin ellos (ATH0 / líneas '0:').
+    Agrupa por `rx_id`, reensambla tramas ISO-TP simples y multiframe (SF/FF/CF),
+    y extrae respuestas negativas UDS (`7F <SID> <NRC>`).
+    """
+    result = {
+        "frames": [],
+        "by_rx_id": {},
+        "negative_responses": [],
+        "errors": [],
+    }
+    if not raw_text or not isinstance(raw_text, str):
+        return result
+
+    lines = _split_lines_or_flat_frames(raw_text)
+    isotp_state = {}
+    indexed_chunks = []
+    indexed_expected_len = None
+
+    def flush_indexed():
+        nonlocal indexed_chunks, indexed_expected_len
+        if not indexed_chunks:
+            return
+        flat = []
+        for chunk in indexed_chunks:
+            flat.extend(chunk)
+        valid = True
+        if indexed_expected_len is not None:
+            if len(flat) < indexed_expected_len:
+                valid = False
+            else:
+                flat = flat[:indexed_expected_len]
+        frame_obj = _finalize_payload(
+            rx_id="DEFAULT",
+            payload_hex=flat,
+            isotp_valid=valid,
+            frame_count=len(indexed_chunks),
+            raw_frames=[],
+        )
+        result["frames"].append(frame_obj)
+        result["by_rx_id"]["DEFAULT"] = frame_obj
+        if frame_obj["is_negative"]:
+            result["negative_responses"].append({"rx_id": "DEFAULT", **frame_obj["nrc"]})
+        indexed_chunks = []
+        indexed_expected_len = None
+
+    def commit_isotp(rx_id, state):
+        payload = state["buffer"]
+        expected = state["expected_len"]
+        valid = state["valid"] and (len(payload) >= expected)
+        final_bytes = payload[:expected] if expected is not None else payload
+        frame_obj = _finalize_payload(
+            rx_id=rx_id,
+            payload_hex=final_bytes,
+            isotp_valid=valid,
+            frame_count=state["frame_count"],
+            raw_frames=state["raw_frames"],
+        )
+        result["frames"].append(frame_obj)
+        result["by_rx_id"][rx_id] = frame_obj
+        if frame_obj["is_negative"]:
+            result["negative_responses"].append({"rx_id": rx_id, **frame_obj["nrc"]})
+
+    for ln in lines:
+        upper = ln.strip().upper()
+        if not upper or upper in _ELM_IGNORE_LINES:
+            continue
+
+        matched_err = None
+        for marker in _ELM_ERROR_MARKERS:
+            if upper == marker or upper.startswith(marker):
+                matched_err = upper
+                break
+        if matched_err:
+            result["errors"].append(matched_err)
+            continue
+
+        m_idx = _INDEXED_LINE_RE.match(upper)
+        if m_idx:
+            rest_tokens = [t for t in m_idx.group(2).split() if _is_hex_byte(t)]
+            if rest_tokens:
+                indexed_chunks.append(rest_tokens)
+            continue
+
+        tokens = upper.split()
+        if len(tokens) == 1 and _is_can_id(tokens[0]) and len(tokens[0]) == 3:
+            try:
+                indexed_expected_len = int(tokens[0], 16)
+                continue
+            except ValueError:
+                pass
+
+        if len(tokens) >= 2 and _is_can_id(tokens[0]) and all(_is_hex_byte(t) for t in tokens[1:]):
+            flush_indexed()
+            rx_id = tokens[0]
+            frame_bytes = tokens[1:]
+            pci = int(frame_bytes[0], 16)
+            pci_type = (pci & 0xF0) >> 4
+
+            if pci_type == 0:
+                sf_len = pci & 0x0F
+                if sf_len == 0 and len(frame_bytes) >= 2:
+                    sf_len = int(frame_bytes[1], 16)
+                    data_slice = frame_bytes[2:]
+                else:
+                    data_slice = frame_bytes[1:]
+                valid = sf_len > 0 and len(data_slice) >= sf_len
+                payload = data_slice[:sf_len] if sf_len > 0 else data_slice
+                frame_obj = _finalize_payload(
+                    rx_id=rx_id,
+                    payload_hex=payload,
+                    isotp_valid=valid,
+                    frame_count=1,
+                    raw_frames=[ln],
+                )
+                result["frames"].append(frame_obj)
+                result["by_rx_id"][rx_id] = frame_obj
+                if frame_obj["is_negative"]:
+                    result["negative_responses"].append({"rx_id": rx_id, **frame_obj["nrc"]})
+
+            elif pci_type == 1:
+                if len(frame_bytes) < 2:
+                    continue
+                total_len = ((pci & 0x0F) << 8) | int(frame_bytes[1], 16)
+                if rx_id in isotp_state:
+                    commit_isotp(rx_id, isotp_state.pop(rx_id))
+                first_data = frame_bytes[2:]
+                isotp_state[rx_id] = {
+                    "expected_len": total_len,
+                    "buffer": list(first_data),
+                    "next_seq": 1,
+                    "valid": total_len > 0,
+                    "frame_count": 1,
+                    "raw_frames": [ln],
+                }
+                if len(isotp_state[rx_id]["buffer"]) >= total_len:
+                    commit_isotp(rx_id, isotp_state.pop(rx_id))
+
+            elif pci_type == 2:
+                seq = pci & 0x0F
+                state = isotp_state.get(rx_id)
+                if state is None:
+                    frame_obj = _finalize_payload(
+                        rx_id=rx_id,
+                        payload_hex=frame_bytes[1:],
+                        isotp_valid=False,
+                        frame_count=1,
+                        raw_frames=[ln],
+                    )
+                    result["frames"].append(frame_obj)
+                    result["by_rx_id"][rx_id] = frame_obj
+                    continue
+                if seq != state["next_seq"]:
+                    state["valid"] = False
+                state["next_seq"] = (seq + 1) & 0x0F
+                state["buffer"].extend(frame_bytes[1:])
+                state["frame_count"] += 1
+                state["raw_frames"].append(ln)
+                if len(state["buffer"]) >= state["expected_len"]:
+                    commit_isotp(rx_id, isotp_state.pop(rx_id))
+
+            elif pci_type == 3:
+                continue
+
+            else:
+                frame_obj = _finalize_payload(
+                    rx_id=rx_id,
+                    payload_hex=frame_bytes,
+                    isotp_valid=False,
+                    frame_count=1,
+                    raw_frames=[ln],
+                )
+                result["frames"].append(frame_obj)
+                result["by_rx_id"][rx_id] = frame_obj
+            continue
+
+        hex_only = [t.upper() for t in tokens if _is_hex_byte(t)]
+        if hex_only:
+            flush_indexed()
+            frame_rx_id = "DEFAULT"
+            frame_payload = hex_only
+            if len(hex_only) >= 5:
+                b0 = int(hex_only[0], 16)
+                b1 = hex_only[1]
+                kwp_len = b0 & 0x3F
+                if (b0 & 0xC0) in (0x80, 0xC0) and b1 == "F1":
+                    if kwp_len > 0 and len(hex_only) == kwp_len + 4:
+                        frame_rx_id = hex_only[2]
+                        frame_payload = hex_only[3:-1]
+                    elif kwp_len == 0 and len(hex_only) >= 6 and len(hex_only) == int(hex_only[3], 16) + 5:
+                        frame_rx_id = hex_only[2]
+                        frame_payload = hex_only[4:-1]
+                elif b0 == 0x48 and b1 == "6B":
+                    frame_rx_id = hex_only[2]
+                    frame_payload = hex_only[3:-1]
+            frame_obj = _finalize_payload(
+                rx_id=frame_rx_id,
+                payload_hex=frame_payload,
+                isotp_valid=True,
+                frame_count=1,
+                raw_frames=[ln],
+            )
+            result["frames"].append(frame_obj)
+            result["by_rx_id"][frame_rx_id] = frame_obj
+            if frame_obj["is_negative"]:
+                result["negative_responses"].append({"rx_id": frame_rx_id, **frame_obj["nrc"]})
+
+    flush_indexed()
+    for rx_id, state in list(isotp_state.items()):
+        commit_isotp(rx_id, state)
+
+    return result
+
+
+def extract_response_payload(raw_text, expected_prefix_hex=None):
+    """
+    Extrae bytes útiles de una respuesta ELM327 usando `parse_elm_frames`.
+    Si `expected_prefix_hex` (ej. '4105', '62F190') coincide al inicio del payload,
+    devuelve los bytes posteriores al prefijo junto al frame y posible error NRC.
+    """
+    parsed = parse_elm_frames(raw_text)
+    prefix_bytes = []
+    if expected_prefix_hex:
+        clean_p = expected_prefix_hex.replace(" ", "").upper()
+        prefix_bytes = [clean_p[i : i + 2] for i in range(0, len(clean_p), 2)]
+
+    for frame in parsed["frames"]:
+        if frame["is_negative"]:
+            continue
+        payload = frame["payload"]
+        if not prefix_bytes:
+            return payload, frame, parsed
+        if len(payload) >= len(prefix_bytes) and payload[: len(prefix_bytes)] == prefix_bytes:
+            return payload[len(prefix_bytes) :], frame, parsed
+
+    first_nrc = parsed["negative_responses"][0] if parsed["negative_responses"] else None
+    return [], first_nrc, parsed
