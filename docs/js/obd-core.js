@@ -1761,6 +1761,9 @@
     initialized: false,
 
     _apiPrefix() {
+      if (!this.baseUrl && typeof window !== "undefined" && typeof window.getApiPrefix === "function") {
+        return window.getApiPrefix();
+      }
       if (!this.baseUrl) return "";
       if (typeof window !== "undefined" && window.location && window.location.origin && window.location.origin.startsWith(this.baseUrl)) {
         return "";
@@ -3294,6 +3297,37 @@
     return bestPat;
   }
 
+  const WMI_EXACT = {
+    "1FA": "Ford", "1FB": "Ford", "1FC": "Ford", "1FD": "Ford", "1FM": "Ford", "1FT": "Ford", "1F1": "Ford", "1F6": "Ford", "3FA": "Ford",
+    "1G1": "Chevrolet", "1GC": "Chevrolet", "1GT": "GMC",
+    "1HG": "Honda", "2HG": "Honda", "5J6": "Honda", "JHM": "Honda",
+    "1N4": "Nissan", "1N6": "Nissan", "3N1": "Nissan", "JN1": "Nissan", "JN8": "Nissan",
+    "5NP": "Hyundai", "KM8": "Hyundai", "KMH": "Hyundai",
+    "KNA": "Kia", "KND": "Kia", "5XX": "Kia",
+    "KPA": "SsangYong", "KPT": "SsangYong",
+    "9BW": "Volkswagen", "WVW": "Volkswagen", "WV1": "Volkswagen", "WV2": "Volkswagen", "3VW": "Volkswagen",
+    "WAU": "Audi", "WBA": "BMW", "WBS": "BMW", "WBY": "BMW",
+    "WDB": "Mercedes-Benz", "WDD": "Mercedes-Benz", "WDC": "Mercedes-Benz",
+    "8AD": "Peugeot", "VF3": "Peugeot", "8AE": "Peugeot",
+    "VF1": "Renault", "93Y": "Renault", "VF7": "Citroen",
+    "ZFA": "Fiat", "9BD": "Fiat", "9BG": "Chevrolet", "8AG": "Chevrolet",
+    "YV1": "Volvo", "JF1": "Subaru", "JF2": "Subaru", "JM1": "Mazda", "JM3": "Mazda",
+    "5YJ": "Tesla", "7SA": "Tesla",
+  };
+  const WMI_PREFIX2 = {
+    JT: "Toyota", "2T": "Toyota", "4T": "Toyota", "5T": "Toyota", "8A": "Toyota",
+    "9B": "Volkswagen",
+  };
+
+  function lookupWmiOffline(vin) {
+    const cleaned = String(vin || "").trim().toUpperCase();
+    if (cleaned.length < 3) return null;
+    const wmi = cleaned.slice(0, 3);
+    const make = WMI_EXACT[wmi] || WMI_PREFIX2[wmi.slice(0, 2)] || null;
+    if (!make) return null;
+    return { wmi, make };
+  }
+
   function matchVehicleProfile(profiles, optsOrVin = {}, fuelTypeCodeArg = null, ignitionTypeArg = null, supportedPidsArg = null) {
     const opts = (optsOrVin && typeof optsOrVin === "object" && !Array.isArray(optsOrVin))
       ? optsOrVin
@@ -3418,6 +3452,7 @@
     decodeMode06Results,
     decodeMode09Cvn,
     decodeMode09Ipt,
+    lookupWmiOffline,
     matchVehicleProfile,
     ProfileStore,
   };

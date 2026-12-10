@@ -139,7 +139,7 @@ const DEFAULT_APP_SETTINGS = {
   alertOnDpfRegen: true,
   pollIntervalMs: 450,
   demoPollIntervalMs: 500,
-  autoDetectOnConnect: false,
+  autoDetectOnConnect: true,
   autoRecordOnConnect: false,
   cloudUrl: DEFAULT_CLOUD_URL,
   bridgeUrl: DEFAULT_BRIDGE_URL,

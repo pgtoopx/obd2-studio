@@ -305,12 +305,12 @@ async function deleteModuleFromSettings(slug, moduleCode) {
 }
 
 // --- 6. SEÑALES Y PIDS ---
-function renderSettingsSignals() {
-  const box = document.getElementById("settingsSignalsBody");
-  if (!box) return;
+function _renderSettingsSignalsList() {
+  const listEl = document.getElementById("settingsSignalsList");
+  const countEl = document.getElementById("settingsSignalsCount");
+  if (!listEl) return;
   const slug = _getSettingsTargetSlug();
   const allSigs = OBDCore.ProfileStore.getSignals(slug);
-  const mods = OBDCore.ProfileStore.getModules(slug);
   const q = settingsSignalSearch.trim().toLowerCase();
   const filtered = allSigs.filter((s) => {
     if (settingsSignalModuleFilter !== "all" && (s.module_code || "ECM") !== settingsSignalModuleFilter) return false;
@@ -321,10 +321,47 @@ function renderSettingsSignals() {
     return true;
   });
 
+  if (countEl) {
+    countEl.innerText = `📊 Mantenedor de Señales y PIDs (${filtered.length}/${allSigs.length})`;
+  }
+
+  listEl.innerHTML = filtered.length ? filtered.map((s) => {
+    const isInherited = s.inherited_from && s.inherited_from !== slug;
+    const formula = s.special_decoder
+      ? `decodificador:${s.special_decoder}`
+      : `bix=${s.bix ?? 0}, len=${s.bit_len ?? 8}, *${s.mul ?? 1}/${s.div ?? 1}${Number(s.add_offset || 0) ? ` + (${s.add_offset})` : ""}`;
+    return `
+      <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div class="min-w-0 space-y-0.5">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono font-bold text-[11px]">${escapeHtml(s.signal_key)}</span>
+            <span class="font-bold text-white">${escapeHtml(s.name)}</span>
+            ${s.unit ? `<span class="text-slate-400 font-mono">[${escapeHtml(s.unit)}]</span>` : ""}
+            <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300">${escapeHtml(s.module_code || "ECM")}</span>
+            <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-emerald-300">${escapeHtml(_validationBadgeLabel(s.validation_status || "unverified"))}</span>
+            ${isInherited ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 text-amber-300">de ${escapeHtml(s.inherited_from)}</span>` : ""}
+          </div>
+          <div class="text-[11px] font-mono text-slate-400 truncate">CMD: ${escapeHtml(s.command)} • ${escapeHtml(formula)}</div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" onclick="openSignalModal('${escapeHtml(s.signal_key)}', '${escapeHtml(slug)}')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">✏️ Editar</button>
+          <button type="button" onclick="deleteSignalFromSettings('${escapeHtml(slug)}', '${escapeHtml(s.signal_key)}')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30" aria-label="Eliminar señal">🗑️</button>
+        </div>
+      </div>`;
+  }).join("") : `<div class="p-4 text-center text-slate-400 rounded-xl bg-slate-950/60 border border-slate-800">No hay señales que coincidan con el filtro.</div>`;
+}
+
+function renderSettingsSignals() {
+  const box = document.getElementById("settingsSignalsBody");
+  if (!box) return;
+  const slug = _getSettingsTargetSlug();
+  const allSigs = OBDCore.ProfileStore.getSignals(slug);
+  const mods = OBDCore.ProfileStore.getModules(slug);
+
   box.innerHTML = `
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div>
-        <h3 class="text-sm sm:text-base font-bold text-white">📊 Mantenedor de Señales y PIDs (${filtered.length}/${allSigs.length})</h3>
+        <h3 id="settingsSignalsCount" class="text-sm sm:text-base font-bold text-white">📊 Mantenedor de Señales y PIDs (${allSigs.length}/${allSigs.length})</h3>
         <p class="text-[11px] text-slate-400">Administre PIDs SAE J1979 y DIDs UDS, fórmulas declarativas y umbrales de alerta.</p>
       </div>
       <button type="button" onclick="openSignalModal(null, '${escapeHtml(slug)}')" class="min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition">
@@ -341,32 +378,8 @@ function renderSettingsSignals() {
         </select>
       </div>
     </div>
-    <div class="space-y-2 max-h-[46vh] overflow-y-auto pr-1">
-      ${filtered.length ? filtered.map((s) => {
-        const isInherited = s.inherited_from && s.inherited_from !== slug;
-        const formula = s.special_decoder
-          ? `decodificador:${s.special_decoder}`
-          : `bix=${s.bix ?? 0}, len=${s.bit_len ?? 8}, *${s.mul ?? 1}/${s.div ?? 1}${Number(s.add_offset || 0) ? ` + (${s.add_offset})` : ""}`;
-        return `
-          <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div class="min-w-0 space-y-0.5">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono font-bold text-[11px]">${escapeHtml(s.signal_key)}</span>
-                <span class="font-bold text-white">${escapeHtml(s.name)}</span>
-                ${s.unit ? `<span class="text-slate-400 font-mono">[${escapeHtml(s.unit)}]</span>` : ""}
-                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300">${escapeHtml(s.module_code || "ECM")}</span>
-                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-emerald-300">${escapeHtml(_validationBadgeLabel(s.validation_status || "unverified"))}</span>
-                ${isInherited ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 text-amber-300">de ${escapeHtml(s.inherited_from)}</span>` : ""}
-              </div>
-              <div class="text-[11px] font-mono text-slate-400 truncate">CMD: ${escapeHtml(s.command)} • ${escapeHtml(formula)}</div>
-            </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-              <button type="button" onclick="openSignalModal('${escapeHtml(s.signal_key)}', '${escapeHtml(slug)}')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">✏️ Editar</button>
-              <button type="button" onclick="deleteSignalFromSettings('${escapeHtml(slug)}', '${escapeHtml(s.signal_key)}')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30" aria-label="Eliminar señal">🗑️</button>
-            </div>
-          </div>`;
-      }).join("") : `<div class="p-4 text-center text-slate-400 rounded-xl bg-slate-950/60 border border-slate-800">No hay señales que coincidan con el filtro.</div>`}
-    </div>`;
+    <div id="settingsSignalsList" class="space-y-2 max-h-[46vh] overflow-y-auto pr-1"></div>`;
+  _renderSettingsSignalsList();
 }
 
 function onSettingsSignalFilterChange() {
@@ -374,15 +387,7 @@ function onSettingsSignalFilterChange() {
   const modSel = document.getElementById("setSigModFilter");
   settingsSignalSearch = inp ? inp.value : "";
   settingsSignalModuleFilter = modSel ? modSel.value : "all";
-  const caretPos = inp ? inp.selectionStart : null;
-  renderSettingsSignals();
-  const nextInp = document.getElementById("setSigSearchInput");
-  if (nextInp && inp && document.activeElement !== nextInp) {
-    nextInp.focus();
-    if (caretPos !== null) {
-      try { nextInp.setSelectionRange(caretPos, caretPos); } catch (_) {}
-    }
-  }
+  _renderSettingsSignalsList();
 }
 
 async function deleteSignalFromSettings(slug, signalKey) {

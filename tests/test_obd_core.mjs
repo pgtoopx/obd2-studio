@@ -318,3 +318,12 @@ test("CapacitorBluetoothTransport lists devices, connects, sends AT commands, an
   assert.equal(bt.mode, "disconnected");
   assert.ok(calls.some(([name]) => name === "disconnect"));
 });
+
+test("lookupWmiOffline resolves exact 3-char and 2-char WMI prefixes offline", () => {
+  const obdCore = loadOBDCore();
+  const plain = (x) => (x ? JSON.parse(JSON.stringify(x)) : x);
+  assert.deepEqual(plain(obdCore.lookupWmiOffline("KPA2022MUSSOD2201")), { wmi: "KPA", make: "SsangYong" });
+  assert.deepEqual(plain(obdCore.lookupWmiOffline("1fa6p8cf0h5000001")), { wmi: "1FA", make: "Ford" });
+  assert.deepEqual(plain(obdCore.lookupWmiOffline("JTDBR32E830000001")), { wmi: "JTD", make: "Toyota" });
+  assert.equal(obdCore.lookupWmiOffline("ZZ"), null);
+});

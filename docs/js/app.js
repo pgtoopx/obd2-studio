@@ -451,22 +451,7 @@ async function autofillVehicleModalFromVin() {
     }
     return;
   }
-  const prefix = OBDCore.ProfileStore._apiPrefix ? OBDCore.ProfileStore._apiPrefix() : "";
-  try {
-    const resp = await fetch(`${prefix}/api/vehicles/autofill-vin`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ vin }),
-    });
-    const data = await resp.json();
-    if (!data.ok) {
-      if (statusEl) {
-        statusEl.textContent = data.error || "No se pudo decodificar el VIN.";
-        statusEl.className = "text-[11px] text-amber-400";
-      }
-      return;
-    }
-    const v = data.vehicle || {};
+  const applyAutofilledFields = (v, sourceLabel, isOfflineOnly = false) => {
     if (v.make) document.getElementById("vpMake").value = v.make;
     if (v.model) document.getElementById("vpModel").value = v.model;
     if (v.year) document.getElementById("vpYear").value = String(v.year);
@@ -489,12 +474,45 @@ async function autofillVehicleModalFromVin() {
         .replace(/[^a-z0-9_]+/g, "_");
     }
     if (statusEl) {
-      statusEl.textContent = `Datos cargados desde ${data.source === "nhtsa_vpic" ? "NHTSA vPIC" : "WMI offline"}.`;
-      statusEl.className = "text-[11px] text-emerald-400";
+      statusEl.textContent = sourceLabel;
+      statusEl.className = isOfflineOnly ? "text-[11px] text-sky-400" : "text-[11px] text-emerald-400";
+    }
+  };
+
+  const prefix = typeof getApiPrefix === "function"
+    ? getApiPrefix()
+    : (OBDCore.ProfileStore._apiPrefix ? OBDCore.ProfileStore._apiPrefix() : "");
+  try {
+    const resp = await fetch(`${prefix}/api/vehicles/autofill-vin`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ vin }),
+    });
+    const data = await resp.json();
+    if (data.ok) {
+      applyAutofilledFields(
+        data.vehicle || {},
+        `Datos cargados desde ${data.source === "nhtsa_vpic" ? "NHTSA vPIC" : "WMI offline"}.`
+      );
+      return;
+    }
+    const wmiFallback = OBDCore.lookupWmiOffline?.(vin);
+    if (wmiFallback) {
+      applyAutofilledFields({ make: wmiFallback.make }, `Marca '${wmiFallback.make}' detectada offline por WMI (${wmiFallback.wmi}).`, true);
+      return;
+    }
+    if (statusEl) {
+      statusEl.textContent = data.error || "No se pudo decodificar el VIN.";
+      statusEl.className = "text-[11px] text-amber-400";
     }
   } catch (err) {
+    const wmiFallback = OBDCore.lookupWmiOffline?.(vin);
+    if (wmiFallback) {
+      applyAutofilledFields({ make: wmiFallback.make }, `Marca '${wmiFallback.make}' detectada offline por WMI (${wmiFallback.wmi}).`, true);
+      return;
+    }
     if (statusEl) {
-      statusEl.textContent = "Backend no disponible para autocompletar VIN.";
+      statusEl.textContent = "Backend no disponible y WMI no reconocido offline.";
       statusEl.className = "text-[11px] text-amber-400";
     }
   }

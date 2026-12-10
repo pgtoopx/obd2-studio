@@ -41,6 +41,8 @@ WMI_EXACT = {
     "KNA": "Kia",
     "KND": "Kia",
     "5XX": "Kia",
+    "KPA": "SsangYong",
+    "KPT": "SsangYong",
     "9BW": "Volkswagen",
     "WVW": "Volkswagen",
     "WV1": "Volkswagen",

@@ -59,6 +59,9 @@
           <span id="pollBadge" class="hidden sm:inline-block px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-xs font-mono text-slate-400">-- ms</span>
 
           <div class="flex items-center gap-0.5 bg-slate-900/90 p-0.5 sm:p-1 rounded-xl border border-slate-800">
+            <button onclick="toggleTheme()" id="btnThemeToggle" class="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold text-slate-400 hover:text-sky-300 hover:bg-slate-800/80 transition" title="Cambiar a tema Claro (Exterior)" aria-label="Alternar tema claro y oscuro" aria-pressed="false">
+              <span id="themeIcon">☀️</span>
+            </button>
             <button onclick="toggleAudioAlert()" id="btnAudio" class="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold text-slate-400 hover:text-amber-300 hover:bg-slate-800/80 transition" title="Alarma acústica si Refrigerante >= 96°C o Batería < 11.8V" aria-label="Alternar alarma acústica de temperatura y batería">
               <span id="audioIcon">🔕</span>
             </button>
@@ -255,16 +258,14 @@
             <button onclick="clearDTCs(false)" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 transition">
               🧹 Borrar (KOEO)
             </button>
+            <button onclick="exportDiagnosticReport()" class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition" title="Exportar o compartir reporte diagnóstico HTML">
+              📄 Reporte
+            </button>
           </div>
         </div>
         <div id="dtcContainer" class="mt-4">
-          <div class="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-4 text-center space-y-2">
-            <p>Conecta un adaptador OBD-II para leer códigos de falla y Freeze Frame.</p>
-            <div>
-              <button onclick="openConnectModal()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-300 transition inline-flex items-center gap-1.5">
-                <span>⚡</span> Conectar Adaptador
-              </button>
-            </div>
+          <div class="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-4 text-center">
+            Conecta un adaptador OBD-II arriba o activa el Modo Demo para leer códigos de falla y Freeze Frame.
           </div>
         </div>
       </div>
@@ -684,7 +685,10 @@
             <h2 class="text-base sm:text-lg font-bold text-white">📁 Grabaciones (Procesados y Raw)</h2>
             <p class="text-xs text-slate-400">Telemetría guardada localmente para descargar procesado (CSV), raw (JSONL) o subir a la nube.</p>
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="exportDiagnosticReport()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">
+              📄 Reporte HTML
+            </button>
             <button onclick="clearAllStoredRecordings()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30">
               🗑️ Borrar todas
             </button>
@@ -998,7 +1002,7 @@
             </div>
           </details>
 
-          <button onclick="connectMode('ble')" id="btnConnBle" class="w-full min-h-[48px] py-3 px-4 rounded-xl text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition shadow-lg shadow-sky-500/20 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-wait">
+          <button onclick="connectMode('ble')" id="btnConnBle" class="w-full min-h-[48px] py-3 px-4 rounded-xl text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition shadow-lg shadow-sky-500/20 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed">
             <span>🔵</span> Conectar por Bluetooth
           </button>
         </div>
@@ -1010,7 +1014,7 @@
               <span class="font-bold text-slate-200 text-xs sm:text-sm">Web Serial (USB / Puerto COM)</span>
               <span id="serialSupportPill" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Compatible</span>
             </div>
-            <p class="text-slate-400">Para cables USB (FTDI, CH340, CP2102) o puertos serie COM emparejados.</p>
+            <p id="serialTransportHelp" class="text-slate-400">Para cables USB (FTDI, CH340, CP2102) o puertos serie COM emparejados.</p>
           </div>
 
           <div class="space-y-1.5">
@@ -1023,7 +1027,7 @@
             </select>
           </div>
 
-          <button onclick="connectMode('serial')" id="btnConnSerial" class="w-full min-h-[48px] py-3 px-4 rounded-xl text-sm font-bold bg-indigo-500 hover:bg-indigo-400 text-white transition shadow-lg shadow-indigo-500/20 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-wait">
+          <button onclick="connectMode('serial')" id="btnConnSerial" class="w-full min-h-[48px] py-3 px-4 rounded-xl text-sm font-bold bg-indigo-500 hover:bg-indigo-400 text-white transition shadow-lg shadow-indigo-500/20 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed">
             <span>🔌</span> Seleccionar Puerto USB Serial
           </button>
         </div>

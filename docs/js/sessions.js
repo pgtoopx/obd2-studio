@@ -230,7 +230,7 @@ async function startClientBufferReplay() {
     return showConnAlert("El Bus Local está vacío. Conecte o ejecute comandos primero.", "info");
   }
   await disconnectOBD(true);
-  const t = new OBDTransports.ReplayTransport(getBridgeUrl());
+  const t = new OBDTransports.ReplayTransport(getApiPrefix());
   const res = await t.connect({ useBuffer: true, logs: rows, vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug() });
   if (!res.ok) return showConnAlert(res.message, "error");
   await _activateReplayTransport(t, res);
@@ -242,7 +242,7 @@ async function loadJsonlReplayFile(ev) {
   try {
     const text = await file.text();
     await disconnectOBD(true);
-    const t = new OBDTransports.ReplayTransport(getBridgeUrl());
+    const t = new OBDTransports.ReplayTransport(getApiPrefix());
     const res = await t.connect({ jsonlText: text, filename: file.name });
     if (!res.ok) return showConnAlert(res.message, "error");
     await _activateReplayTransport(t, res);

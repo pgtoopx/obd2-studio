@@ -428,8 +428,9 @@ function detectCapabilities() {
       blePill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
     }
     if (bleBtn) {
+      bleBtn.disabled = false;
+      bleBtn.removeAttribute("aria-disabled");
       bleBtn.title = "Conectar por Bluetooth Nativo (BLE / Clásico SPP)";
-      bleBtn.classList.remove("opacity-60");
     }
     nativeBtPicker?.classList.remove("hidden");
   } else if (navigator.bluetooth) {
@@ -437,14 +438,23 @@ function detectCapabilities() {
       blePill.innerText = "Compatible";
       blePill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
     }
-    bleBtn?.classList.remove("opacity-60");
+    if (bleBtn) {
+      bleBtn.disabled = false;
+      bleBtn.removeAttribute("aria-disabled");
+    }
     nativeBtPicker?.classList.add("hidden");
   } else {
     if (bleBtn) {
+      bleBtn.disabled = true;
+      bleBtn.setAttribute("aria-disabled", "true");
       bleBtn.title = isCapacitor
         ? "Bluetooth nativo no disponible en esta versión del APK (usa TCP Wi-Fi Nativo o Chrome en Android para BLE)"
         : "Tu navegador no soporta Web Bluetooth (usa Chrome/Edge en Android o escritorio)";
-      bleBtn.classList.add("opacity-60");
+    }
+    if (bleHelp) {
+      bleHelp.innerText = isCapacitor
+        ? "Bluetooth nativo no incluido en esta compilación del APK. Usa TCP Wi-Fi Nativo o Chrome Android."
+        : "Web Bluetooth no está disponible en este navegador. Usa Chrome/Edge en Android o escritorio, o la APK Android.";
     }
     if (blePill) {
       blePill.innerText = isCapacitor ? "No en APK" : "No compatible";
@@ -453,17 +463,24 @@ function detectCapabilities() {
     nativeBtPicker?.classList.add("hidden");
   }
 
+  const serHelp = document.getElementById("serialTransportHelp");
   if (navigator.serial) {
     if (serPill) {
       serPill.innerText = "Compatible";
       serPill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
     }
-    serBtn?.classList.remove("opacity-60");
+    if (serBtn) {
+      serBtn.disabled = false;
+      serBtn.removeAttribute("aria-disabled");
+    }
+    if (serHelp) serHelp.innerText = "Para cables USB (FTDI, CH340, CP2102) o puertos serie COM emparejados.";
   } else {
     if (serBtn) {
+      serBtn.disabled = true;
+      serBtn.setAttribute("aria-disabled", "true");
       serBtn.title = "Tu navegador no soporta Web Serial (usa Chrome/Edge de escritorio)";
-      serBtn.classList.add("opacity-60");
     }
+    if (serHelp) serHelp.innerText = "Web Serial requiere Chrome/Edge de escritorio (no disponible en móviles/WebView).";
     if (serPill) {
       serPill.innerText = "Solo escritorio";
       serPill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30";
@@ -577,10 +594,23 @@ async function checkLocalBridgeAvailability() {
       txt.className = "text-sky-300 font-medium truncate";
     }
   } else {
+    let isNonLoopbackMixed = false;
+    try {
+      const bUrl = new URL(bridgeUrl);
+      isNonLoopbackMixed =
+        window.location.protocol === "https:" &&
+        bUrl.protocol === "http:" &&
+        bUrl.hostname !== "127.0.0.1" &&
+        bUrl.hostname !== "localhost";
+    } catch (_) {}
     if (dot && txt) {
       dot.className = "w-2.5 h-2.5 rounded-full bg-amber-500";
-      txt.innerText = "Bridge local no detectado (opcional para BLE/Serial)";
-      txt.className = "text-slate-400 font-medium truncate";
+      txt.innerText = isNonLoopbackMixed
+        ? "HTTPS bloquea bridge HTTP remoto: usa http://127.0.0.1:8080"
+        : "Bridge local no detectado (opcional para BLE/Serial)";
+      txt.className = isNonLoopbackMixed
+        ? "text-amber-300 font-medium truncate"
+        : "text-slate-400 font-medium truncate";
     }
   }
 }
