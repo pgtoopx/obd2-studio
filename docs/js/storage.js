@@ -35,7 +35,16 @@
   function lsWriteAll(list) {
     try {
       localStorage.setItem(LS_KEY, JSON.stringify(list));
-    } catch (_) {}
+      return true;
+    } catch (err) {
+      if (typeof global.showConnAlert === "function") {
+        global.showConnAlert(
+          "Almacenamiento local lleno: exporta o elimina grabaciones antiguas para evitar pérdida de datos.",
+          "error"
+        );
+      }
+      return false;
+    }
   }
 
   async function saveRecording(rec) {
@@ -50,8 +59,7 @@
     } catch (_) {
       const list = lsReadAll().filter((r) => r.id !== rec.id);
       list.push(rec);
-      lsWriteAll(list);
-      return true;
+      return lsWriteAll(list);
     }
   }
 

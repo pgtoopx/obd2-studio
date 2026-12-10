@@ -227,6 +227,15 @@ function tryDecodeTerminalResponse(cmd, raw) {
   return null;
 }
 
+function _isPotentiallyMutatingCommand(cmd) {
+  const compact = String(cmd || "").replace(/\s+/g, "").toUpperCase();
+  if (!compact || compact.startsWith("AT")) return false;
+  if (compact === "04" || compact.startsWith("14")) return true;
+  if (/^(11|27|28|2E|2F|31)/.test(compact)) return true;
+  if (compact === "1002") return true;
+  return false;
+}
+
 async function sendTermCommand() {
   const inp = document.getElementById("termInput");
   const cmd = inp.value.trim().toUpperCase();
@@ -234,6 +243,25 @@ async function sendTermCommand() {
   if (!activeTransport || !activeTransport.sendRaw) {
     appendTerminalLine("[-] Error: Conecte primero un adaptador o el Modo Demo.", "text-red-400");
     return;
+  }
+
+  if (_isPotentiallyMutatingCommand(cmd) && typeof showAppConfirm === "function") {
+    const rpm = activeTransport.latest?.["010C"]?.value;
+    const rpmNote = typeof rpm === "number" && rpm > 0
+      ? `\n\n⚠️ El motor registra ${rpm} RPM: muchas ECUs requieren contacto ON con motor APAGADO (0 RPM, KOEO).`
+      : "\n\nVerifica estar en contacto ON con motor apagado (KOEO) antes de continuar.";
+    const ok = await showAppConfirm(
+      `El comando "${cmd}" puede borrar memorias o alterar el estado de la ECU.${rpmNote}`,
+      {
+        title: "Confirmar comando de escritura/borrado",
+        confirmLabel: `Enviar ${cmd}`,
+        danger: true,
+      }
+    );
+    if (!ok) {
+      appendTerminalLine(`[!] Comando ${cmd} cancelado por el usuario.`, "text-amber-300");
+      return;
+    }
   }
 
   if (!termHistory.length || termHistory[termHistory.length - 1] !== cmd) {

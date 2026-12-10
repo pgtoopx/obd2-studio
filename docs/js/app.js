@@ -16,11 +16,32 @@ let cloneSourceVehicleSlug = null;
 // =========================================================
 // NAVIGATION (MAIN TABS & SUB-TABS)
 // =========================================================
+function _syncLocationHash(mainTab, subTab = null) {
+  try {
+    const nextHash = subTab ? `#${mainTab}/${subTab}` : `#${mainTab}`;
+    if (window.location.hash !== nextHash) {
+      history.replaceState(null, "", nextHash);
+    }
+  } catch (_) {}
+}
+
+function _applyHashRoute(hashStr = window.location.hash) {
+  const raw = String(hashStr || "").replace(/^#\/?/, "").trim();
+  if (!raw) return false;
+  const [m, s] = raw.split("/");
+  if (!MAIN_TABS.includes(m)) return false;
+  switchMainTab(m, { skipHash: true });
+  if (s && SUB_TAB_MAP[m]?.includes(s)) {
+    switchSubTab(m, s, { skipHash: true });
+  }
+  return true;
+}
+
 function switchTab(tabId) {
   return switchMainTab(tabId);
 }
 
-function switchMainTab(tab) {
+function switchMainTab(tab, opts = {}) {
   const legacyMap = {
     post_assembly: { main: "monitor" },
     modules_functions: { main: "diagnostics", sub: "modules" },
@@ -58,7 +79,9 @@ function switchMainTab(tab) {
   });
 
   if (SUB_TAB_MAP[targetMain]) {
-    switchSubTab(targetMain, targetSub || activeSubTabs[targetMain]);
+    switchSubTab(targetMain, targetSub || activeSubTabs[targetMain], opts);
+  } else if (!opts.skipHash) {
+    _syncLocationHash(targetMain, null);
   }
   if (targetMain === "monitor") {
     drawThermalChart();
@@ -67,11 +90,14 @@ function switchMainTab(tab) {
   }
 }
 
-function switchSubTab(mainTab, subTab) {
+function switchSubTab(mainTab, subTab, opts = {}) {
   const validSubs = SUB_TAB_MAP[mainTab];
   if (!validSubs) return;
   const target = validSubs.includes(subTab) ? subTab : validSubs[0];
   activeSubTabs[mainTab] = target;
+  if (!opts.skipHash && activeTab === mainTab) {
+    _syncLocationHash(mainTab, target);
+  }
 
   const prefixMap = {
     diagnostics: "diagSub",
@@ -610,21 +636,31 @@ async function deleteActiveVehicleProfile() {
   showConnAlert(`Perfil '${v.name || v.slug}' eliminado. Activo: ${activeAfter?.name || res.fallbackSlug}.`, "success");
 }
 
+function _closeTopmostModal() {
+  const isOpen = (id) => {
+    const el = document.getElementById(id);
+    return el && !el.classList.contains("hidden");
+  };
+  if (isOpen("appDialogModal")) return false;
+  if (isOpen("quickAddModal")) { closeQuickAddModal(); return true; }
+  if (isOpen("builderModal")) { closeViewBuilder(); return true; }
+  if (isOpen("signalModal")) { closeSignalModal(); return true; }
+  if (isOpen("moduleModal")) { closeModuleModal(); return true; }
+  if (isOpen("vehicleProfileModal")) { closeVehicleModal(); return true; }
+  if (isOpen("connectionModal")) { closeConnectModal(); return true; }
+  if (isOpen("settingsModal")) { closeSettingsModal(); return true; }
+  return false;
+}
+
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    const isOpen = (id) => {
-      const el = document.getElementById(id);
-      return el && !el.classList.contains("hidden");
-    };
-    if (isOpen("appDialogModal")) return;
-    if (isOpen("quickAddModal")) return closeQuickAddModal();
-    if (isOpen("builderModal")) return closeViewBuilder();
-    if (isOpen("signalModal")) return closeSignalModal();
-    if (isOpen("moduleModal")) return closeModuleModal();
-    if (isOpen("vehicleProfileModal")) return closeVehicleModal();
-    if (isOpen("connectionModal")) return closeConnectModal();
-    if (isOpen("settingsModal")) return closeSettingsModal();
+    _closeTopmostModal();
   }
+});
+
+window.addEventListener("hashchange", () => {
+  if (_closeTopmostModal()) return;
+  _applyHashRoute(window.location.hash);
 });
 
 // =========================================================
@@ -658,6 +694,8 @@ async function initApp() {
   await refreshStoredRecordingsList();
   await refreshSqliteSessions();
   initTerminalSuggestions();
+  if (typeof setupModalFocusManagement === "function") setupModalFocusManagement();
+  _applyHashRoute(window.location.hash);
 
   const bindSettingInput = (elId, key, transform = (v) => v) => {
     const el = document.getElementById(elId);

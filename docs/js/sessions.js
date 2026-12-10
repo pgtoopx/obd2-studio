@@ -310,13 +310,15 @@ function renderRawBusInspector(title, meta) {
     const nrcCls = r.nrc ? "text-amber-300" : "text-emerald-400";
     const tStr = (r.iso_time || "").slice(11, 19) || "--";
     return `
-      <tr id="rawBusRow_${idx}" onclick="toggleRawBusRow(${idx})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleRawBusRow(${idx});}" tabindex="0" role="button" aria-expanded="false" class="hover:bg-slate-900/60 cursor-pointer focus:bg-slate-900/80">
+      <tr id="rawBusRow_${idx}" class="hover:bg-slate-900/60">
         <td class="py-2 px-2 text-slate-400 whitespace-nowrap">${escapeHtml(tStr)}</td>
         <td class="py-2 px-2 text-sky-300 font-bold whitespace-nowrap">${escapeHtml(r.module_code || "ECM")}</td>
         <td class="py-2 px-2 text-slate-300 whitespace-nowrap">${escapeHtml(r.tx_id || "7DF")} → ${escapeHtml(r.rx_id || "--")}</td>
         <td class="py-2 px-2 text-white font-bold whitespace-nowrap">${escapeHtml(r.cmd)}</td>
         <td class="py-2 px-2 text-slate-300 max-w-[160px] sm:max-w-xs truncate" title="${escapeHtml(r.raw)}">
-          <span class="text-sky-400 mr-1">▸</span>${escapeHtml(r.raw)}
+          <button type="button" onclick="toggleRawBusRow(${idx})" aria-expanded="false" aria-controls="rawBusDetail_${idx}" class="text-left w-full truncate hover:text-sky-300 focus:outline-none">
+            <span class="text-sky-400 mr-1">▸</span>${escapeHtml(r.raw)}
+          </button>
         </td>
         <td class="py-2 px-2 ${nrcCls}">${escapeHtml(nrcTxt)}</td>
         <td class="py-2 px-2 text-right text-slate-400 whitespace-nowrap">${escapeHtml(r.latency_ms)} ms</td>

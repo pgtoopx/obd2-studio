@@ -374,6 +374,12 @@ function updateDpfRegenUI(latest = {}) {
   const evalRes = dpfMonitor.evaluate(activeVeh || { dpf: resolvedDpf }, latest);
 
   if (prevDpfState !== "REGENERATING" && evalRes.state === "REGENERATING") {
+    if (typeof showConnAlert === "function") {
+      showConnAlert(
+        "🔥 Regeneración activa del DPF detectada — evita apagar el motor hasta que finalice.",
+        "info"
+      );
+    }
     if (AppSettings.get("audioEnabled") && AppSettings.get("alertOnDpfRegen")) {
       playBeep(1040, 0.22);
       lastBeepTs = Date.now();

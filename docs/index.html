@@ -22,8 +22,9 @@
 <body class="min-h-screen antialiased">
 
   <!-- TOAST / ALERT LAYER ABOVE MODALS (z-[60]) -->
-  <div id="toastLayer" class="fixed inset-x-0 z-[60] px-3 sm:px-6 pointer-events-none flex justify-center">
+  <div id="toastLayer" class="fixed inset-x-0 z-[60] px-3 sm:px-6 pointer-events-none flex flex-col items-center gap-1.5">
     <div id="connAlert" role="status" aria-live="polite" aria-atomic="true" class="hidden pointer-events-auto w-full max-w-2xl px-3.5 py-2.5 rounded-xl text-xs sm:text-sm border shadow-2xl backdrop-blur-md flex items-center justify-between gap-3"></div>
+    <div id="toastStack" class="w-full max-w-2xl flex flex-col gap-1.5"></div>
   </div>
 
   <!-- HEADER COMPACTO & STICKY -->
@@ -667,13 +668,13 @@
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div id="sessionsSubNav" role="tablist" aria-label="Subsecciones de sesiones" class="subtab-bar">
           <button type="button" onclick="switchSubTab('sessions', 'recordings')" id="subnav_sessions_recordings" role="tab" aria-selected="true" aria-controls="sessionsSub_recordings" class="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition bg-sky-500 text-slate-950 shadow">
-            Procesados
+            Grabaciones
           </button>
           <button type="button" onclick="switchSubTab('sessions', 'rawbus')" id="subnav_sessions_rawbus" role="tab" aria-selected="false" aria-controls="sessionsSub_rawbus" class="px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition text-slate-300 hover:text-white hover:bg-slate-800/80">
-            Raw
+            Bus Raw
           </button>
           <button type="button" onclick="switchSubTab('sessions', 'cloud')" id="subnav_sessions_cloud" role="tab" aria-selected="false" aria-controls="sessionsSub_cloud" class="px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition text-slate-300 hover:text-white hover:bg-slate-800/80">
-            Subir a la nube
+            Replay y Nube
           </button>
         </div>
       </div>

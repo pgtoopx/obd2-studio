@@ -319,3 +319,18 @@ html.compact-ui table td {
 html.hide-minmax-badges [id^="mm_"] {
   display: none !important;
 }
+
+@media (max-width: 380px) {
+  #mobileBottomNav button {
+    font-size: 9px !important;
+    padding-left: 1px !important;
+    padding-right: 1px !important;
+  }
+  #appHeader .max-w-7xl {
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+  }
+  #batBadge {
+    font-size: 10px !important;
+  }
+}

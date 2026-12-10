@@ -215,7 +215,21 @@ function toggleHeaderDrawer(forceState = null) {
 
 function registerPWA() {
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
+    navigator.serviceWorker.register("./sw.js").then((reg) => {
+      reg.addEventListener("updatefound", () => {
+        const nextWorker = reg.installing;
+        if (!nextWorker) return;
+        nextWorker.addEventListener("statechange", () => {
+          if (nextWorker.state === "installed" && navigator.serviceWorker.controller && typeof showConnAlert === "function") {
+            showConnAlert("Nueva versión de OBD2 Studio disponible.", "info", {
+              sticky: true,
+              actionLabel: "Recargar",
+              onAction: () => window.location.reload(),
+            });
+          }
+        });
+      });
+    }).catch(() => {});
   }
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault();
