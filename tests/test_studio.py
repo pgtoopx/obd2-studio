@@ -2570,23 +2570,26 @@ class TestUniversalizationBaseline(unittest.TestCase):
                 self.assertEqual(st, 400)
                 self.assertFalse(ssrf["ok"])
 
-                # Oversized Content-Length rejected with 413
-                req = Request(
-                    f"{base}/api/raw",
-                    data=b"{}",
-                    method="POST",
-                    headers={
-                        "Content-Type": "application/json",
-                        "Content-Length": str(5 * 1024 * 1024),
-                        "Connection": "close",
-                    },
-                )
+                # Oversized Content-Length rejected with 413 (headers-only so server close doesn't RST unread bytes on Windows)
+                from http.client import HTTPConnection
+
+                conn = HTTPConnection("127.0.0.1", srv.server_address[1], timeout=3)
                 try:
-                    urlopen(req, timeout=3)
-                    self.fail("Expected HTTP 413 for oversized Content-Length")
-                except HTTPError as exc:
-                    self.assertEqual(exc.code, 413)
-                    exc.close()
+                    conn.request(
+                        "POST",
+                        "/api/raw",
+                        body=None,
+                        headers={
+                            "Content-Type": "application/json",
+                            "Content-Length": str(5 * 1024 * 1024),
+                            "Connection": "close",
+                        },
+                    )
+                    resp = conn.getresponse()
+                    resp.read()
+                    self.assertEqual(resp.status, 413)
+                finally:
+                    conn.close()
             finally:
                 srv.shutdown()
                 srv.server_close()

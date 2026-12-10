@@ -367,15 +367,21 @@
   }
 
   function decodeVinFromFrames(parsed) {
+    const toAscii = (bytes) =>
+      bytes.map((b) => parseInt(b, 16)).filter((c) => c >= 32 && c <= 126).map((c) => String.fromCharCode(c)).join("").trim();
     for (const frame of parsed?.frames || []) {
       if (frame.is_negative) continue;
       const p = frame.payload || [];
       if (p.length > 3 && p[0] === "62" && p[1] === "F1" && p[2] === "90") {
-        const vin = p.slice(3).map((b) => parseInt(b, 16)).filter((c) => c >= 32 && c <= 126).map((c) => String.fromCharCode(c)).join("").trim();
+        const vin = toAscii(p.slice(3));
         if (vin) return vin;
       }
       if (p.length > 3 && p[0] === "49" && p[1] === "02") {
-        const vin = p.slice(3).map((b) => parseInt(b, 16)).filter((c) => c >= 32 && c <= 126).map((c) => String.fromCharCode(c)).join("").trim();
+        const vin = toAscii(p.slice(3));
+        if (vin) return vin;
+      }
+      if (p.length > 2 && p[0] === "5A" && p[1] === "90") {
+        const vin = toAscii(p.slice(2));
         if (vin) return vin;
       }
     }
@@ -553,7 +559,7 @@
           switchRes = await this._switchModuleDirect(moduleDef);
         }
 
-        const profileSignals = opts.signals || OBDCore.ProfileStore?.getSignals() || [];
+        const profileSignals = opts.signals || OBDCore.ProfileStore?.getSignals(this.vehicleSlug) || [];
         const signalsByCmd = new Map();
         for (const sig of profileSignals) {
           const k = String(sig.command || "").trim().toUpperCase();
@@ -599,7 +605,10 @@
     async readReadiness(opts = {}) {
       return this._enqueue(async () => {
         const ctx = { module_code: "ECM", tx_id: "7DF", rx_id: "" };
-        return _runReadinessSequence((c) => this._sendTracked(c, 350, ctx), opts);
+        return _runReadinessSequence(
+          (c) => this._sendTracked(c, 350, ctx),
+          { ...opts, vehicleSlug: opts.vehicleSlug || this.vehicleSlug }
+        );
       });
     }
 
@@ -633,7 +642,7 @@
             opts.timeoutMs || 400
           );
           res.module = moduleDef || null;
-          res.vehicle_slug = opts.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug();
+          res.vehicle_slug = opts.vehicleSlug || this.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug();
           return res;
         } finally {
           await this._restoreFunctionalBusDirect(moduleDef);
@@ -644,7 +653,7 @@
     async readModuleDtcsDetailed(moduleDef, opts = {}) {
       return this._enqueue(async () => {
         const includeDetails = opts.includeDetails !== false;
-        const signals = opts.signals || OBDCore.ProfileStore?.getSignals() || [];
+        const signals = opts.signals || OBDCore.ProfileStore?.getSignals(this.vehicleSlug) || [];
         const proto = String(moduleDef?.protocol || "uds_iso14229").toLowerCase();
         const ctx = {
           module_code: moduleDef?.code || "ECM",
@@ -830,7 +839,7 @@
           );
           res.module = moduleDef || null;
           res.module_code = ctx.module_code;
-          res.vehicle_slug = opts.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug();
+          res.vehicle_slug = opts.vehicleSlug || this.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug();
           return res;
         } finally {
           await this._restoreFunctionalBusDirect(moduleDef);
@@ -1043,7 +1052,9 @@
           };
         }
         const res = await this._sendTracked("04", 600);
-        if (/44|OK/i.test(res)) return { ok: true, message: "Memoria de fallas borrada correctamente." };
+        const parsed = OBDCore.parseElmFrames ? OBDCore.parseElmFrames(res) : { frames: [] };
+        const hasPos44 = (parsed.frames || []).some((f) => !f.is_negative && (f.payload || [])[0] === "44");
+        if (hasPos44 || /\bOK\b/i.test(res || "")) return { ok: true, message: "Memoria de fallas borrada correctamente." };
         return { ok: false, error: `La ECU respondió '${res || "sin datos"}'. Verifique contacto ON sin marcha.` };
       });
     }
@@ -1082,23 +1093,7 @@
           const m09 = OBDCore.parseMode09Ascii(rawText, "02");
           if (m09) return m09;
           const parsed = OBDCore.parseElmFrames ? OBDCore.parseElmFrames(rawText) : { frames: [] };
-          for (const fr of parsed.frames || []) {
-            if (fr.is_negative) continue;
-            const p = fr.payload || [];
-            if (p.length > 3 && p[0] === "62" && p[1] === "F1" && p[2] === "90") {
-              const txt = p.slice(3).map((b) => parseInt(b, 16)).filter((n) => n >= 32 && n <= 126).map((n) => String.fromCharCode(n)).join("").trim();
-              if (txt) return txt;
-            }
-            if (p.length > 3 && p[0] === "49" && p[1] === "02") {
-              const txt = p.slice(3).map((b) => parseInt(b, 16)).filter((n) => n >= 32 && n <= 126).map((n) => String.fromCharCode(n)).join("").trim();
-              if (txt) return txt;
-            }
-            if (p.length > 2 && p[0] === "5A" && p[1] === "90") {
-              const txt = p.slice(2).map((b) => parseInt(b, 16)).filter((n) => n >= 32 && n <= 126).map((n) => String.fromCharCode(n)).join("").trim();
-              if (txt) return txt;
-            }
-          }
-          return null;
+          return decodeVinFromFrames(parsed);
         };
 
         const rawVin09 = await this._sendTracked("0902", 350, ctx);
@@ -1385,13 +1380,11 @@
   }
 
   /** Driver 3: Simulador Demo Multi-Vehículo y Multi-Módulo (100% client-side) */
-  class DemoTransport {
+  class DemoTransport extends DirectELMEngine {
     constructor(vehicleSlug = null) {
+      super();
       this.mode = "demo";
       this.startTs = Date.now();
-      this.latest = {};
-      this.history = {};
-      this.supportedIds = OBDCore.SENSOR_CATALOG.map((s) => s.id);
       this.vehicleSlug = vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug() || "generic_obd2";
       this.adapterVersion = "Simulador Multi-Protocolo ELM327 v2.1";
       this.protocol = "ISO 15765-4 CAN (11-bit 500 kbps)";
@@ -1408,10 +1401,6 @@
       this._demoCp = "18";
       this._demoIia = "";
       this._demoSession = "01";
-      this.activeModuleCode = "ECM";
-      this.activeTxId = "7DF";
-      this.activeRxId = "";
-      this.rawBusBuffer = sharedRawBusBuffer;
     }
 
     setVehicleSlug(slug) {
@@ -1735,121 +1724,26 @@
       return "NO DATA";
     }
 
-    _logBus(cmd, raw, latencyMs, ctx = {}) {
-      let rxId = ctx.rx_id || this.activeRxId || "--";
-      let assembledHex = "";
-      let nrc = null;
-      if (raw && OBDCore.parseElmFrames) {
-        const parsed = OBDCore.parseElmFrames(raw);
-        if (parsed.frames.length) {
-          const f0 = parsed.frames[0];
-          if (f0.rx_id && f0.rx_id !== "DEFAULT") rxId = f0.rx_id;
-          assembledHex = (f0.payload || []).join(" ");
-        }
-        if (parsed.negative_responses.length) nrc = parsed.negative_responses[0];
-      }
-      this.rawBusBuffer.push({
-        module_code: ctx.module_code || this.activeModuleCode || "ECM",
-        tx_id: ctx.tx_id || this.activeTxId || "7DF",
-        rx_id: rxId,
-        cmd,
-        raw,
-        assembled_hex: assembledHex,
-        nrc,
-        latency_ms: Math.round(latencyMs),
-      });
+    async _sendTracked(cmd, _timeoutMs = 1500, ctx = {}) {
+      const raw = this._simulateRaw(cmd);
+      this._logBus(cmd, raw, ctx.latencyMs || 10, ctx);
+      return raw;
     }
 
-    async switchModule(moduleDef) {
-      const cmds = buildModuleSwitchCmds(moduleDef);
-      const ctx = {
-        module_code: moduleDef?.code || "ECM",
-        tx_id: moduleDef?.tx_id || "7DF",
-        rx_id: moduleDef?.rx_id || "",
-      };
-      const logs = [];
-      for (const sc of cmds) {
-        const raw = this._simulateRaw(sc);
-        this._logBus(sc, raw, 8, ctx);
-        logs.push({ cmd: sc, raw });
-      }
-      this.activeModuleCode = ctx.module_code;
-      this.activeTxId = ctx.tx_id;
-      this.activeRxId = ctx.rx_id;
-      return { ok: true, cmds, logs };
+    async sendAT(cmd, timeoutMs = 1500, delayMs = 0) {
+      return this._enqueue(() => this._sendTracked(cmd, timeoutMs, { delayMs }));
+    }
+
+    async _restoreFunctionalBusDirect() {
+      this._resetDemoBus();
     }
 
     async discoverEcus(scanMode = "powertrain_11bit", busProtocol = null, timeoutMs = 400) {
       const effTimeout = typeof scanMode === "number" ? scanMode : (timeoutMs || 400);
-      const res = await OBDCore.discoverEcus(
-        (cmd, _tMs, ctx) => {
-          const raw = this._simulateRaw(cmd);
-          this._logBus(cmd, raw, 10, ctx || { module_code: "DISCOVERY" });
-          return raw;
-        },
-        scanMode,
-        busProtocol,
-        effTimeout
-      );
-      this._demoBusProtocol = "ATSP6";
-      this._demoTx = "7DF";
-      this._demoRx = "";
-      this._demoCp = "18";
-      this._demoIia = "";
+      const res = await super.discoverEcus(scanMode, busProtocol, timeoutMs);
+      this._resetDemoBus();
       await sleep(Math.min(180, Math.round(effTimeout / 4)));
       return res;
-    }
-
-    async execScannerCommand(moduleDef, cmd, opts = {}) {
-      const cmdList = Array.isArray(cmd) ? cmd : [cmd];
-      const cleanCmds = cmdList.map((c) => String(c || "").trim().toUpperCase()).filter(Boolean);
-      if (!cleanCmds.length) return { ok: false, error: "No se especificaron comandos", results: [] };
-
-      const sw = opts.skipSwitch ? { logs: [] } : await this.switchModule(moduleDef);
-      const profileSignals = opts.signals || OBDCore.ProfileStore?.getSignals(this.vehicleSlug) || [];
-      const signalsByCmd = new Map();
-      for (const sig of profileSignals) {
-        const k = String(sig.command || "").trim().toUpperCase();
-        if (!signalsByCmd.has(k)) signalsByCmd.set(k, []);
-        signalsByCmd.get(k).push(sig);
-      }
-
-      const ctx = {
-        module_code: moduleDef?.code || this.activeModuleCode || "ECM",
-        tx_id: moduleDef?.tx_id || this.activeTxId || "7DF",
-        rx_id: moduleDef?.rx_id || this.activeRxId || "",
-      };
-
-      const results = [];
-      for (const cUp of cleanCmds) {
-        const raw = this._simulateRaw(cUp);
-        this._logBus(cUp, raw, 14, ctx);
-        const parsed = OBDCore.parseElmFrames(raw);
-        const decoded = _decodeScannerFrames(parsed, raw, signalsByCmd.get(cUp) || []);
-        results.push({
-          cmd: cUp,
-          raw,
-          frames: parsed.frames.map((f) => ({
-            rx_id: f.rx_id,
-            payload: f.payload,
-            is_negative: f.is_negative,
-            nrc: f.nrc,
-          })),
-          errors: parsed.errors,
-          decoded,
-        });
-      }
-
-      return { ok: true, module_code: ctx.module_code, switch_logs: sw.logs, results };
-    }
-
-    async readReadiness(opts = {}) {
-      const ctx = { module_code: "ECM", tx_id: "7DF", rx_id: "" };
-      return _runReadinessSequence(async (cmd) => {
-        const raw = this._simulateRaw(cmd);
-        this._logBus(cmd, raw, 12, ctx);
-        return raw;
-      }, { ...opts, vehicleSlug: opts.vehicleSlug || this.vehicleSlug });
     }
 
     _resetDemoBus() {
@@ -1862,180 +1756,6 @@
       this.activeModuleCode = "ECM";
       this.activeTxId = "7DF";
       this.activeRxId = "";
-    }
-
-    async readEcuIdentSheet(moduleDef, opts = {}) {
-      const ctx = {
-        module_code: moduleDef?.code || "ECM",
-        tx_id: moduleDef?.tx_id || "7DF",
-        rx_id: moduleDef?.rx_id || "",
-      };
-      try {
-        const res = await OBDCore.readEcuIdentSheet(
-          (cmd, _tMs, c) => {
-            const raw = this._simulateRaw(cmd);
-            this._logBus(cmd, raw, 10, c || ctx);
-            return raw;
-          },
-          moduleDef,
-          opts.didList || null,
-          opts.sessionCmd ?? null,
-          opts.timeoutMs || 400
-        );
-        res.module = moduleDef || null;
-        res.vehicle_slug = opts.vehicleSlug || this.vehicleSlug;
-        return res;
-      } finally {
-        this._resetDemoBus();
-      }
-    }
-
-    async readModuleDtcsDetailed(moduleDef, opts = {}) {
-      const includeDetails = opts.includeDetails !== false;
-      const signals = opts.signals || OBDCore.ProfileStore?.getSignals(this.vehicleSlug) || [];
-      const proto = String(moduleDef?.protocol || "uds_iso14229").toLowerCase();
-      const ctx = {
-        module_code: moduleDef?.code || "ECM",
-        tx_id: moduleDef?.tx_id || "7DF",
-        rx_id: moduleDef?.rx_id || "",
-      };
-      const rawLogs = [];
-      try {
-        const sw = await this.switchModule(moduleDef);
-        if (proto === "obd2_j1979" || proto === "kwp2000_iso14230") {
-          const dtcs = [];
-          for (const [cmd, respMode] of [["03", "43"], ["07", "47"], ["0A", "4A"]]) {
-            const raw = this._simulateRaw(cmd);
-            this._logBus(cmd, raw, 12, ctx);
-            rawLogs.push({ cmd, raw });
-            const parsed = OBDCore.parseElmFrames(raw);
-            for (const fr of parsed.frames) {
-              if (fr.is_negative || !fr.payload.length || fr.payload[0] !== respMode) continue;
-              let p = fr.payload.slice(1);
-              if (p.length % 2 !== 0) p = p.slice(1);
-              for (let i = 0; i < p.length - 1; i += 2) {
-                const code = OBDCore.decodeDtcPair(p[i], p[i + 1]);
-                if (code) dtcs.push({ code, full_code: code, mode_cmd: cmd, description: OBDCore.describeDtc(code) });
-              }
-            }
-          }
-          return { ok: true, module: moduleDef, protocol: proto, availability_mask: null, dtcs, switch_logs: sw.logs, raw_logs: rawLogs };
-        }
-
-        const raw1902 = this._simulateRaw("1902AF");
-        this._logBus("1902AF", raw1902, 14, ctx);
-        rawLogs.push({ cmd: "1902AF", raw: raw1902 });
-        const p1902 = OBDCore.parseElmFrames(raw1902);
-        const pos1902 = p1902.frames.find((f) => !f.is_negative && f.payload.length >= 3 && f.payload[0] === "59" && f.payload[1] === "02");
-        if (!pos1902) {
-          return { ok: false, module: moduleDef, protocol: proto, error: "Sin respuesta 59 02", dtcs: [], switch_logs: sw.logs, raw_logs: rawLogs };
-        }
-        const decoded = OBDCore.decodeUdsDtcs(pos1902.payload);
-        const dtcs = decoded.dtcs || [];
-        if (includeDetails && dtcs.length) {
-          for (const dtc of dtcs.slice(0, 10)) {
-            const dtcHex = dtc.dtc_bytes_hex;
-            if (!dtcHex) continue;
-            const cmdSnap = `1904${dtcHex}FF`;
-            const rawSnap = this._simulateRaw(cmdSnap);
-            this._logBus(cmdSnap, rawSnap, 14, ctx);
-            rawLogs.push({ cmd: cmdSnap, raw: rawSnap });
-            const pSnap = OBDCore.parseElmFrames(rawSnap);
-            const posSnap = pSnap.frames.find((f) => !f.is_negative && f.payload.length >= 6 && f.payload[0] === "59" && f.payload[1] === "04");
-            dtc.snapshot = posSnap ? OBDCore.decodeUdsSnapshot(posSnap.payload, signals) : { ok: false, error: rawSnap, records: [] };
-
-            const cmdExt = `1906${dtcHex}FF`;
-            const rawExt = this._simulateRaw(cmdExt);
-            this._logBus(cmdExt, rawExt, 14, ctx);
-            rawLogs.push({ cmd: cmdExt, raw: rawExt });
-            const pExt = OBDCore.parseElmFrames(rawExt);
-            const posExt = pExt.frames.find((f) => !f.is_negative && f.payload.length >= 6 && f.payload[0] === "59" && f.payload[1] === "06");
-            dtc.extended_data = posExt ? OBDCore.decodeUdsExtendedData(posExt.payload) : { ok: false, error: rawExt, records: [] };
-          }
-        }
-        return {
-          ok: true,
-          module: moduleDef,
-          protocol: proto,
-          availability_mask: decoded.availability_mask,
-          dtcs,
-          switch_logs: sw.logs,
-          raw_logs: rawLogs,
-        };
-      } finally {
-        this._resetDemoBus();
-      }
-    }
-
-    async clearModuleDtcs(moduleDef, force = false) {
-      const ctx = {
-        module_code: moduleDef?.code || "ECM",
-        tx_id: moduleDef?.tx_id || "7DF",
-        rx_id: moduleDef?.rx_id || "",
-      };
-      this._resetDemoBus();
-      const rawRpm = this._simulateRaw("010C");
-      this._logBus("010C", rawRpm, 10, { module_code: "ECM", tx_id: "7DF", rx_id: "" });
-      const dRpm = OBDCore.extractDataBytes(rawRpm, "41", "0C");
-      const rpm = dRpm.length >= 2 ? Math.round((parseInt(dRpm[0], 16) * 256 + parseInt(dRpm[1], 16)) / 4) : 0;
-      if (rpm > 0 && !force) {
-        return {
-          ok: false,
-          koeo_warning: true,
-          rpm,
-          module: moduleDef,
-          module_code: ctx.module_code,
-          error: `Modo Demo simulando motor en marcha (${rpm} RPM). El borrado UDS (14 FF FF FF) exige contacto ON con motor APAGADO (0 RPM, KOEO).`,
-        };
-      }
-      try {
-        const sw = await this.switchModule(moduleDef);
-        const rawClr = this._simulateRaw("14FFFFFF");
-        this._logBus("14FFFFFF", rawClr, 18, ctx);
-        return {
-          ok: true,
-          module: moduleDef,
-          module_code: ctx.module_code,
-          rpm,
-          raw: rawClr,
-          switch_logs: sw.logs,
-          message: `Modo Demo: Memoria de fallas borrada en ${ctx.module_code} (Respuesta 54).`,
-        };
-      } finally {
-        this._resetDemoBus();
-      }
-    }
-
-    async sweepUdsDids(moduleDef, opts = {}) {
-      const ctx = {
-        module_code: moduleDef?.code || "ECM",
-        tx_id: moduleDef?.tx_id || "7DF",
-        rx_id: moduleDef?.rx_id || "",
-      };
-      try {
-        const res = await OBDCore.sweepUdsDids(
-          (cmd, _tMs, c) => {
-            const raw = this._simulateRaw(cmd);
-            this._logBus(cmd, raw, 8, c || ctx);
-            return raw;
-          },
-          moduleDef,
-          {
-            startDid: opts.startDid || opts.start_did || "F180",
-            endDid: opts.endDid || opts.end_did || "F19F",
-            delayMs: opts.delayMs ?? opts.delay_ms ?? 10,
-            maxCount: opts.maxCount ?? opts.max_count ?? 256,
-            sessionCmd: opts.sessionCmd ?? opts.session_cmd ?? null,
-            timeoutMs: opts.timeoutMs || 400,
-          }
-        );
-        res.module = moduleDef || null;
-        res.module_code = ctx.module_code;
-        res.vehicle_slug = opts.vehicleSlug || this.vehicleSlug;
-        return res;
-      } finally {
-        this._resetDemoBus();
-      }
     }
 
     async pollIds(targetIds, profileSignals = null) {
@@ -2672,17 +2392,70 @@
     return { ok: false, error: "Entorno sin soporte de exportación de archivos.", filename: cleanName };
   }
 
-  class CapacitorTcpTransport extends DirectELMEngine {
-    constructor() {
+  /** Base compartida para drivers nativos Capacitor (ElmTcp / ElmBluetooth). */
+  class _CapacitorPluginTransport extends DirectELMEngine {
+    constructor(pluginName) {
       super();
-      this.host = "192.168.0.10";
-      this.port = 35000;
-      this.bindWifi = true;
+      this._pluginName = pluginName;
       this._plugin = null;
     }
 
     _getPlugin() {
-      return global.Capacitor?.Plugins?.ElmTcp || null;
+      return global.Capacitor?.Plugins?.[this._pluginName] || null;
+    }
+
+    async _sendPluginCommand(cmd, timeoutMs = 1500, delayMs = 0) {
+      const plugin = this._plugin || this._getPlugin();
+      if (!plugin) return "";
+      try {
+        const res = await plugin.sendCommand({
+          cmd: String(cmd || ""),
+          timeoutMs: Number(timeoutMs) || 1500,
+          delayMs: Number(delayMs) || 0,
+        });
+        if (res && typeof res === "object" && res.ok === false && /no conectado|not connected|closed|broken|cerrado/i.test(res.error || res.message || "")) {
+          this.mode = "disconnected";
+        }
+        const raw = typeof res === "string" ? res : (res?.raw ?? res?.response ?? res?.data ?? "");
+        return String(raw || "").replace(/>/g, "").trim();
+      } catch (e) {
+        this.lastError = e?.message || String(e);
+        if (/no conectado|not connected|closed|broken|socket|cerrado|desconexi/i.test(this.lastError)) {
+          this.mode = "disconnected";
+        }
+        return "";
+      }
+    }
+
+    async _sendTracked(cmd, timeoutMs = 1500, ctx = {}) {
+      const t0 = performance.now();
+      const raw = await this._sendPluginCommand(cmd, timeoutMs, ctx.delayMs || 0);
+      this._logBus(cmd, raw, performance.now() - t0, ctx);
+      return raw;
+    }
+
+    async sendAT(cmd, timeoutMs = 1500, delayMs = 0) {
+      return this._enqueue(() => this._sendTracked(cmd, timeoutMs, { delayMs }));
+    }
+
+    async disconnect() {
+      this.mode = "disconnected";
+      const plugin = this._plugin || this._getPlugin();
+      this._plugin = null;
+      if (plugin && typeof plugin.disconnect === "function") {
+        try {
+          await plugin.disconnect();
+        } catch (_) {}
+      }
+    }
+  }
+
+  class CapacitorTcpTransport extends _CapacitorPluginTransport {
+    constructor() {
+      super("ElmTcp");
+      this.host = "192.168.0.10";
+      this.port = 35000;
+      this.bindWifi = true;
     }
 
     async connect(hostOrOpts = "192.168.0.10", port = 35000, opts = {}) {
@@ -2738,74 +2511,19 @@
         return { ok: false, message: `Error TCP Wi-Fi Nativo: ${this.lastError}` };
       }
     }
-
-    async _sendTcpCommand(cmd, timeoutMs = 1500, delayMs = 0) {
-      const plugin = this._plugin || this._getPlugin();
-      if (!plugin) return "";
-      try {
-        const res = await plugin.sendCommand({
-          cmd: String(cmd || ""),
-          timeoutMs: Number(timeoutMs) || 1500,
-          delayMs: Number(delayMs) || 0,
-        });
-        if (res && typeof res === "object" && res.ok === false && /no conectado|not connected|closed|broken/i.test(res.error || res.message || "")) {
-          this.mode = "disconnected";
-        }
-        const raw = typeof res === "string" ? res : (res?.raw ?? res?.response ?? res?.data ?? "");
-        return String(raw || "").replace(/>/g, "").trim();
-      } catch (e) {
-        this.lastError = e?.message || String(e);
-        if (/no conectado|not connected|closed|broken|socket/i.test(this.lastError)) {
-          this.mode = "disconnected";
-        }
-        return "";
-      }
-    }
-
-    async _sendTracked(cmd, timeoutMs = 1500, ctx = {}) {
-      const t0 = performance.now();
-      const raw = await this._sendTcpCommand(cmd, timeoutMs, ctx.delayMs || 0);
-      this._logBus(cmd, raw, performance.now() - t0, ctx);
-      return raw;
-    }
-
-    async sendAT(cmd, timeoutMs = 1500, delayMs = 0) {
-      return this._enqueue(async () => {
-        const t0 = performance.now();
-        const raw = await this._sendTcpCommand(cmd, timeoutMs, delayMs);
-        this._logBus(cmd, raw, performance.now() - t0);
-        return raw;
-      });
-    }
-
-    async disconnect() {
-      this.mode = "disconnected";
-      const plugin = this._plugin || this._getPlugin();
-      this._plugin = null;
-      if (plugin && typeof plugin.disconnect === "function") {
-        try {
-          await plugin.disconnect();
-        } catch (_) {}
-      }
-    }
   }
 
   /** Driver 4C: Capacitor Bluetooth Nativo (Android BLE GATT + Classic SPP RFCOMM via Plugin ElmBluetooth) */
-  class CapacitorBluetoothTransport extends DirectELMEngine {
+  class CapacitorBluetoothTransport extends _CapacitorPluginTransport {
     constructor() {
-      super();
+      super("ElmBluetooth");
       this.address = "";
       this.deviceName = "";
       this.btMode = "auto";
-      this._plugin = null;
     }
 
     static _getPlugin() {
       return global.Capacitor?.Plugins?.ElmBluetooth || null;
-    }
-
-    _getPlugin() {
-      return CapacitorBluetoothTransport._getPlugin();
     }
 
     static async listDevices(opts = {}) {
@@ -2875,56 +2593,6 @@
         this._plugin = null;
         this.lastError = e?.message || String(e);
         return { ok: false, message: `Error Bluetooth Nativo: ${this.lastError}` };
-      }
-    }
-
-    async _sendBtCommand(cmd, timeoutMs = 1500, delayMs = 0) {
-      const plugin = this._plugin || this._getPlugin();
-      if (!plugin) return "";
-      try {
-        const res = await plugin.sendCommand({
-          cmd: String(cmd || ""),
-          timeoutMs: Number(timeoutMs) || 1500,
-          delayMs: Number(delayMs) || 0,
-        });
-        if (res && typeof res === "object" && res.ok === false && /no conectado|not connected|closed|cerrado/i.test(res.error || res.message || "")) {
-          this.mode = "disconnected";
-        }
-        const raw = typeof res === "string" ? res : (res?.raw ?? res?.response ?? res?.data ?? "");
-        return String(raw || "").replace(/>/g, "").trim();
-      } catch (e) {
-        this.lastError = e?.message || String(e);
-        if (/no conectado|not connected|closed|cerrado|desconexi/i.test(this.lastError)) {
-          this.mode = "disconnected";
-        }
-        return "";
-      }
-    }
-
-    async _sendTracked(cmd, timeoutMs = 1500, ctx = {}) {
-      const t0 = performance.now();
-      const raw = await this._sendBtCommand(cmd, timeoutMs, ctx.delayMs || 0);
-      this._logBus(cmd, raw, performance.now() - t0, ctx);
-      return raw;
-    }
-
-    async sendAT(cmd, timeoutMs = 1500, delayMs = 0) {
-      return this._enqueue(async () => {
-        const t0 = performance.now();
-        const raw = await this._sendBtCommand(cmd, timeoutMs, delayMs);
-        this._logBus(cmd, raw, performance.now() - t0);
-        return raw;
-      });
-    }
-
-    async disconnect() {
-      this.mode = "disconnected";
-      const plugin = this._plugin || this._getPlugin();
-      this._plugin = null;
-      if (plugin && typeof plugin.disconnect === "function") {
-        try {
-          await plugin.disconnect();
-        } catch (_) {}
       }
     }
   }

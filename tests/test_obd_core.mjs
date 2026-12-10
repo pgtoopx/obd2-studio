@@ -327,3 +327,123 @@ test("lookupWmiOffline resolves exact 3-char and 2-char WMI prefixes offline", (
   assert.deepEqual(plain(obdCore.lookupWmiOffline("JTDBR32E830000001")), { wmi: "JTD", make: "Toyota" });
   assert.equal(obdCore.lookupWmiOffline("ZZ"), null);
 });
+
+function loadTransportsSandbox(extraGlobals = {}) {
+  const obdCore = loadOBDCore();
+  const code = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "transports.js"), "utf8");
+  const sandbox = {
+    window: null,
+    OBDCore: obdCore,
+    performance: { now: () => Date.now() },
+    console,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math,
+    JSON,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Map,
+    Set,
+    RegExp,
+    Error,
+    Promise,
+    ...extraGlobals,
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(code, sandbox);
+  return sandbox;
+}
+
+test("DemoTransport inherits DirectELMEngine scanner methods and simulates DTCs/DPF", async () => {
+  const sandbox = loadTransportsSandbox();
+  const demo = new sandbox.OBDTransports.DemoTransport("generic_diesel");
+  const conn = await demo.connect({ vehicleSlug: "generic_diesel" });
+  assert.equal(conn.ok, true);
+
+  const dtcsBefore = await demo.readDTCs();
+  assert.equal(dtcsBefore.ok, true);
+  assert.equal(dtcsBefore.confirmed[0].code, "P0299");
+
+  const ecuDisc = await demo.discoverEcus("powertrain_11bit", "ATSP6", 50);
+  assert.equal(ecuDisc.ok, true);
+  assert.ok(ecuDisc.ecus.length >= 1);
+
+  const ident = await demo.readEcuIdentSheet({ code: "ECM", tx_id: "7E0", rx_id: "7E8" });
+  assert.equal(ident.ok, true);
+  assert.ok(ident.values?.F190);
+
+  const scan = await demo.execScannerCommand({ code: "ECM", tx_id: "7E0", rx_id: "7E8" }, "0105");
+  assert.equal(scan.ok, true);
+  assert.equal(scan.results.length, 1);
+
+  const clr = await demo.clearDTCs();
+  assert.equal(clr.ok, true);
+  const dtcsAfter = await demo.readDTCs();
+  assert.equal(dtcsAfter.confirmed.length, 0);
+});
+
+test("CapacitorTcpTransport connects, runs AT commands, and disconnects via _CapacitorPluginTransport", async () => {
+  const calls = [];
+  const sandbox = loadTransportsSandbox({
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: {
+        ElmTcp: {
+          async connect(opts) {
+            calls.push(["connect", opts.host, opts.port]);
+            return { ok: true, host: opts.host, port: opts.port };
+          },
+          async sendCommand(opts) {
+            calls.push(["sendCommand", opts.cmd]);
+            if (opts.cmd === "ATI") return { ok: true, raw: "ELM327 v2.3" };
+            return { ok: true, raw: "OK" };
+          },
+          async disconnect() {
+            calls.push(["disconnect"]);
+            return { ok: true };
+          },
+        },
+      },
+    },
+  });
+
+  const tcp = new sandbox.OBDTransports.CapacitorTcpTransport();
+  const res = await tcp.connect({ host: "192.168.0.10", port: 35000 });
+  assert.equal(res.ok, true);
+  assert.equal(tcp.mode, "wifi");
+  assert.ok(calls.some(([fn, cmd]) => fn === "sendCommand" && cmd === "ATZ"));
+  await tcp.disconnect();
+  assert.equal(tcp.mode, "disconnected");
+});
+
+test("ReplayTransport replays local rawBusBuffer frames and terminal mutating command guard catches 04/14/2E", async () => {
+  const sandbox = loadTransportsSandbox();
+  const replay = new sandbox.OBDTransports.ReplayTransport("http://127.0.0.1:8080");
+  const res = await replay.connect({
+    useBuffer: true,
+    vehicleSlug: "generic_obd2",
+    logs: [
+      { cmd: "0105", raw_response: "7E8 03 41 05 7B", module_code: "ECM", tx_id: "7DF", rx_id: "7E8" },
+      { cmd: "ATRV", raw_response: "12.6V", module_code: "ECM", tx_id: "7DF", rx_id: "--" },
+    ],
+  });
+  assert.equal(res.ok, true);
+  assert.equal(replay.mode, "replay");
+  assert.equal(replay.latest["0105"]?.value, 83);
+  assert.equal(replay.batteryVoltage, 12.6);
+  assert.equal((await replay.clearDTCs()).ok, false);
+
+  const termCode = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "terminal.js"), "utf8");
+  const termSandbox = { console, String, RegExp };
+  vm.runInNewContext(termCode, termSandbox);
+  assert.equal(termSandbox._isPotentiallyMutatingCommand("04"), true);
+  assert.equal(termSandbox._isPotentiallyMutatingCommand("14 FF FF FF"), true);
+  assert.equal(termSandbox._isPotentiallyMutatingCommand("2E F1 90 41"), true);
+  assert.equal(termSandbox._isPotentiallyMutatingCommand("10 02"), true);
+  assert.equal(termSandbox._isPotentiallyMutatingCommand("010C"), false);
+  assert.equal(termSandbox._isPotentiallyMutatingCommand("ATRV"), false);
+});
