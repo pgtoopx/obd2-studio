@@ -2481,6 +2481,68 @@ class TestUniversalizationBaseline(unittest.TestCase):
         self.assertIn("ATSP5", sent)
         self.assertNotIn("ATSP6", sent)
 
+    def test_t1_protocol_and_bridge_bugfix_regressions(self):
+        # 1. discover_ecus must not mark supports_uds=True for OBD2-only (0902) or NRC 0x11-only replies
+        state = {"tx": "7DF"}
+
+        def tx_obd_and_nrc11(cmd, _t):
+            c = cmd.strip().upper()
+            if c.startswith("ATSH "):
+                state["tx"] = c.split()[1]
+                return "OK"
+            if c == "0902":
+                return "7E8 10 14 49 02 01 4B 50 41\n7E8 21 32 30 32 32 4D 55 53\n7E8 22 53 4F 44 32 32 30 31"
+            if c == "1001" and state["tx"] == "7E1":
+                return "7E9 03 7F 10 11"
+            if c == "22F187" and state["tx"] == "7E1":
+                return "7E9 03 7F 22 11"
+            return "NO DATA"
+
+        disc = discover_ecus(tx_obd_and_nrc11, timeout_ms=200)
+        by_rx = {e["rx_id"]: e for e in disc["ecus"]}
+        self.assertIn("7E8", by_rx)
+        self.assertFalse(by_rx["7E8"]["supports_uds"])
+        self.assertIn("7E9", by_rx)
+        self.assertFalse(by_rx["7E9"]["supports_uds"])
+
+        # 2. clear_dtcs must reject false-positive "44" substrings (e.g., NRC 7F 04 44 or 1440) and accept 0x44 response frame
+        bridge = OBDBridge(db=self.db)
+        bridge.mode = "live"
+        bridge.set_vehicle("generic_gasoline")
+
+        def tx_reject_false44(cmd, delay=0.1):
+            c = cmd.strip().upper()
+            if c == "010C":
+                return "7E8 04 41 0C 00 00", parse_elm_frames("7E8 04 41 0C 00 00")
+            if c == "04":
+                return "7E8 03 7F 04 44", parse_elm_frames("7E8 03 7F 04 44")
+            if c == "0101":
+                return "7E8 06 41 01 00 07 61 00", parse_elm_frames("7E8 06 41 01 00 07 61 00")
+            return "NO DATA", parse_elm_frames("NO DATA")
+
+        bridge._transact_logged = tx_reject_false44
+        bad_clear = bridge.clear_dtcs()
+        self.assertFalse(bad_clear["ok"])
+
+        # read_dtcs_and_freeze_frame uses decode_im_readiness (spark monitors supported/ready accurately)
+        dtcs = bridge.read_dtcs_and_freeze_frame()
+        self.assertTrue(dtcs["ok"])
+        self.assertIn("catalyst", dtcs["monitors"])
+        self.assertEqual(dtcs["monitors"]["catalyst"], "OK")
+        self.assertNotIn("dpf_pm", dtcs["monitors"])
+
+        def tx_accept_44(cmd, delay=0.1):
+            c = cmd.strip().upper()
+            if c == "010C":
+                return "7E8 04 41 0C 00 00", parse_elm_frames("7E8 04 41 0C 00 00")
+            if c == "04":
+                return "7E8 01 44", parse_elm_frames("7E8 01 44")
+            return "NO DATA", parse_elm_frames("NO DATA")
+
+        bridge._transact_logged = tx_accept_44
+        good_clear = bridge.clear_dtcs()
+        self.assertTrue(good_clear["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

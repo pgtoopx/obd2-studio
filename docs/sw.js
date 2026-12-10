@@ -1,4 +1,4 @@
-const CACHE_NAME = "obd2-studio-v14";
+const CACHE_NAME = "obd2-studio-v15";
 const LOCAL_ASSETS = [
   "./",
   "./index.html",
@@ -6,7 +6,6 @@ const LOCAL_ASSETS = [
   "./icon.svg",
   "./css/app.css",
   "./profiles/catalog.json",
-  "./downloads/obd2-wifi-bridge.py",
   "./js/obd-core.js",
   "./js/storage.js",
   "./js/transports.js",
@@ -22,7 +21,9 @@ const LOCAL_ASSETS = [
   "./js/settings.js",
   "./js/app.js",
 ];
-const EXTERNAL_ASSETS = [
+// Optional assets: absent inside Capacitor APK (sync-web.mjs skips downloads/) or external CDN
+const OPTIONAL_ASSETS = [
+  "./downloads/obd2-wifi-bridge.py",
   "https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js",
 ];
 
@@ -31,11 +32,11 @@ self.addEventListener("install", (event) => {
     (async () => {
       const cache = await caches.open(CACHE_NAME);
       await cache.addAll(LOCAL_ASSETS);
-      for (const url of EXTERNAL_ASSETS) {
+      for (const url of OPTIONAL_ASSETS) {
         try {
           await cache.add(url);
         } catch (_) {
-          // Optional CDN asset; do not block offline installation of local assets
+          // Optional asset; do not abort offline installation when absent (e.g. Capacitor APK)
         }
       }
     })()
@@ -45,11 +46,12 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
+    (async () => {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)));
+      await self.clients.claim();
+    })()
   );
-  self.clients.claim();
 });
 
 self.addEventListener("fetch", (event) => {

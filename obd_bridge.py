@@ -1534,19 +1534,16 @@ class OBDBridge:
             dtc_count = 0
             monitors = {}
             if len(b_0101) >= 4:
-                byte_a = int(b_0101[0], 16)
-                mil_on = bool(byte_a & 0x80)
-                dtc_count = byte_a & 0x7F
-                byte_b = int(b_0101[1], 16)
-                byte_d = int(b_0101[3], 16)
-                monitors = {
-                    "misfire": "OK" if not (byte_b & 0x10) else "Pendiente",
-                    "fuel_system": "OK" if not (byte_b & 0x20) else "Pendiente",
-                    "components": "OK" if not (byte_b & 0x40) else "Pendiente",
-                    "egr_vvt": "OK" if not (byte_d & 0x80) else "Pendiente",
-                    "dpf_pm": "OK" if not (byte_d & 0x40) else "Pendiente",
-                    "boost_control": "OK" if not (byte_d & 0x08) else "Pendiente",
-                }
+                rd = decode_im_readiness(b_0101)
+                if rd.get("ok"):
+                    mil_on = bool(rd["mil_on"])
+                    dtc_count = int(rd["dtc_count"])
+                    sc_monitors = (rd.get("since_clear") or {}).get("monitors") or {}
+                    monitors = {
+                        k: ("OK" if m.get("status") == "ready" else "Pendiente")
+                        for k, m in sc_monitors.items()
+                        if m.get("supported")
+                    }
 
             def parse_dtc_mode(cmd_hex, resp_mode_hex):
                 raw, parsed = self._transact_logged(cmd_hex, delay=0.15)
@@ -1661,8 +1658,15 @@ class OBDBridge:
                     "error": f"El motor está en marcha ({rpm} RPM). Muchas ECUs exigen contacto ON con motor APAGADO (0 RPM) para aceptar el borrado (Modo 04).",
                 }
 
-            res, _ = self._transact_logged("04", delay=0.5)
-            if "44" in res or "OK" in res:
+            res, parsed = self._transact_logged("04", delay=0.5)
+            frames = (parsed or {}).get("frames") or []
+            has_positive_44 = any(
+                (not f.get("is_negative")) and f.get("payload") and f["payload"][0] == "44"
+                for f in frames
+            )
+            tokens = [t.upper() for t in re.split(r"[\s:]+", (res or "").strip()) if t]
+            has_ok_ack = (not frames) and ("OK" in tokens)
+            if has_positive_44 or has_ok_ack:
                 return {"ok": True, "raw": res, "message": "Memoria de fallas borrada correctamente (Respuesta 44)."}
             return {
                 "ok": False,

@@ -1,7 +1,6 @@
 """
 Motor de protocolo OBD-II / ISO-TP / UDS (ISO 14229) para OBD2 Studio.
 Implementación pura con biblioteca estándar de Python 3.14 (sin dependencias externas obligatorias).
-Integración opcional con `udsoncan` protegida mediante ImportError.
 """
 
 import json
@@ -17,14 +16,6 @@ from pid_catalog import (
     decode_dtc_pair,
     describe_dtc,
 )
-
-try:
-    import udsoncan  # type: ignore
-
-    HAS_UDSONCAN = True
-except ImportError:
-    udsoncan = None
-    HAS_UDSONCAN = False
 
 
 # Códigos de respuesta negativa ISO 14229 (UDS NRC)
@@ -1607,7 +1598,11 @@ def discover_ecus(transact_fn, scan_mode="powertrain_11bit", bus_protocol=None, 
             ecus_by_key.pop(f"18DB33F1->{rx_id}", None)
 
         supports_uds = existing.get("supports_uds", False) or (
-            proto_name != "kwp2000_iso14230" and any(f["frames"] if "frames" in f else True for f in frames)
+            proto_name == "uds_iso14229"
+            and any(
+                (not f.get("is_negative")) or ((f.get("nrc") or {}).get("nrc_int") not in (None, 0x11))
+                for f in frames
+            )
         )
         nrcs = list(existing.get("nrcs", [])) + [
             f["nrc"] for f in frames if f.get("is_negative") and f.get("nrc")

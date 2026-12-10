@@ -29,7 +29,7 @@ def _parse_cmd(cmd_value):
     resp_svc = f"{(svc_int + 0x40) & 0xFF:02X}"
     command = f"{svc_clean}{pid_clean}"
     response_prefix = f"{resp_svc}{pid_clean}"
-    protocol = "obd2_j1979" if svc_int in (0x01, 0x02, 0x09) else "uds_iso14229"
+    protocol = "obd2_j1979" if 0x01 <= svc_int <= 0x0A else "uds_iso14229"
     return command, response_prefix, protocol
 
 
@@ -39,7 +39,7 @@ def _infer_rx_id(tx_id):
         return _STD_HEADER_CODES[tx_upper][2]
     try:
         tx_int = int(tx_upper, 16)
-        if 0x7E0 <= tx_int <= 0x7E7:
+        if 0x700 <= tx_int <= 0x7EF and tx_int != 0x7DF:
             return f"{tx_int + 8:03X}"
     except ValueError:
         pass

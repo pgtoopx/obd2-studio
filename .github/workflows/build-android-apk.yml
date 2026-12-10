@@ -30,13 +30,15 @@ jobs:
       - name: Run Python test suite
         run: python -m unittest discover -s tests -v
 
-      - name: Check JS & Service Worker syntax
+      - name: Check all JS & Service Worker syntax
         run: |
-          node -c docs/js/obd-core.js && \
-          node -c docs/js/storage.js && \
-          node -c docs/js/transports.js && \
-          node -c docs/js/app.js && \
-          node -c docs/sw.js
+          for f in docs/js/*.js docs/sw.js; do
+            echo "Checking $f"
+            node -c "$f"
+          done
+
+      - name: Run JS unit tests
+        run: node --test tests/test_obd_core.mjs
 
   build-apk:
     name: Build & Publish Android APK
@@ -117,6 +119,8 @@ jobs:
               "apkFilename": "obd2-studio-debug.apk",
               "releaseRepo": release_repo,
               "releaseTag": "latest",
+              "defaultCloudUrl": "https://obd2.cognifycl.online",
+              "defaultBridgeUrl": "http://127.0.0.1:8080",
           }
           Path("docs/app-meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
           PY
@@ -239,6 +243,8 @@ jobs:
               "apkFilename": "obd2-studio-debug.apk",
               "releaseRepo": os.environ["RELEASE_REPO"],
               "releaseTag": "latest",
+              "defaultCloudUrl": "https://obd2.cognifycl.online",
+              "defaultBridgeUrl": "http://127.0.0.1:8080",
           }
           Path("docs/app-meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
           PY

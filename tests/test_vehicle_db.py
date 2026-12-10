@@ -193,6 +193,22 @@ class TestOBDbImporter(unittest.TestCase):
         self.assertIn("BASE_SIG", keys)
         self.assertIn("YEAR_SIG", keys)
 
+    def test_import_obdb_sae_modes_and_non_7e_rx_inference(self):
+        signalset = {
+            "commands": [
+                {
+                    "hdr": "7D0",
+                    "cmd": {"06": "01"},
+                    "signals": [{"id": "MISFIRE_MON", "fmt": {"bix": 16, "len": 16}}],
+                }
+            ]
+        }
+        import_obdb_signalset(self.studio_db, "ford_sae_mod", signalset)
+        profile = self.studio_db.resolve_vehicle_profile("ford_sae_mod")
+        mod = next(m for m in profile["modules"] if m["tx_id"] == "7D0")
+        self.assertEqual(mod["rx_id"], "7D8")
+        self.assertEqual(mod["protocol"], "obd2_j1979")
+
 
 class TestVinAutoFillAndServerRoutes(unittest.TestCase):
     def setUp(self):
