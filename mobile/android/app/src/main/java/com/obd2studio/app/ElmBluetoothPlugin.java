@@ -104,7 +104,7 @@ public class ElmBluetoothPlugin extends Plugin {
     private BluetoothGatt bluetoothGatt;
     private BluetoothGattCharacteristic bleWriteChar;
     private BluetoothGattCharacteristic bleNotifyChar;
-    private int bleMaxWriteBytes = 20;
+    private volatile int bleMaxWriteBytes = 20;
 
     private final Object bleLock = new Object();
     private final StringBuilder bleRxBuffer = new StringBuilder();
@@ -112,6 +112,7 @@ public class ElmBluetoothPlugin extends Plugin {
     private volatile CountDownLatch bleWriteLatch;
     private volatile CountDownLatch bleConnectLatch;
     private volatile CountDownLatch bleServicesLatch;
+    private volatile CountDownLatch bleMtuLatch;
     private volatile CountDownLatch bleDescriptorLatch;
     private volatile boolean bleConnected = false;
     private volatile String bleConnectError = null;
@@ -256,11 +257,11 @@ public class ElmBluetoothPlugin extends Plugin {
                         if (!namePrefix.isEmpty() && (name == null || !name.toLowerCase(Locale.US).startsWith(namePrefix))) {
                             return;
                         }
-                        // Skip unnamed BLE beacons unless already bonded
-                        if ((name == null || name.isEmpty()) && !found.containsKey(addr)) {
-                            return;
-                        }
                         synchronized (found) {
+                            // Skip unnamed BLE beacons unless already bonded
+                            if ((name == null || name.isEmpty()) && !found.containsKey(addr)) {
+                                return;
+                            }
                             JSObject existing = found.get(addr);
                             if (existing != null) {
                                 existing.put("rssi", result.getRssi());
@@ -309,7 +310,10 @@ public class ElmBluetoothPlugin extends Plugin {
                 }
             }
 
-            List<JSObject> sorted = new ArrayList<>(found.values());
+            List<JSObject> sorted;
+            synchronized (found) {
+                sorted = new ArrayList<>(found.values());
+            }
             Collections.sort(sorted, (a, b) -> {
                 int scoreA = obdScore(a);
                 int scoreB = obdScore(b);
@@ -529,11 +533,31 @@ public class ElmBluetoothPlugin extends Plugin {
                     gatt.discoverServices();
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     bleConnected = false;
+                    if ("ble".equals(activeMode)) {
+                        activeMode = "disconnected";
+                    }
                     if (status != BluetoothGatt.GATT_SUCCESS) {
                         bleConnectError = "Desconexión GATT (status " + status + ")";
                     }
+                    BluetoothGatt gattToClose = null;
+                    synchronized (bleLock) {
+                        bleWriteChar = null;
+                        bleNotifyChar = null;
+                        if (bluetoothGatt == gatt) {
+                            bluetoothGatt = null;
+                            gattToClose = gatt;
+                        }
+                    }
+                    if (gattToClose != null) {
+                        try {
+                            gattToClose.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
                     bleConnectLatch.countDown();
                     bleServicesLatch.countDown();
+                    if (bleMtuLatch != null) bleMtuLatch.countDown();
+                    if (bleDescriptorLatch != null) bleDescriptorLatch.countDown();
                     if (blePromptLatch != null) blePromptLatch.countDown();
                     if (bleWriteLatch != null) bleWriteLatch.countDown();
                 }
@@ -552,6 +576,7 @@ public class ElmBluetoothPlugin extends Plugin {
                 if (status == BluetoothGatt.GATT_SUCCESS && mtu > 23) {
                     bleMaxWriteBytes = Math.min(mtu - 3, 240);
                 }
+                if (bleMtuLatch != null) bleMtuLatch.countDown();
             }
 
             @Override
@@ -622,10 +647,15 @@ public class ElmBluetoothPlugin extends Plugin {
         bleNotifyChar = matchedNotify;
         bleWriteChar = matchedWrite;
 
-        // Request larger MTU best-effort
+        // Request larger MTU and await onMtuChanged so writeDescriptor does not collide in GATT queue
         try {
-            bluetoothGatt.requestMtu(247);
+            bleMtuLatch = new CountDownLatch(1);
+            if (bluetoothGatt.requestMtu(247)) {
+                bleMtuLatch.await(1000, TimeUnit.MILLISECONDS);
+            }
         } catch (Exception ignored) {
+        } finally {
+            bleMtuLatch = null;
         }
 
         // Enable notifications / indications
@@ -637,13 +667,17 @@ public class ElmBluetoothPlugin extends Plugin {
                     ? BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                     : BluetoothGattDescriptor.ENABLE_INDICATION_VALUE;
             bleDescriptorLatch = new CountDownLatch(1);
+            boolean descStarted;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                bluetoothGatt.writeDescriptor(cccd, enableVal);
+                descStarted = bluetoothGatt.writeDescriptor(cccd, enableVal) == 0;
             } else {
                 cccd.setValue(enableVal);
-                bluetoothGatt.writeDescriptor(cccd);
+                descStarted = bluetoothGatt.writeDescriptor(cccd);
             }
-            bleDescriptorLatch.await(1500, TimeUnit.MILLISECONDS);
+            if (descStarted) {
+                bleDescriptorLatch.await(1500, TimeUnit.MILLISECONDS);
+            }
+            bleDescriptorLatch = null;
         }
     }
 
@@ -749,6 +783,14 @@ public class ElmBluetoothPlugin extends Plugin {
     protected void handleOnDestroy() {
         ioExecutor.execute(this::closeInternal);
         ioExecutor.shutdown();
+        try {
+            if (!ioExecutor.awaitTermination(500, TimeUnit.MILLISECONDS)) {
+                ioExecutor.shutdownNow();
+            }
+        } catch (InterruptedException ignored) {
+            ioExecutor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
         super.handleOnDestroy();
     }
 
@@ -948,22 +990,27 @@ public class ElmBluetoothPlugin extends Plugin {
         rfcommOut = null;
         rfcommSocket = null;
 
-        bleConnected = false;
-        bleWriteChar = null;
-        bleNotifyChar = null;
-        if (bluetoothGatt != null) {
-            try {
-                bluetoothGatt.disconnect();
-            } catch (Exception ignored) {
-            }
-            try {
-                bluetoothGatt.close();
-            } catch (Exception ignored) {
-            }
+        BluetoothGatt gattToClose;
+        synchronized (bleLock) {
+            bleConnected = false;
+            bleWriteChar = null;
+            bleNotifyChar = null;
+            gattToClose = bluetoothGatt;
             bluetoothGatt = null;
+        }
+        if (gattToClose != null) {
+            try {
+                gattToClose.disconnect();
+            } catch (Exception ignored) {
+            }
+            try {
+                gattToClose.close();
+            } catch (Exception ignored) {
+            }
         }
         if (bleConnectLatch != null) bleConnectLatch.countDown();
         if (bleServicesLatch != null) bleServicesLatch.countDown();
+        if (bleMtuLatch != null) bleMtuLatch.countDown();
         if (bleDescriptorLatch != null) bleDescriptorLatch.countDown();
         if (bleWriteLatch != null) bleWriteLatch.countDown();
         if (blePromptLatch != null) blePromptLatch.countDown();

@@ -40,7 +40,6 @@ public class ElmTcpPlugin extends Plugin {
     private InputStream inputStream;
     private OutputStream outputStream;
     private ConnectivityManager.NetworkCallback activeNetworkCallback;
-    private Network activeWifiNetwork;
     private String connectedHost = "";
     private int connectedPort = 0;
     private boolean wifiBound = false;
@@ -62,7 +61,6 @@ public class ElmTcpPlugin extends Plugin {
                     Network wifiNet = acquireWifiNetwork(Math.min(timeoutMs, 2500));
                     if (wifiNet != null) {
                         sock = wifiNet.getSocketFactory().createSocket();
-                        activeWifiNetwork = wifiNet;
                         bound = true;
                     }
                 }
@@ -172,6 +170,14 @@ public class ElmTcpPlugin extends Plugin {
     protected void handleOnDestroy() {
         ioExecutor.execute(this::closeInternal);
         ioExecutor.shutdown();
+        try {
+            if (!ioExecutor.awaitTermination(500, TimeUnit.MILLISECONDS)) {
+                ioExecutor.shutdownNow();
+            }
+        } catch (InterruptedException ignored) {
+            ioExecutor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
         super.handleOnDestroy();
     }
 
@@ -277,6 +283,7 @@ public class ElmTcpPlugin extends Plugin {
         };
 
         try {
+            unregisterWifiCallback();
             activeNetworkCallback = cb;
             cm.requestNetwork(request, cb);
             latch.await(waitMs, TimeUnit.MILLISECONDS);
@@ -301,7 +308,6 @@ public class ElmTcpPlugin extends Plugin {
             }
             activeNetworkCallback = null;
         }
-        activeWifiNetwork = null;
     }
 
     private void closeInternal() {
