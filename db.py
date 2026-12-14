@@ -2161,8 +2161,16 @@ class StudioDB:
                 ).fetchall()
                 return [dict(r) for r in rows]
 
-    def import_jsonl_session(self, jsonl_text, filename=None, vehicle_slug=None, vin=None):
-        """Importa tramas desde texto JSONL (RawBusBuffer o raw_bus_logs) en una nueva sesión cerrada."""
+    def import_jsonl_session(
+        self,
+        jsonl_text,
+        filename=None,
+        vehicle_slug=None,
+        vin=None,
+        session_id=None,
+        finalize=True,
+    ):
+        """Importa tramas desde texto JSONL (RawBusBuffer o raw_bus_logs) en una nueva sesión o anexa un lote a una existente."""
         if not isinstance(jsonl_text, str) or not jsonl_text.strip():
             raise ValueError("El contenido JSONL está vacío")
 
@@ -2266,31 +2274,42 @@ class StudioDB:
         if not rows_to_insert:
             raise ValueError("No se encontraron entradas JSONL válidas para importar")
 
-        summary_json = json.dumps(
-            {"filename": filename, "imported_count": len(rows_to_insert)},
-            ensure_ascii=False,
-        )
+        session_status = "closed" if finalize else "importing"
 
         with self._lock:
             with self._connect() as conn:
-                resolved_slug = None
-                if vehicle_slug:
-                    exists = conn.execute(
-                        "SELECT 1 FROM vehicles WHERE slug = ?",
-                        (vehicle_slug,),
+                if session_id is not None:
+                    sid = int(session_id)
+                    existing = conn.execute(
+                        "SELECT id, summary_json FROM diagnostic_sessions WHERE id = ?",
+                        (sid,),
                     ).fetchone()
-                    if exists:
-                        resolved_slug = vehicle_slug
+                    if not existing:
+                        raise LookupError(f"Sesión #{sid} no encontrada")
+                else:
+                    summary_json = json.dumps(
+                        {"filename": filename, "imported_count": len(rows_to_insert)},
+                        ensure_ascii=False,
+                    )
+                    resolved_slug = None
+                    if vehicle_slug:
+                        exists = conn.execute(
+                            "SELECT 1 FROM vehicles WHERE slug = ?",
+                            (vehicle_slug,),
+                        ).fetchone()
+                        if exists:
+                            resolved_slug = vehicle_slug
 
-                cur = conn.execute(
-                    """
-                    INSERT INTO diagnostic_sessions
-                    (vehicle_slug, connection_id, mode, adapter_version, protocol, vin, status, started_at, ended_at, summary_json)
-                    VALUES (?, NULL, 'imported_jsonl', ?, 'JSONL', ?, 'closed', ?, ?, ?)
-                    """,
-                    (resolved_slug, filename or "JSONL Import", vin, now_iso, now_iso, summary_json),
-                )
-                sid = cur.lastrowid
+                    cur = conn.execute(
+                        """
+                        INSERT INTO diagnostic_sessions
+                        (vehicle_slug, connection_id, mode, adapter_version, protocol, vin, status, started_at, ended_at, summary_json)
+                        VALUES (?, NULL, 'imported_jsonl', ?, 'JSONL', ?, ?, ?, ?, ?)
+                        """,
+                        (resolved_slug, filename or "JSONL Import", vin, session_status, now_iso, now_iso, summary_json),
+                    )
+                    sid = cur.lastrowid
+
                 conn.executemany(
                     """
                     INSERT INTO raw_bus_logs
@@ -2300,7 +2319,44 @@ class StudioDB:
                     """,
                     [(sid, *r) for r in rows_to_insert],
                 )
-                return {"ok": True, "session_id": sid, "imported_count": len(rows_to_insert)}
+
+                if session_id is not None:
+                    total_row = conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM raw_bus_logs WHERE session_id = ?",
+                        (sid,),
+                    ).fetchone()
+                    total_count = int(total_row["cnt"]) if total_row else len(rows_to_insert)
+
+                    summary = {}
+                    if existing["summary_json"]:
+                        try:
+                            parsed_summary = json.loads(existing["summary_json"])
+                            if isinstance(parsed_summary, dict):
+                                summary = parsed_summary
+                        except Exception:
+                            summary = {}
+                    if filename and not summary.get("filename"):
+                        summary["filename"] = filename
+                    summary["imported_count"] = total_count
+
+                    conn.execute(
+                        """
+                        UPDATE diagnostic_sessions
+                        SET status = ?, ended_at = ?, summary_json = ?
+                        WHERE id = ?
+                        """,
+                        (session_status, now_iso, json.dumps(summary, ensure_ascii=False), sid),
+                    )
+                else:
+                    total_count = len(rows_to_insert)
+
+                return {
+                    "ok": True,
+                    "session_id": sid,
+                    "imported_count": len(rows_to_insert),
+                    "total_imported_count": total_count,
+                    "status": session_status,
+                }
 
     def export_catalog_json(self, output_path=None):
         """Exporta de forma atómica los perfiles resueltos, descripciones NRC y DTC a un archivo JSON para la PWA."""

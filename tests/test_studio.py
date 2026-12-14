@@ -1888,6 +1888,76 @@ class TestCloudAndPortableJsonl(unittest.TestCase):
         self.assertEqual(st, 400)
         self.assertFalse(bad["ok"])
 
+    def test_http_chunked_import_jsonl_supports_large_multi_megabyte_recordings(self):
+        from server import MAX_JSON_BODY_BYTES
+
+        # Simulate a large recording (>2 MiB total JSONL, e.g. ~14,000 raw frames)
+        sample_line = json.dumps({
+            "ts": 1760000000.0,
+            "iso_time": "2026-12-13T18:05:47Z",
+            "direction": "tx_rx",
+            "module_code": "ECM",
+            "tx_id": "7E0",
+            "rx_id": "7E8",
+            "command": "010C",
+            "raw_response": "7E8 04 41 0C 1A F8 00 00 00",
+            "status": "ok",
+        })
+        total_lines = 14000
+        all_lines = [sample_line for _ in range(total_lines)]
+        full_jsonl = "\n".join(all_lines)
+        self.assertGreater(len(full_jsonl.encode("utf-8")), MAX_JSON_BODY_BYTES)
+
+        # Chunked upload succeeds and ends as a closed session with all 14,000 rows
+        chunk_size = 3500
+        chunks = ["\n".join(all_lines[i:i + chunk_size]) for i in range(0, total_lines, chunk_size)]
+        self.assertEqual(len(chunks), 4)
+
+        sid = None
+        for idx, chunk in enumerate(chunks):
+            is_last = idx == len(chunks) - 1
+            payload = {"content": chunk, "finalize": is_last}
+            if idx == 0:
+                payload.update({
+                    "filename": "grabacion_camioneta.jsonl",
+                    "vehicle_slug": "ssangyong_musso_2022_d22dtr",
+                    "vin": "KPA2022MUSSOD2201",
+                })
+            else:
+                payload["session_id"] = sid
+
+            st, res = _http_json(
+                f"{self.base_url}/api/sessions/import-jsonl",
+                method="POST",
+                payload=payload,
+            )
+            self.assertEqual(st, 201 if idx == 0 else 200)
+            self.assertTrue(res["ok"])
+            sid = res["session_id"]
+            self.assertEqual(res["imported_count"], chunk_size)
+            self.assertEqual(res["total_imported_count"], (idx + 1) * chunk_size)
+            self.assertEqual(res["status"], "closed" if is_last else "importing")
+
+        st_sess, sess_data = _http_json(f"{self.base_url}/api/sessions/{sid}")
+        self.assertEqual(st_sess, 200)
+        self.assertEqual(sess_data["session"]["status"], "closed")
+        self.assertEqual(sess_data["session"]["raw_count"], total_lines)
+
+        # Unknown or invalid session_id returns 404 / 400
+        st_missing, _ = _http_json(
+            f"{self.base_url}/api/sessions/import-jsonl",
+            method="POST",
+            payload={"session_id": 999999, "content": sample_line, "finalize": True},
+        )
+        self.assertEqual(st_missing, 404)
+
+        st_bad_sid, _ = _http_json(
+            f"{self.base_url}/api/sessions/import-jsonl",
+            method="POST",
+            payload={"session_id": True, "content": sample_line},
+        )
+        self.assertEqual(st_bad_sid, 400)
+
 
 class TestBugFixRegressions(unittest.TestCase):
     def test_wifi_bridge_raw_cmd_preserves_newlines_and_status_capabilities(self):

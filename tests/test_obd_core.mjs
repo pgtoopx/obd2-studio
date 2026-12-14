@@ -767,3 +767,99 @@ test("manual disconnectOBD during in-flight pollIds does not trigger spurious au
   await sandbox.stopCsvLogging();
   sandbox.stopPolling();
 });
+
+test("uploadStoredRecordingToCloud chunks large recordings below 2 MiB and cleans up on mid-upload failure", async () => {
+  const requests = [];
+  const alerts = [];
+  const rawRows = Array.from({ length: 14000 }, (_, idx) => ({
+    ts: 1760000000 + idx,
+    iso_time: "2026-12-13T18:05:47.000Z",
+    direction: "tx_rx",
+    module_code: "ECM",
+    tx_id: "7E0",
+    rx_id: "7E8",
+    command: "010C",
+    raw_response: `7E8 04 41 0C 1A F8 00 00 00 #${idx}`,
+    status: "ok",
+  }));
+
+  const { sandbox } = loadAppRuntimeSandbox({
+    Capacitor: { isNativePlatform: () => false, Plugins: {} },
+  });
+  sandbox.location = { protocol: "https:", hostname: "obd2.cognifycl.online", origin: "https://obd2.cognifycl.online" };
+  sandbox.updateBackendBadge = () => {};
+  sandbox.showConnAlert = (msg, type) => alerts.push([msg, type]);
+  sandbox.OBDStorage.getRecording = async () => ({
+    id: "rec_big_1",
+    startedAt: "2026-12-13T18:05:47.000Z",
+    vin: "KPA2022MUSSOD2201",
+    rawRows,
+  });
+  sandbox.fetch = async (url, opts = {}) => {
+    const method = opts.method || "GET";
+    const bodyStr = opts.body || "";
+    const parsed = bodyStr ? JSON.parse(bodyStr) : null;
+    const prevTotal = requests
+      .filter((r) => r.url.endsWith("/api/sessions/import-jsonl"))
+      .reduce((acc, r) => acc + r.body.content.split("\n").filter(Boolean).length, 0);
+    requests.push({ url, method, bodyBytes: Buffer.byteLength(bodyStr, "utf8"), body: parsed });
+    if (url.endsWith("/api/sessions/import-jsonl")) {
+      const lines = parsed.content.split("\n").filter(Boolean).length;
+      return {
+        ok: true,
+        status: parsed.session_id ? 200 : 201,
+        json: async () => ({
+          ok: true,
+          session_id: 77,
+          imported_count: lines,
+          total_imported_count: prevTotal + lines,
+          status: parsed.finalize ? "closed" : "importing",
+        }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, sessions: [] }) };
+  };
+
+  const btnEl = { disabled: false, innerText: "☁️ Subir a la nube" };
+  await sandbox.uploadStoredRecordingToCloud("rec_big_1", btnEl);
+
+  const importReqs = requests.filter((r) => r.url.endsWith("/api/sessions/import-jsonl"));
+  assert.ok(importReqs.length >= 3, `Expected >=3 chunks, got ${importReqs.length}`);
+  for (let i = 0; i < importReqs.length; i++) {
+    assert.ok(importReqs[i].bodyBytes < 2 * 1024 * 1024, `Chunk ${i} exceeded 2 MiB`);
+    assert.equal(importReqs[i].body.finalize, i === importReqs.length - 1);
+    if (i === 0) {
+      assert.equal(importReqs[i].body.session_id, undefined);
+      assert.equal(importReqs[i].body.vin, "KPA2022MUSSOD2201");
+    } else {
+      assert.equal(importReqs[i].body.session_id, 77);
+    }
+  }
+  assert.equal(btnEl.disabled, false);
+  assert.equal(btnEl.innerText, "☁️ Subir a la nube");
+  assert.ok(alerts.some(([m, t]) => t === "success" && m.includes("Sesión #77") && m.includes("14000 tramas")));
+
+  // Failure on chunk 2 should clean up partial session #88 via DELETE
+  const cleanupReqs = [];
+  let callIdx = 0;
+  sandbox.fetch = async (url, opts = {}) => {
+    cleanupReqs.push({ url, method: opts.method || "GET" });
+    if (url.endsWith("/api/sessions/import-jsonl")) {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return { ok: true, status: 201, json: async () => ({ ok: true, session_id: 88, imported_count: 1 }) };
+      }
+      return { ok: false, status: 500, json: async () => ({ ok: false, error: "Error simulado en lote 2" }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+
+  await assert.rejects(
+    () => sandbox.uploadJsonlInChunks({
+      content: rawRows.slice(0, 5000).map((r) => JSON.stringify(r)).join("\n"),
+      filename: "fail.jsonl",
+    }),
+    /Error simulado en lote 2/
+  );
+  assert.ok(cleanupReqs.some((r) => r.method === "DELETE" && r.url.endsWith("/api/sessions/88")));
+});

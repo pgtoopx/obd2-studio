@@ -655,14 +655,29 @@ class StudioHandler(SimpleHTTPRequestHandler):
             content = body.get("content", "")
             if not isinstance(content, str) or not content.strip():
                 return self._send_json({"ok": False, "error": "El contenido JSONL está vacío"}, 400)
+            session_id = body.get("session_id")
+            if session_id is not None:
+                if isinstance(session_id, bool):
+                    return self._send_json({"ok": False, "error": "session_id inválido"}, 400)
+                try:
+                    session_id = int(session_id)
+                except (TypeError, ValueError):
+                    return self._send_json({"ok": False, "error": "session_id inválido"}, 400)
+                if session_id <= 0:
+                    return self._send_json({"ok": False, "error": "session_id inválido"}, 400)
+            finalize = True if body.get("finalize") is None else bool(body.get("finalize"))
             try:
                 res = self._db.import_jsonl_session(
                     content,
                     filename=body.get("filename"),
                     vehicle_slug=body.get("vehicle_slug"),
                     vin=body.get("vin"),
+                    session_id=session_id,
+                    finalize=finalize,
                 )
-                return self._send_json(res, status=201)
+                return self._send_json(res, status=200 if session_id is not None else 201)
+            except LookupError as e:
+                return self._send_json({"ok": False, "error": str(e)}, 404)
             except ValueError as e:
                 return self._send_json({"ok": False, "error": str(e)}, 400)
             except Exception as e:

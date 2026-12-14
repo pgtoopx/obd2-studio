@@ -161,28 +161,157 @@ async function handleSqliteExport(ev, sessionId, format = "jsonl") {
   return false;
 }
 
+const JSONL_CHUNK_MAX_SERIALIZED_BYTES = 768 * 1024;
+const JSONL_SINGLE_LINE_LIMIT_BYTES = 1792 * 1024;
+const _activeCloudUploads = new Set();
+
+function _utf8ByteLength(str) {
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(str).length;
+  }
+  return unescape(encodeURIComponent(str)).length;
+}
+
+function normalizeJsonlUploadInput(content, vehicleSlug = null, vin = null) {
+  if (typeof content !== "string" || !content.trim()) {
+    return { lines: [], vehicle_slug: vehicleSlug, vin };
+  }
+  const trimmed = content.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && Array.isArray(parsed.raw_logs)) {
+        const lines = parsed.raw_logs
+          .filter((entry) => entry && typeof entry === "object")
+          .map((entry) => JSON.stringify(entry));
+        return {
+          lines,
+          vehicle_slug: vehicleSlug || parsed.session?.vehicle_slug || null,
+          vin: vin || parsed.session?.vin || null,
+        };
+      }
+    } catch (_) {
+      // Fall through to line-by-line JSONL parsing
+    }
+  }
+  const lines = content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return { lines, vehicle_slug: vehicleSlug, vin };
+}
+
+function splitJsonlIntoChunks(contentOrLines, maxSerializedBytes = JSONL_CHUNK_MAX_SERIALIZED_BYTES) {
+  const lines = Array.isArray(contentOrLines)
+    ? contentOrLines.map((l) => String(l).trim()).filter(Boolean)
+    : normalizeJsonlUploadInput(contentOrLines).lines;
+  if (!lines.length) return [];
+
+  const chunks = [];
+  let current = [];
+  let currentBytes = 0;
+
+  for (const line of lines) {
+    // JSON.stringify(line) includes outer quotes (2 bytes), matching the escaped "\n" separator.
+    const serializedLineBytes = _utf8ByteLength(JSON.stringify(line)) + 2;
+    if (serializedLineBytes > JSONL_SINGLE_LINE_LIMIT_BYTES) {
+      throw new Error("Una línea del registro supera el límite máximo permitido por lote.");
+    }
+    if (current.length > 0 && currentBytes + serializedLineBytes > maxSerializedBytes) {
+      chunks.push(current.join("\n"));
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(line);
+    currentBytes += serializedLineBytes;
+  }
+
+  if (current.length > 0) {
+    chunks.push(current.join("\n"));
+  }
+  return chunks;
+}
+
+async function uploadJsonlInChunks({ content, filename, vehicle_slug = null, vin = null, onProgress = null }) {
+  const normalized = normalizeJsonlUploadInput(content, vehicle_slug, vin);
+  const chunks = splitJsonlIntoChunks(normalized.lines);
+  if (!chunks.length) {
+    throw new Error("El contenido JSONL está vacío.");
+  }
+
+  let sessionId = null;
+  let totalImported = 0;
+
+  for (let i = 0; i < chunks.length; i++) {
+    const isLast = i === chunks.length - 1;
+    const payload = {
+      content: chunks[i],
+      finalize: isLast,
+    };
+    if (i === 0) {
+      payload.filename = filename;
+      payload.vehicle_slug = normalized.vehicle_slug;
+      payload.vin = normalized.vin;
+    } else {
+      payload.session_id = sessionId;
+    }
+
+    let res;
+    try {
+      res = await apiFetchJson("/api/sessions/import-jsonl", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      if (sessionId != null) {
+        await apiFetchJson(`/api/sessions/${sessionId}`, { method: "DELETE" }).catch(() => {});
+      }
+      throw err;
+    }
+
+    if (!res.ok || !res.data?.ok) {
+      if (sessionId != null) {
+        await apiFetchJson(`/api/sessions/${sessionId}`, { method: "DELETE" }).catch(() => {});
+      }
+      throw new Error(res.data?.error || `Error subiendo lote ${i + 1}/${chunks.length} (HTTP ${res.status}).`);
+    }
+
+    sessionId = res.data.session_id;
+    totalImported = res.data.total_imported_count ?? (totalImported + (res.data.imported_count || 0));
+    if (typeof onProgress === "function") {
+      onProgress({
+        chunk: i + 1,
+        totalChunks: chunks.length,
+        importedCount: totalImported,
+        sessionId,
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    session_id: sessionId,
+    imported_count: totalImported,
+    chunks: chunks.length,
+  };
+}
+
 async function uploadJsonlFileToSql(ev) {
   const file = ev?.target?.files?.[0];
   if (!file) return;
   try {
     const content = await file.text();
-    const res = await apiFetchJson("/api/sessions/import-jsonl", {
-      method: "POST",
-      body: JSON.stringify({
-        content,
-        filename: file.name,
-        vehicle_slug: OBDCore.ProfileStore.getActiveVehicleSlug(),
-        vin: vehicleInfo?.vin || null,
-      }),
+    const res = await uploadJsonlInChunks({
+      content,
+      filename: file.name,
+      vehicle_slug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+      vin: vehicleInfo?.vin || null,
     });
-    if (!res.ok || !res.data?.ok) {
-      return showConnAlert(res.data?.error || "Error importando JSONL a SQLite.", "error");
-    }
     OBDCore.ProfileStore.backendAvailable = true;
     updateBackendBadge();
     await refreshSqliteSessions();
     showConnAlert(
-      `JSONL importado a SQLite como Sesión #${res.data.session_id} (${res.data.imported_count} tramas).`,
+      `JSONL importado a SQLite como Sesión #${res.session_id} (${res.imported_count} tramas).`,
       "success"
     );
   } catch (e) {
@@ -200,23 +329,17 @@ async function uploadLocalBusToSql() {
   try {
     const content = rows.map((r) => JSON.stringify(r)).join("\n");
     const filename = `local_bus_${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`;
-    const res = await apiFetchJson("/api/sessions/import-jsonl", {
-      method: "POST",
-      body: JSON.stringify({
-        content,
-        filename,
-        vehicle_slug: OBDCore.ProfileStore.getActiveVehicleSlug(),
-        vin: vehicleInfo?.vin || null,
-      }),
+    const res = await uploadJsonlInChunks({
+      content,
+      filename,
+      vehicle_slug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+      vin: vehicleInfo?.vin || null,
     });
-    if (!res.ok || !res.data?.ok) {
-      return showConnAlert(res.data?.error || "Error subiendo Bus Local a SQLite.", "error");
-    }
     OBDCore.ProfileStore.backendAvailable = true;
     updateBackendBadge();
     await refreshSqliteSessions();
     showConnAlert(
-      `Bus Local guardado en SQLite como Sesión #${res.data.session_id} (${res.data.imported_count} tramas).`,
+      `Bus Local guardado en SQLite como Sesión #${res.session_id} (${res.imported_count} tramas).`,
       "success"
     );
   } catch (e) {
@@ -513,7 +636,7 @@ async function refreshStoredRecordingsList() {
           <button onclick="viewStoredRecording('${escapeHtml(rec.id)}')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">👁️ Ver gráfica</button>
           <button onclick="downloadStoredCsv('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">⬇️ Descargar procesado</button>
           <button onclick="downloadStoredRaw('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">⬇️ Descargar raw</button>
-          <button onclick="uploadStoredRecordingToCloud('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30">☁️ Subir a la nube</button>
+          <button onclick="uploadStoredRecordingToCloud('${escapeHtml(rec.id)}', this)" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30">☁️ Subir a la nube</button>
           <button onclick="deleteStoredRecording('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30" aria-label="Eliminar grabación">🗑️</button>
         </div>
       </div>`;
@@ -570,33 +693,45 @@ async function downloadStoredRaw(id) {
   await shareOrDownloadFile(`obd2_raw_${stamp}.jsonl`, jsonl, "application/x-ndjson", "Tramas Raw OBD2", `VIN: ${rec.vin || "--"}`);
 }
 
-async function uploadStoredRecordingToCloud(id) {
+async function uploadStoredRecordingToCloud(id, btnEl = null) {
+  if (_activeCloudUploads.has(id)) return;
   const rec = await OBDStorage.getRecording(id);
   const rawRows = rec?.rawRows || [];
   if (!rawRows.length) {
     return showConnAlert("Esta grabación no tiene tramas raw para subir a la nube.", "info");
   }
   const stamp = (rec.startedAt || id).replace(/[:.]/g, "-").slice(0, 19);
+  const prevLabel = btnEl ? btnEl.innerText : null;
+  _activeCloudUploads.add(id);
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerText = "⏳ Subiendo...";
+  }
   try {
     const content = rawRows.map((r) => JSON.stringify(r)).join("\n");
-    const res = await apiFetchJson("/api/sessions/import-jsonl", {
-      method: "POST",
-      body: JSON.stringify({
-        content,
-        filename: `grabacion_${stamp}.jsonl`,
-        vehicle_slug: OBDCore.ProfileStore.getActiveVehicleSlug(),
-        vin: rec.vin && rec.vin !== "--" ? rec.vin : (vehicleInfo?.vin || null),
-      }),
+    const res = await uploadJsonlInChunks({
+      content,
+      filename: `grabacion_${stamp}.jsonl`,
+      vehicle_slug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+      vin: rec.vin && rec.vin !== "--" ? rec.vin : (vehicleInfo?.vin || null),
+      onProgress: ({ chunk, totalChunks }) => {
+        if (btnEl && totalChunks > 1) {
+          btnEl.innerText = `⏳ Subiendo ${chunk}/${totalChunks}...`;
+        }
+      },
     });
-    if (!res.ok || !res.data?.ok) {
-      return showConnAlert(res.data?.error || "Error subiendo grabación a la nube.", "error");
-    }
     OBDCore.ProfileStore.backendAvailable = true;
     updateBackendBadge();
     await refreshSqliteSessions();
-    showConnAlert(`Grabación subida a la nube como Sesión #${res.data.session_id} (${res.data.imported_count} tramas).`, "success");
+    showConnAlert(`Grabación subida a la nube como Sesión #${res.session_id} (${res.imported_count} tramas).`, "success");
   } catch (e) {
-    showConnAlert(`Error subiendo a la nube (¿sin conexión al servidor?): ${e.message}`, "error");
+    showConnAlert(`Error subiendo a la nube: ${e.message}`, "error");
+  } finally {
+    _activeCloudUploads.delete(id);
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.innerText = prevLabel;
+    }
   }
 }
 
