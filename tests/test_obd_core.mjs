@@ -447,3 +447,323 @@ test("ReplayTransport replays local rawBusBuffer frames and terminal mutating co
   assert.equal(termSandbox._isPotentiallyMutatingCommand("010C"), false);
   assert.equal(termSandbox._isPotentiallyMutatingCommand("ATRV"), false);
 });
+
+function loadAppRuntimeSandbox(overrides = {}) {
+  const storageMap = new Map();
+  const elements = new Map();
+  const makeEl = (id) => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        id,
+        innerText: "",
+        innerHTML: "",
+        value: "",
+        checked: false,
+        disabled: false,
+        title: "",
+        className: "",
+        attributes: {},
+        classList: {
+          _set: new Set(),
+          add(...cls) { cls.forEach((c) => this._set.add(c)); },
+          remove(...cls) { cls.forEach((c) => this._set.delete(c)); },
+          toggle(c, force) {
+            if (force === undefined) {
+              if (this._set.has(c)) this._set.delete(c); else this._set.add(c);
+            } else if (force) this._set.add(c); else this._set.delete(c);
+          },
+          contains(c) { return this._set.has(c); },
+        },
+        setAttribute(k, v) { this.attributes[k] = String(v); },
+        getAttribute(k) { return this.attributes[k] ?? null; },
+        removeAttribute(k) { delete this.attributes[k]; },
+      });
+    }
+    return elements.get(id);
+  };
+  [
+    "setWakeLockStatus", "setKeepScreenAwake", "btnWakeLock", "wakeLockIcon",
+    "connBadge", "connDot", "connText", "adapterSubtitle", "btnDisconnect",
+    "btnDisconnectTop", "drawerToggleLabel", "connModalDisconnectSection",
+    "batBadge", "pollBadge", "sensorCountBadge", "logDot", "logLabel",
+    "btnLog", "recLivePill", "recLiveCount", "vehicleInfoBar", "replayStatusBanner",
+  ].forEach(makeEl);
+
+  const docObj = {
+    visibilityState: overrides.visibilityState ?? "visible",
+    hidden: overrides.hidden ?? false,
+    documentElement: { classList: { toggle() {}, add() {}, remove() {} } },
+    getElementById: (id) => elements.get(id) || null,
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+  };
+
+  const sandbox = {
+    window: null,
+    document: docObj,
+    navigator: overrides.navigator || {},
+    Capacitor: overrides.Capacitor,
+    localStorage: {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => storageMap.set(k, String(v)),
+      removeItem: (k) => storageMap.delete(k),
+    },
+    fetch: async () => ({ ok: false, json: async () => ({}) }),
+    OBDCore: loadOBDCore(),
+    OBDStorage: {
+      saveRecording: async () => {},
+      listRecordings: async () => [],
+    },
+    OBDTransports: overrides.OBDTransports || loadTransportsSandbox({ Capacitor: overrides.Capacitor }).OBDTransports,
+    showConnAlert: () => {},
+    escapeHtml: (s) => String(s),
+    getSupportedIds: () => ["0105"],
+    getWatchIdsForActiveTab: () => ["0105"],
+    refreshVehicleInfo: async () => {},
+    autoMatchVehicleByVin: async () => {},
+    scanDTCs: async () => {},
+    refreshSqliteSessions: async () => {},
+    refreshStoredRecordingsList: async () => {},
+    updateClientRawCount: () => {},
+    drawThermalChart: () => {},
+    detectCapabilities: () => {},
+    closeConnectModal: () => {},
+    resetMinMax: () => {},
+    updateMinMaxStats: () => {},
+    updatePostAssemblyUI: () => {},
+    syncDisplayPreferences: () => {},
+    syncAudioButtonUI: () => {},
+    applyTheme: () => {},
+    prefillConnectionModalDefaults: () => {},
+    renderAllSensors: () => {},
+    console,
+    performance,
+    TextEncoder,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    Date,
+    Math,
+    JSON,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Map,
+    Set,
+    RegExp,
+    Error,
+    Promise,
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+
+  for (const file of ["state.js", "connections.js", "sessions.js"]) {
+    const code = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", file), "utf8");
+    vm.runInContext(code, sandbox, { filename: file });
+  }
+  const getState = () => vm.runInContext(
+    "({ AppSettings, isRecordingCsv, activeRecording, transportType, screenWakeLock })",
+    sandbox,
+  );
+  return { sandbox, elements, docObj, getState };
+}
+
+test("syncScreenWakeLock uses native ObdKeepAlive.setKeepScreenOn when visible and falls back to navigator.wakeLock", async () => {
+  const nativeCalls = [];
+  const { sandbox, elements, docObj, getState } = loadAppRuntimeSandbox({
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: {
+        ObdKeepAlive: {
+          async setKeepScreenOn(opts) {
+            nativeCalls.push(Boolean(opts?.enabled));
+            return { ok: true, enabled: Boolean(opts?.enabled) };
+          },
+        },
+      },
+    },
+  });
+
+  const { AppSettings } = getState();
+  AppSettings.load();
+  AppSettings.set("keepScreenAwake", true);
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.deepEqual(nativeCalls, [true]);
+  assert.equal(elements.get("setWakeLockStatus").innerText, "Activo");
+  assert.equal(elements.get("btnWakeLock").getAttribute("aria-pressed"), "true");
+
+  // When hidden, screen wake lock releases cleanly while setting remains enabled
+  docObj.visibilityState = "hidden";
+  docObj.hidden = true;
+  await sandbox.syncScreenWakeLock();
+  assert.equal(nativeCalls.at(-1), false);
+
+  // Returning to visible re-acquires even before connecting
+  docObj.visibilityState = "visible";
+  docObj.hidden = false;
+  await sandbox.syncScreenWakeLock();
+  assert.equal(nativeCalls.at(-1), true);
+
+  // Web fallback when native plugin is absent
+  let released = false;
+  let webRequests = 0;
+  const webEnv = loadAppRuntimeSandbox({
+    navigator: {
+      wakeLock: {
+        async request(kind) {
+          assert.equal(kind, "screen");
+          webRequests += 1;
+          return {
+            addEventListener() {},
+            async release() { released = true; },
+          };
+        },
+      },
+    },
+  });
+  webEnv.getState().AppSettings.load();
+  webEnv.sandbox.toggleKeepScreenAwake();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(webRequests, 1);
+  assert.equal(webEnv.elements.get("setWakeLockStatus").innerText, "Activo");
+  webEnv.sandbox.toggleKeepScreenAwake();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(released, true);
+  assert.equal(webEnv.elements.get("setWakeLockStatus").innerText, "Inactivo");
+});
+
+test("keep-alive session starts on connect, updates during recording, and auto-reconnects on transient drop", async () => {
+  const keepAliveCalls = [];
+  let connectAttempt = 0;
+  let dropOnce = true;
+
+  const mockElmTcp = {
+    async connect(opts) {
+      connectAttempt += 1;
+      return { ok: true, host: opts.host, port: opts.port };
+    },
+    async sendCommand(opts) {
+      if (opts.cmd === "ATI") return { ok: true, raw: "ELM327 v2.3" };
+      if (opts.cmd === "0105") {
+        if (dropOnce) {
+          dropOnce = false;
+          throw new Error("Socket cerrado por el adaptador");
+        }
+        return { ok: true, raw: "7E8 03 41 05 7B" };
+      }
+      return { ok: true, raw: "OK" };
+    },
+    async disconnect() {
+      return { ok: true };
+    },
+  };
+
+  const { sandbox, getState } = loadAppRuntimeSandbox({
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: {
+        ElmTcp: mockElmTcp,
+        ObdKeepAlive: {
+          async startSession(opts) {
+            keepAliveCalls.push(["start", opts]);
+            return { ok: true };
+          },
+          async updateSession(opts) {
+            keepAliveCalls.push(["update", opts]);
+            return { ok: true };
+          },
+          async stopSession() {
+            keepAliveCalls.push(["stop"]);
+            return { ok: true };
+          },
+          addListener() {
+            return { remove() {} };
+          },
+        },
+      },
+    },
+  });
+
+  getState().AppSettings.load();
+  await sandbox.connectMode("wifi", { host: "192.168.0.10", port: 35000 });
+  assert.ok(keepAliveCalls.some(([fn, opts]) => fn === "start" && opts.mode === "wifi"));
+
+  await sandbox.startCsvLogging();
+  assert.ok(keepAliveCalls.some(([fn, opts]) => fn === "update" && opts.recording === true));
+
+  // Trigger a poll tick that hits a transient socket drop while recording
+  await sandbox.runPollTick();
+  let st = getState();
+  assert.equal(st.isRecordingCsv, true);
+  assert.ok(st.activeRecording !== null);
+  assert.equal(connectAttempt >= 2, true);
+  assert.equal(st.transportType, "wifi");
+
+  // Capture a sample after recovery and verify normal recording continues
+  await sandbox.runPollTick();
+  st = getState();
+  assert.ok(st.activeRecording.rows.length >= 1);
+
+  await sandbox.stopCsvLogging();
+  await sandbox.disconnectOBD(true);
+  assert.equal(keepAliveCalls.at(-1)[0], "stop");
+  sandbox.stopPolling();
+});
+
+test("manual disconnectOBD during in-flight pollIds does not trigger spurious auto-reconnect or connection-lost alert", async () => {
+  const alerts = [];
+  let releasePoll;
+  const pollStarted = new Promise((res) => { releasePoll = res; });
+  let finishPoll;
+  const pollGate = new Promise((res) => { finishPoll = res; });
+
+  const mockElmTcp = {
+    async connect(opts) {
+      return { ok: true, host: opts.host, port: opts.port };
+    },
+    async sendCommand(opts) {
+      if (opts.cmd === "ATI") return { ok: true, raw: "ELM327 v2.3" };
+      if (opts.cmd === "0105") {
+        releasePoll();
+        await pollGate;
+        throw new Error("Socket cerrado por el adaptador");
+      }
+      return { ok: true, raw: "OK" };
+    },
+    async disconnect() {
+      return { ok: true };
+    },
+  };
+
+  const { sandbox, getState } = loadAppRuntimeSandbox({
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: {
+        ElmTcp: mockElmTcp,
+      },
+    },
+  });
+  sandbox.showConnAlert = (msg, type) => alerts.push([msg, type]);
+
+  getState().AppSettings.load();
+  await sandbox.connectMode("wifi", { host: "192.168.0.10", port: 35000 });
+  await sandbox.startCsvLogging();
+
+  const pollPromise = sandbox.runPollTick();
+  await pollStarted;
+
+  await sandbox.disconnectOBD(false);
+  finishPoll();
+  await pollPromise;
+
+  const st = getState();
+  assert.equal(st.transportType, "disconnected");
+  assert.equal(st.isRecordingCsv, true);
+  assert.equal(alerts.some(([m]) => /Se perdió la conexión/i.test(m)), false);
+  await sandbox.stopCsvLogging();
+  sandbox.stopPolling();
+});

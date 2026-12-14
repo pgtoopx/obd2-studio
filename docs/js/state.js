@@ -153,6 +153,13 @@ const DEFAULT_APP_SETTINGS = {
 };
 
 let screenWakeLock = null;
+let screenWakeLockPending = null;
+let nativeWakeLockActive = false;
+let keepAliveListenersRegistered = false;
+let lastConnectContext = null;
+let connectionEpoch = 0;
+let isReconnecting = false;
+let lastPollStartedAt = 0;
 let prevDpfState = null;
 
 // Raw bus inspector state
@@ -423,55 +430,120 @@ function syncDisplayPreferences() {
   document.documentElement.classList.toggle("hide-minmax-badges", !AppSettings.get("showMinMaxBadges"));
 }
 
+function _getKeepAlivePlugin() {
+  return (typeof window !== "undefined" ? window : globalThis)?.Capacitor?.Plugins?.ObdKeepAlive || null;
+}
+
+function toggleKeepScreenAwake() {
+  const next = !Boolean(AppSettings.get("keepScreenAwake"));
+  AppSettings.set("keepScreenAwake", next);
+  if (typeof showConnAlert === "function") {
+    showConnAlert(
+      next ? "Pantalla siempre activa activada." : "Pantalla siempre activa desactivada.",
+      "info",
+    );
+  }
+  return next;
+}
+
 async function syncScreenWakeLock() {
   const want = Boolean(AppSettings.get("keepScreenAwake"));
-  const badge = document.getElementById("setWakeLockStatus");
-  const supported = Boolean(typeof navigator !== "undefined" && navigator.wakeLock && typeof navigator.wakeLock.request === "function");
+  const plugin = _getKeepAlivePlugin();
+  const hasNative = Boolean(plugin && typeof plugin.setKeepScreenOn === "function");
+  const hasWeb = Boolean(typeof navigator !== "undefined" && navigator.wakeLock && typeof navigator.wakeLock.request === "function");
 
-  if (!supported) {
-    if (badge) {
-      badge.innerText = "No soportado";
-      badge.className = "px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700";
-    }
+  if (!hasNative && !hasWeb) {
+    nativeWakeLockActive = false;
+    _updateWakeLockBadge();
     return;
   }
 
-  const shouldHold = want && transportType !== "disconnected" && document.visibilityState === "visible";
-  if (shouldHold) {
-    if (!screenWakeLock) {
-      try {
-        screenWakeLock = await navigator.wakeLock.request("screen");
-        screenWakeLock.addEventListener("release", () => {
+  const isVisible = typeof document === "undefined" || document.visibilityState === "visible";
+  const shouldHold = want && isVisible;
+
+  if (hasNative) {
+    try {
+      await plugin.setKeepScreenOn({ enabled: shouldHold });
+      nativeWakeLockActive = shouldHold;
+    } catch (_) {
+      nativeWakeLockActive = false;
+    }
+  } else {
+    nativeWakeLockActive = false;
+  }
+
+  if (!hasNative && hasWeb) {
+    if (shouldHold) {
+      if (!screenWakeLock && !screenWakeLockPending) {
+        screenWakeLockPending = navigator.wakeLock.request("screen").then(async (sentinel) => {
+          const stillWant = Boolean(AppSettings.get("keepScreenAwake")) &&
+            (typeof document === "undefined" || document.visibilityState === "visible");
+          if (!stillWant) {
+            try { await sentinel.release(); } catch (_) {}
+            return;
+          }
+          screenWakeLock = sentinel;
+          sentinel.addEventListener("release", () => {
+            if (screenWakeLock === sentinel) {
+              screenWakeLock = null;
+              _updateWakeLockBadge();
+            }
+          });
+        }).catch(() => {
           screenWakeLock = null;
-          _updateWakeLockBadge();
+        }).finally(() => {
+          screenWakeLockPending = null;
         });
-      } catch (_) {
+      }
+      if (screenWakeLockPending) {
+        await screenWakeLockPending;
+      }
+    } else {
+      if (screenWakeLockPending) {
+        await screenWakeLockPending;
+      }
+      if (screenWakeLock) {
+        try {
+          await screenWakeLock.release();
+        } catch (_) {}
         screenWakeLock = null;
       }
     }
-  } else if (screenWakeLock) {
-    try {
-      await screenWakeLock.release();
-    } catch (_) {}
-    screenWakeLock = null;
   }
   _updateWakeLockBadge();
 }
 
 function _updateWakeLockBadge() {
   const badge = document.getElementById("setWakeLockStatus");
+  const headerBtn = document.getElementById("btnWakeLock");
+  const plugin = _getKeepAlivePlugin();
+  const hasNative = Boolean(plugin && typeof plugin.setKeepScreenOn === "function");
+  const hasWeb = Boolean(typeof navigator !== "undefined" && navigator.wakeLock && typeof navigator.wakeLock.request === "function");
+  const supported = hasNative || hasWeb;
+  const want = Boolean(AppSettings.get("keepScreenAwake"));
+  const isActive = nativeWakeLockActive || Boolean(screenWakeLock);
+
+  if (headerBtn) {
+    headerBtn.setAttribute("aria-pressed", want ? "true" : "false");
+    headerBtn.title = want
+      ? "Pantalla siempre activa: ON (tocar para desactivar)"
+      : "Mantener pantalla siempre activa (tocar para activar)";
+    headerBtn.className = want
+      ? "w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40 transition"
+      : "w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold text-slate-400 hover:text-amber-300 hover:bg-slate-800/80 transition";
+  }
+
   if (!badge) return;
-  const supported = Boolean(typeof navigator !== "undefined" && navigator.wakeLock && typeof navigator.wakeLock.request === "function");
   if (!supported) {
     badge.innerText = "No soportado";
     badge.className = "px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700";
     return;
   }
-  if (screenWakeLock) {
+  if (isActive) {
     badge.innerText = "Activo";
     badge.className = "px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/40";
-  } else if (AppSettings.get("keepScreenAwake")) {
-    badge.innerText = "Listo (al conectar)";
+  } else if (want) {
+    badge.innerText = "En segundo plano";
     badge.className = "px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/20 text-sky-300 border border-sky-500/40";
   } else {
     badge.innerText = "Inactivo";

@@ -398,6 +398,7 @@ async function startCsvLogging() {
   pill?.classList.remove("hidden");
   if (cnt) cnt.innerText = "0";
   showConnAlert("Grabando sesión (procesado y raw)...", "info");
+  if (typeof syncNativeKeepAliveSession === "function") syncNativeKeepAliveSession("update");
   await refreshStoredRecordingsList();
 }
 
@@ -417,6 +418,7 @@ async function stopCsvLogging() {
     await OBDStorage.saveRecording(activeRecording);
     const total = activeRecording.rows.length;
     activeRecording = null;
+    if (typeof syncNativeKeepAliveSession === "function") syncNativeKeepAliveSession("update");
     await refreshStoredRecordingsList();
     showConnAlert(`Grabación guardada (${total} muestras).`, "success");
   }
@@ -453,7 +455,10 @@ function captureCsvRow() {
   const n = activeRecording.rows.length;
   const cnt = document.getElementById("recLiveCount");
   if (cnt) cnt.innerText = String(n);
-  if (n % 5 === 0) OBDStorage.saveRecording(activeRecording);
+  if (n % 5 === 0) {
+    OBDStorage.saveRecording(activeRecording);
+    if (typeof syncNativeKeepAliveSession === "function") syncNativeKeepAliveSession("update");
+  }
 }
 
 function rowsToCsv(rows) {

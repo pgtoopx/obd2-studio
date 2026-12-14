@@ -695,6 +695,7 @@ async function initApp() {
   await refreshSqliteSessions();
   initTerminalSuggestions();
   if (typeof setupModalFocusManagement === "function") setupModalFocusManagement();
+  if (typeof registerKeepAliveListeners === "function") registerKeepAliveListeners();
   _applyHashRoute(window.location.hash);
 
   const bindSettingInput = (elId, key, transform = (v) => v) => {
@@ -717,7 +718,11 @@ async function initApp() {
     }
   };
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) flushActive();
+    if (document.hidden) {
+      flushActive();
+    } else if (typeof lastConnectContext !== "undefined" && lastConnectContext && (!activeTransport || activeTransport.mode === "disconnected") && typeof attemptAutoReconnect === "function") {
+      attemptAutoReconnect();
+    }
     syncScreenWakeLock();
   });
   window.addEventListener("pagehide", flushActive);

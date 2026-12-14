@@ -69,6 +69,7 @@ public class ElmTcpPlugin extends Plugin {
                 }
 
                 sock.setTcpNoDelay(true);
+                sock.setKeepAlive(true);
                 sock.setSoTimeout(120);
                 sock.connect(new InetSocketAddress(host, port), timeoutMs);
 

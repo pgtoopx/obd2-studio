@@ -745,6 +745,7 @@ async function connectMode(mode, savedConn = null) {
   try {
     await disconnectOBD(true);
     showConnAlert(`Iniciando conexión (${mode.toUpperCase()})...`, "info");
+    let reconnectSpec = null;
 
     if (mode === "ble") {
       const hasCapacitorBt = Boolean(window.OBDTransports?.isCapacitorNative?.() && window.Capacitor?.Plugins?.ElmBluetooth);
@@ -760,18 +761,20 @@ async function connectMode(mode, savedConn = null) {
         if (!targetDev) {
           return showConnAlert("No se encontró ningún adaptador Bluetooth. Enciende el Bluetooth y verifica que el adaptador esté conectado.", "error");
         }
-        const t = new OBDTransports.CapacitorBluetoothTransport();
-        const res = await t.connect({
+        const btConnectOpts = {
           address: targetDev.address,
           name: targetDev.name,
           transport: targetDev.type === "classic" ? "classic" : targetDev.type === "ble" ? "ble" : "auto",
           serviceUuid: document.getElementById("inpBleServiceUuid")?.value?.trim() || "",
           notifyUuid: document.getElementById("inpBleNotifyUuid")?.value?.trim() || "",
           writeUuid: document.getElementById("inpBleWriteUuid")?.value?.trim() || "",
-        });
+        };
+        const t = new OBDTransports.CapacitorBluetoothTransport();
+        const res = await t.connect(btConnectOpts);
         if (!res.ok) return showConnAlert(res.message, "error");
         activeTransport = t;
         transportType = "ble";
+        reconnectSpec = { mode: "ble", driver: "capacitor_bt", options: btConnectOpts };
         showConnAlert(res.message, "success");
       } else {
         if (window.OBDTransports?.isCapacitorNative?.() && !navigator.bluetooth) {
@@ -801,23 +804,32 @@ async function connectMode(mode, savedConn = null) {
       const ip = savedConn?.host || document.getElementById("inpIp")?.value?.trim() || "192.168.0.10";
       const port = parseInt(savedConn?.port || document.getElementById("inpPort")?.value || "35000", 10);
       if (window.OBDTransports?.isCapacitorNative?.() && window.Capacitor?.Plugins?.ElmTcp) {
-        const t = new OBDTransports.CapacitorTcpTransport();
-        const res = await t.connect({
+        const tcpOpts = {
           host: ip,
           port,
           timeoutMs: 5000,
           bindWifi: true,
           vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
-        });
+        };
+        const t = new OBDTransports.CapacitorTcpTransport();
+        const res = await t.connect(tcpOpts);
         if (!res.ok) return showConnAlert(res.message, "error");
         activeTransport = t;
         transportType = "wifi";
+        reconnectSpec = { mode: "wifi", driver: "capacitor_tcp", options: tcpOpts };
         showConnAlert(res.message || `Conectado por TCP Wi-Fi Nativo (${ip}:${port})`, "success");
       } else {
-        const t = new OBDTransports.WiFiBridgeTransport(getBridgeUrl());
-        const res = await t.connect(ip, port, {
+        const bridgeOpts = {
+          ip,
+          port,
+          bridgeUrl: getBridgeUrl(),
           vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
           connectionId: savedConn && /^\d+$/.test(String(savedConn.id)) ? Number(savedConn.id) : null,
+        };
+        const t = new OBDTransports.WiFiBridgeTransport(bridgeOpts.bridgeUrl);
+        const res = await t.connect(ip, port, {
+          vehicleSlug: bridgeOpts.vehicleSlug,
+          connectionId: bridgeOpts.connectionId,
         });
         if (!res.ok) {
           toggleBridgeHelp(true);
@@ -826,6 +838,7 @@ async function connectMode(mode, savedConn = null) {
         toggleBridgeHelp(false);
         activeTransport = t;
         transportType = "wifi";
+        reconnectSpec = { mode: "wifi", driver: "wifi_bridge", options: bridgeOpts };
         showConnAlert(res.message || "Conectado por Wi-Fi Bridge", "success");
       }
     } else if (mode === "demo") {
@@ -836,6 +849,10 @@ async function connectMode(mode, savedConn = null) {
       showConnAlert(res.message, "success");
     }
 
+    lastConnectContext = reconnectSpec;
+    isReconnecting = false;
+    registerKeepAliveListeners();
+    await syncNativeKeepAliveSession("start");
     resetMinMax();
     prevDpfState = null;
     updateConnectionHeader();
@@ -867,14 +884,19 @@ async function connectMode(mode, savedConn = null) {
 }
 
 async function disconnectOBD(silent = false) {
+  connectionEpoch += 1;
   stopPolling();
-  if (activeTransport) {
-    await activeTransport.disconnect();
-    activeTransport = null;
-  }
+  lastConnectContext = null;
+  isReconnecting = false;
+  const transportToClose = activeTransport;
+  activeTransport = null;
   transportType = "disconnected";
   vehicleInfo = null;
   prevDpfState = null;
+  await syncNativeKeepAliveSession("stop");
+  if (transportToClose) {
+    await transportToClose.disconnect();
+  }
   document.getElementById("vehicleInfoBar")?.classList.add("hidden");
   document.getElementById("replayStatusBanner")?.classList.add("hidden");
   updateConnectionHeader();
@@ -995,62 +1017,218 @@ function updateReplayBanner() {
   if (pauseBtn) pauseBtn.innerText = st.paused ? "▶ Reanudar" : "⏸ Pausar";
 }
 
+function _shouldKeepAliveSession(mode) {
+  return mode === "wifi" || mode === "ble" || mode === "serial";
+}
+
+function registerKeepAliveListeners() {
+  if (keepAliveListenersRegistered) return;
+  const plugin = typeof _getKeepAlivePlugin === "function" ? _getKeepAlivePlugin() : null;
+  if (!plugin || typeof plugin.addListener !== "function") return;
+  keepAliveListenersRegistered = true;
+
+  plugin.addListener("keepAliveTick", () => {
+    if (!activeTransport || transportType === "disconnected" || isPolling || isReconnecting) return;
+    const interval = transportType === "demo"
+      ? _clampNum(AppSettings.get("demoPollIntervalMs"), 200, 3000, 500)
+      : _clampNum(AppSettings.get("pollIntervalMs"), 200, 3000, 450);
+    if (Date.now() - lastPollStartedAt >= Math.max(150, Math.floor(interval * 0.75))) {
+      runPollTick();
+    }
+  });
+
+  plugin.addListener("appStateChange", (state) => {
+    const active = Boolean(state?.isActive);
+    if (!active) {
+      if (isRecordingCsv && activeRecording) {
+        OBDStorage.saveRecording(activeRecording);
+      }
+      syncNativeKeepAliveSession("update");
+      return;
+    }
+    syncScreenWakeLock();
+    if (lastConnectContext && (!activeTransport || activeTransport.mode === "disconnected") && !isReconnecting) {
+      attemptAutoReconnect();
+    } else if (activeTransport && transportType !== "disconnected" && !isPolling) {
+      runPollTick();
+    }
+  });
+}
+
+async function syncNativeKeepAliveSession(action = "auto") {
+  const plugin = typeof _getKeepAlivePlugin === "function" ? _getKeepAlivePlugin() : null;
+  if (!plugin) return;
+
+  const shouldRun = action !== "stop" && transportType !== "disconnected" && _shouldKeepAliveSession(transportType);
+  if (!shouldRun) {
+    if (typeof plugin.stopSession === "function") {
+      try {
+        await plugin.stopSession();
+      } catch (_) {}
+    }
+    return;
+  }
+
+  const payload = {
+    mode: transportType,
+    recording: Boolean(isRecordingCsv),
+    sampleCount: activeRecording?.rows?.length || 0,
+    tickIntervalMs: _clampNum(AppSettings.get("pollIntervalMs"), 200, 3000, 450),
+  };
+  try {
+    if (action === "start" && typeof plugin.startSession === "function") {
+      await plugin.startSession(payload);
+    } else if (typeof plugin.updateSession === "function") {
+      await plugin.updateSession(payload);
+    } else if (typeof plugin.startSession === "function") {
+      await plugin.startSession(payload);
+    }
+  } catch (_) {}
+}
+
+async function _reconnectFromContext(ctx) {
+  if (!ctx) return null;
+  if (ctx.driver === "capacitor_tcp") {
+    const t = new OBDTransports.CapacitorTcpTransport();
+    const res = await t.connect(ctx.options);
+    return res.ok ? t : null;
+  }
+  if (ctx.driver === "capacitor_bt") {
+    const t = new OBDTransports.CapacitorBluetoothTransport();
+    const res = await t.connect(ctx.options);
+    return res.ok ? t : null;
+  }
+  if (ctx.driver === "wifi_bridge") {
+    const t = new OBDTransports.WiFiBridgeTransport(ctx.options.bridgeUrl);
+    const res = await t.connect(ctx.options.ip, ctx.options.port, {
+      vehicleSlug: ctx.options.vehicleSlug,
+      connectionId: ctx.options.connectionId,
+    });
+    return res.ok ? t : null;
+  }
+  return null;
+}
+
+async function attemptAutoReconnect(maxAttempts = 4) {
+  if (isReconnecting || !lastConnectContext) return false;
+  const ctx = lastConnectContext;
+  isReconnecting = true;
+  if (isRecordingCsv && activeRecording) {
+    try {
+      await OBDStorage.saveRecording(activeRecording);
+    } catch (_) {}
+  }
+
+  const txt = document.getElementById("connText");
+  if (txt) txt.innerText = "Reconectando...";
+
+  try {
+    if (activeTransport) {
+      try {
+        await activeTransport.disconnect();
+      } catch (_) {}
+    }
+
+    const delays = [120, 600, 1500, 3000];
+    for (let i = 0; i < maxAttempts; i++) {
+      if (!lastConnectContext) return false;
+      const delayMs = delays[Math.min(i, delays.length - 1)];
+      if (delayMs > 0) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+      if (!lastConnectContext) return false;
+      try {
+        const nextTransport = await _reconnectFromContext(ctx);
+        if (nextTransport) {
+          if (!lastConnectContext) {
+            await nextTransport.disconnect().catch(() => {});
+            return false;
+          }
+          activeTransport = nextTransport;
+          transportType = ctx.mode;
+          updateConnectionHeader();
+          await syncNativeKeepAliveSession("update");
+          showConnAlert("Conexión OBD-II restablecida automáticamente.", "success");
+          return true;
+        }
+      } catch (_) {}
+    }
+    return false;
+  } finally {
+    isReconnecting = false;
+  }
+}
+
+async function runPollTick() {
+  const transport = activeTransport;
+  const epoch = connectionEpoch;
+  if (!transport || isPolling || isReconnecting || transportType === "disconnected") return;
+  const watchIds = getWatchIdsForActiveTab();
+  if (!watchIds.length) return;
+  isPolling = true;
+  lastPollStartedAt = Date.now();
+  try {
+    await transport.pollIds(watchIds, OBDCore.ProfileStore.getSignals());
+    if (transport !== activeTransport || epoch !== connectionEpoch) return;
+    if (transport.mode === "disconnected") {
+      isPolling = false;
+      const recovered = await attemptAutoReconnect();
+      if (recovered || transport !== activeTransport || epoch !== connectionEpoch) return;
+      if (isRecordingCsv && activeRecording && typeof stopCsvLogging === "function") {
+        await stopCsvLogging();
+      }
+      await disconnectOBD(true);
+      showConnAlert("Se perdió la conexión con el adaptador.", "error");
+      return;
+    }
+
+    updateMinMaxStats(transport.latest || {});
+    if (typeof updateClientRawCount === "function") updateClientRawCount();
+
+    if (transport.batteryVoltage) {
+      document.getElementById("batBadge").innerText = `${Number(transport.batteryVoltage).toFixed(1)} V`;
+    }
+    document.getElementById("pollBadge").innerText = `${transport.lastPollMs || "--"} ms`;
+
+    const cooldownMs = _clampNum(AppSettings.get("audioCooldownSec"), 1, 60, 5) * 1000;
+    const ectWarn = AppSettings.get("alertEctWarn");
+    const ectCrit = AppSettings.get("alertEctCrit");
+    const batLow = AppSettings.get("alertBatLow");
+    if (audioAlertsEnabled && Date.now() - lastBeepTs > cooldownMs) {
+      const ect = transport.latest["0105"]?.value;
+      const bat = transport.latest["ATRV"]?.value ?? transport.batteryVoltage;
+      if ((typeof ect === "number" && ect >= ectWarn) || (typeof bat === "number" && bat > 1 && bat < batLow)) {
+        playBeep(typeof ect === "number" && ect >= ectCrit ? 1100 : 780, 0.2);
+        lastBeepTs = Date.now();
+      }
+    }
+
+    if (isRecordingCsv && typeof captureCsvRow === "function") captureCsvRow();
+    if (transportType === "replay") updateReplayBanner();
+
+    if (activeTab === "monitor" && typeof updatePostAssemblyUI === "function") {
+      updatePostAssemblyUI();
+    } else if (activeTab === "explore") {
+      if (activeSubTabs.explore === "signals" && typeof updateAllSensorsValues === "function") {
+        updateAllSensorsValues();
+      } else if (activeSubTabs.explore === "views" && typeof updateCustomViewValues === "function") {
+        updateCustomViewValues();
+      }
+    }
+  } catch (_) {
+  } finally {
+    if (epoch === connectionEpoch) {
+      isPolling = false;
+    }
+  }
+}
+
 function startPolling() {
   stopPolling();
   const interval = transportType === "demo"
     ? _clampNum(AppSettings.get("demoPollIntervalMs"), 200, 3000, 500)
     : _clampNum(AppSettings.get("pollIntervalMs"), 200, 3000, 450);
-  pollTimer = setInterval(async () => {
-    if (!activeTransport || isPolling || transportType === "disconnected") return;
-    const watchIds = getWatchIdsForActiveTab();
-    if (!watchIds.length) return;
-    isPolling = true;
-    try {
-      await activeTransport.pollIds(watchIds, OBDCore.ProfileStore.getSignals());
-      if (activeTransport.mode === "disconnected") {
-        await disconnectOBD(true);
-        showConnAlert("Se perdió la conexión con el adaptador.", "error");
-        return;
-      }
-
-      updateMinMaxStats(activeTransport.latest || {});
-      if (typeof updateClientRawCount === "function") updateClientRawCount();
-
-      if (activeTransport.batteryVoltage) {
-        document.getElementById("batBadge").innerText = `${Number(activeTransport.batteryVoltage).toFixed(1)} V`;
-      }
-      document.getElementById("pollBadge").innerText = `${activeTransport.lastPollMs || "--"} ms`;
-
-      const cooldownMs = _clampNum(AppSettings.get("audioCooldownSec"), 1, 60, 5) * 1000;
-      const ectWarn = AppSettings.get("alertEctWarn");
-      const ectCrit = AppSettings.get("alertEctCrit");
-      const batLow = AppSettings.get("alertBatLow");
-      if (audioAlertsEnabled && Date.now() - lastBeepTs > cooldownMs) {
-        const ect = activeTransport.latest["0105"]?.value;
-        const bat = activeTransport.latest["ATRV"]?.value ?? activeTransport.batteryVoltage;
-        if ((typeof ect === "number" && ect >= ectWarn) || (typeof bat === "number" && bat > 1 && bat < batLow)) {
-          playBeep(typeof ect === "number" && ect >= ectCrit ? 1100 : 780, 0.2);
-          lastBeepTs = Date.now();
-        }
-      }
-
-      if (isRecordingCsv && typeof captureCsvRow === "function") captureCsvRow();
-      if (transportType === "replay") updateReplayBanner();
-
-      if (activeTab === "monitor" && typeof updatePostAssemblyUI === "function") {
-        updatePostAssemblyUI();
-      } else if (activeTab === "explore") {
-        if (activeSubTabs.explore === "signals" && typeof updateAllSensorsValues === "function") {
-          updateAllSensorsValues();
-        } else if (activeSubTabs.explore === "views" && typeof updateCustomViewValues === "function") {
-          updateCustomViewValues();
-        }
-      }
-    } catch (_) {
-    } finally {
-      isPolling = false;
-    }
-  }, interval);
+  pollTimer = setInterval(runPollTick, interval);
 }
 
 function stopPolling() {
