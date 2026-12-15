@@ -9,9 +9,17 @@ import time
 
 from pid_catalog import (
     dec_cac_temp_77,
-    dec_dpf_soot,
+    dec_dpf_deltap,
+    dec_dpf_inlet_p,
+    dec_dpf_outlet_p,
     dec_egr_temp_6b,
+    dec_egt_78,
+    dec_egt_78_s2,
+    dec_egt_78_s3,
+    dec_o2_8c_s1,
+    dec_o2_8c_s2,
     dec_turbo_temp_75,
+    dec_vgt_act,
     dec_vgt_pos,
     decode_dtc_pair,
     describe_dtc,
@@ -130,8 +138,24 @@ def _run_special_decoder(name, ints, hexs, raw_text=None):
         return dec_turbo_temp_75(hexs)
     if name == "vgt_pos":
         return dec_vgt_pos(hexs)
-    if name == "dpf_soot":
-        return dec_dpf_soot(hexs)
+    if name == "vgt_act":
+        return dec_vgt_act(hexs)
+    if name == "dpf_deltap":
+        return dec_dpf_deltap(hexs)
+    if name == "dpf_inlet_p":
+        return dec_dpf_inlet_p(hexs)
+    if name == "dpf_outlet_p":
+        return dec_dpf_outlet_p(hexs)
+    if name in ("o2_wide_8c_s1", "dpf_soot"):
+        return dec_o2_8c_s1(hexs)
+    if name == "o2_wide_8c_s2":
+        return dec_o2_8c_s2(hexs)
+    if name == "egt_78_s1":
+        return dec_egt_78(hexs)
+    if name == "egt_78_s2":
+        return dec_egt_78_s2(hexs)
+    if name == "egt_78_s3":
+        return dec_egt_78_s3(hexs)
     if name == "atrv":
         if raw_text is not None:
             m = re.search(r"(\d+(?:\.\d+)?)", str(raw_text))

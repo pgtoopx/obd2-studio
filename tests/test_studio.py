@@ -84,15 +84,15 @@ class TestDecoderParity(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_all_38_sae_decoders_parity(self):
-        self.assertEqual(len(SENSOR_CATALOG), 38)
-        self.assertEqual(len(self.signals_by_key), 43)
+        self.assertEqual(len(SENSOR_CATALOG), 44)
+        self.assertEqual(len(self.signals_by_key), 49)
 
         # Casos de prueba por sensor (varias muestras por tipo para cubrir bordes)
         sample_vectors = {
             "0105": [["00"], ["5A"], ["FF"]],
             "0167": [["03", "58"], ["03", "82"]],
             "015C": [["00"], ["7A"]],
-            "016B": [["01", "80"], ["03", "00", "96"], ["01", "FF", "FF", "AA"]],
+            "016B": [["01", "80"], ["03", "00", "96"], ["00", "28"]],
             "010F": [["00"], ["43"]],
             "0168": [["01", "45"]],
             "0177": [["01", "4B"], ["03", "00", "55"]],
@@ -102,7 +102,8 @@ class TestDecoderParity(unittest.TestCase):
             "0133": [["64"]],
             "0170_CMD": [["03", "0D", "80"], ["03", "1E", "00"]],
             "0170_ACT": [["03", "0D", "80", "0C", "A0", "00"]],
-            "0171": [["01", "1B", "58"], ["01", "9C", "40"], ["01", "00", "FA"]],
+            "0171": [["01", "1B", "58"], ["01", "9C", "40"], ["00", "FA"]],
+            "0171_ACT": [["03", "80", "CC"], ["01", "80", "01"]],
             "0110": [["03", "52"], ["1A", "2B"]],
             "012C": [["00"], ["5A"], ["FF"]],
             "012D": [["00"], ["80"], ["85"], ["FF"]],
@@ -121,11 +122,16 @@ class TestDecoderParity(unittest.TestCase):
             "015E": [["00", "12"], ["00", "64"]],
             "0162": [["7D"], ["9E"], ["50"]],
             "0163": [["01", "A4"]],
-            "017A": [["01", "00", "22"], ["01", "01", "40"]],
+            "017A": [["07", "00", "91", "2D", "B4", "2D", "23"], ["01", "FF", "CE"], ["00", "00", "91"]],
+            "017A_IN": [["07", "00", "91", "2D", "B4", "2D", "23"], ["01", "00", "91", "2D", "B4"]],
+            "017A_OUT": [["07", "00", "91", "2D", "B4", "2D", "23"], ["03", "00", "91", "2D", "B4", "2D", "23"]],
             "017C_IN": [["03", "05", "AA"], ["03", "0F", "00"]],
             "017C_OUT": [["03", "05", "AA", "05", "28"]],
-            "018C": [["FF"] * 9 + ["81", "B0"]],
-            "0178": [["01", "07", "08"]],
+            "018C": [["00"] * 9 + ["20", "00"], ["00"] * 9 + ["FF", "FF"]],
+            "018C_S2": [["00"] * 9 + ["20", "00", "28", "00"], ["00"] * 9 + ["20", "00", "FF", "FF"]],
+            "0178": [["07", "0B", "B8", "0F", "A0", "13", "88"], ["00", "07", "08"]],
+            "0178_S2": [["07", "0B", "B8", "0F", "A0", "13", "88"], ["01", "0B", "B8", "0F", "A0"]],
+            "0178_S3": [["07", "0B", "B8", "0F", "A0", "13", "88"], ["03", "0B", "B8", "0F", "A0", "13", "88"]],
         }
 
         for cat_item in SENSOR_CATALOG:
@@ -148,8 +154,56 @@ class TestDecoderParity(unittest.TestCase):
                     msg=f"Paridad fallida en {sid} con bytes {vec}: {actual} != {expected}",
                 )
 
+    def test_issue1_core_decoder_fixes(self):
+        by_id = {item["id"]: item for item in ALL_SAE_CATALOG}
+
+        # Bug 1: 0171 VGT uses B*100/255 commanded and C*100/255 actual per Byte A support bits
+        # Even when B <= 0x27 (which used to combine B+C <= 10000 and give bogus 0.01% scaling!)
+        self.assertAlmostEqual(by_id["0171"]["decoder"](["01", "1B", "58"]), round(0x1B * 100.0 / 255.0, 1), places=1)
+        self.assertIsNone(by_id["0171"]["decoder"](["00", "1B", "58"]))
+        self.assertIn("0171_ACT", by_id)
+        self.assertIsNone(by_id["0171_ACT"]["decoder"](["01", "80", "01"]))
+        self.assertAlmostEqual(by_id["0171_ACT"]["decoder"](["03", "80", "CC"]), round(0xCC * 100.0 / 255.0, 1), places=1)
+
+        # Bug 2: 017A DPF Delta-P is s16(B,C)*0.01 kPa + inlet (D,E) + outlet (F,G)
+        self.assertEqual(by_id["017A"]["unit"], "kPa")
+        self.assertEqual(by_id["017A"]["decoder"](["07", "00", "91", "2D", "B4", "2D", "23"]), 1.45)
+        self.assertEqual(by_id["017A"]["decoder"](["01", "FF", "CE"]), -0.5)
+        self.assertIsNone(by_id["017A"]["decoder"](["00", "00", "91"]))
+        self.assertIn("017A_IN", by_id)
+        self.assertIn("017A_OUT", by_id)
+        self.assertEqual(by_id["017A_IN"]["decoder"](["07", "00", "91", "2D", "B4", "2D", "23"]), 117.0)
+        self.assertEqual(by_id["017A_OUT"]["decoder"](["07", "00", "91", "2D", "B4", "2D", "23"]), 115.55)
+
+        # Bug 3: 018C is Wideband O2 Sensor (lambda1 = J-K/8192, lambda2 = L-M/8192), FFFF = None/saturated
+        self.assertIn("O2", by_id["018C"]["name"])
+        self.assertEqual(by_id["018C"]["unit"], "λ")
+        self.assertEqual(by_id["018C"]["decoder"](["00"] * 9 + ["20", "00"]), 1.0)
+        self.assertIsNone(by_id["018C"]["decoder"](["00"] * 9 + ["FF", "FF"]))
+        self.assertIn("018C_S2", by_id)
+        self.assertEqual(by_id["018C_S2"]["decoder"](["00"] * 9 + ["20", "00", "28", "00"]), 1.25)
+        self.assertIsNone(by_id["018C_S2"]["decoder"](["00"] * 9 + ["20", "00", "FF", "FF"]))
+
+        # Bug 6: 0178 EGT exposes sensors 1, 2, 3 per Byte A support bits
+        self.assertIsNone(by_id["0178"]["decoder"](["00", "07", "08"]))
+        self.assertIn("0178_S2", by_id)
+        self.assertIn("0178_S3", by_id)
+        vec_78 = ["07", "0B", "B8", "0F", "A0", "13", "88"]  # 260.0, 360.0, 460.0 C
+        self.assertEqual(by_id["0178"]["decoder"](vec_78), 260.0)
+        self.assertEqual(by_id["0178_S2"]["decoder"](vec_78), 360.0)
+        self.assertEqual(by_id["0178_S3"]["decoder"](vec_78), 460.0)
+
+        # Bug 7: 016B/0177/0175 respect Byte A support bits (return None instead of 0C on 00 28)
+        self.assertIsNone(by_id["016B"]["decoder"](["00", "28"]))
+        self.assertIsNone(by_id["0177"]["decoder"](["00", "28"]))
+        self.assertIsNone(by_id["0175"]["decoder"](["00", "28"]))
+
+        # Bug 3 DPF decoupling: default diesel config must not point soot_sensor_id to 018C
+        diesel_prof = self.db.resolve_vehicle_profile("generic_diesel")
+        self.assertEqual(diesel_prof["configs"]["dpf"]["soot_sensor_id"], "")
+
     def test_extra_universal_and_gasoline_sae_decoders_parity(self):
-        self.assertEqual(len(ALL_SAE_CATALOG), 52)
+        self.assertEqual(len(ALL_SAE_CATALOG), 58)
         gasoline_profile = self.db.resolve_vehicle_profile("generic_gasoline")
         gas_by_key = {s["signal_key"]: s for s in gasoline_profile["signals"]}
 
@@ -181,6 +235,54 @@ class TestDecoderParity(unittest.TestCase):
                     expected,
                     msg=f"Paridad fallida en {sid} con bytes {vec}: {actual} != {expected}",
                 )
+
+    def test_issue1_core_decoder_fixes(self):
+        by_id = {item["id"]: item for item in ALL_SAE_CATALOG}
+
+        # Bug 1: 0171 VGT uses B*100/255 commanded and C*100/255 actual per Byte A support bits
+        # Even when B <= 0x27 (which used to combine B+C <= 10000 and give bogus 0.01% scaling!)
+        self.assertAlmostEqual(by_id["0171"]["decoder"](["01", "1B", "58"]), round(0x1B * 100.0 / 255.0, 1), places=1)
+        self.assertIsNone(by_id["0171"]["decoder"](["00", "1B", "58"]))
+        self.assertIn("0171_ACT", by_id)
+        self.assertIsNone(by_id["0171_ACT"]["decoder"](["01", "80", "01"]))
+        self.assertAlmostEqual(by_id["0171_ACT"]["decoder"](["03", "80", "CC"]), round(0xCC * 100.0 / 255.0, 1), places=1)
+
+        # Bug 2: 017A DPF Delta-P is s16(B,C)*0.01 kPa + inlet (D,E) + outlet (F,G)
+        self.assertEqual(by_id["017A"]["unit"], "kPa")
+        self.assertEqual(by_id["017A"]["decoder"](["07", "00", "91", "2D", "B4", "2D", "23"]), 1.45)
+        self.assertEqual(by_id["017A"]["decoder"](["01", "FF", "CE"]), -0.5)
+        self.assertIsNone(by_id["017A"]["decoder"](["00", "00", "91"]))
+        self.assertIn("017A_IN", by_id)
+        self.assertIn("017A_OUT", by_id)
+        self.assertEqual(by_id["017A_IN"]["decoder"](["07", "00", "91", "2D", "B4", "2D", "23"]), 117.0)
+        self.assertEqual(by_id["017A_OUT"]["decoder"](["07", "00", "91", "2D", "B4", "2D", "23"]), 115.55)
+
+        # Bug 3: 018C is Wideband O2 Sensor (lambda1 = J-K/8192, lambda2 = L-M/8192), FFFF = None/saturated
+        self.assertIn("O2", by_id["018C"]["name"])
+        self.assertEqual(by_id["018C"]["unit"], "λ")
+        self.assertEqual(by_id["018C"]["decoder"](["00"] * 9 + ["20", "00"]), 1.0)
+        self.assertIsNone(by_id["018C"]["decoder"](["00"] * 9 + ["FF", "FF"]))
+        self.assertIn("018C_S2", by_id)
+        self.assertEqual(by_id["018C_S2"]["decoder"](["00"] * 9 + ["20", "00", "28", "00"]), 1.25)
+        self.assertIsNone(by_id["018C_S2"]["decoder"](["00"] * 9 + ["20", "00", "FF", "FF"]))
+
+        # Bug 6: 0178 EGT exposes sensors 1, 2, 3 per Byte A support bits
+        self.assertIsNone(by_id["0178"]["decoder"](["00", "07", "08"]))
+        self.assertIn("0178_S2", by_id)
+        self.assertIn("0178_S3", by_id)
+        vec_78 = ["07", "0B", "B8", "0F", "A0", "13", "88"]  # 260.0, 360.0, 460.0 C
+        self.assertEqual(by_id["0178"]["decoder"](vec_78), 260.0)
+        self.assertEqual(by_id["0178_S2"]["decoder"](vec_78), 360.0)
+        self.assertEqual(by_id["0178_S3"]["decoder"](vec_78), 460.0)
+
+        # Bug 7: 016B/0177/0175 respect Byte A support bits (return None instead of 0C on 00 28)
+        self.assertIsNone(by_id["016B"]["decoder"](["00", "28"]))
+        self.assertIsNone(by_id["0177"]["decoder"](["00", "28"]))
+        self.assertIsNone(by_id["0175"]["decoder"](["00", "28"]))
+
+        # Bug 3 DPF decoupling: default diesel config must not point soot_sensor_id to 018C
+        diesel_prof = self.db.resolve_vehicle_profile("generic_diesel")
+        self.assertEqual(diesel_prof["configs"]["dpf"]["soot_sensor_id"], "")
 
     def test_extract_data_bytes_preserves_0x41_payload(self):
         self.assertEqual(
@@ -507,9 +609,9 @@ class TestDatabaseAndInheritance(unittest.TestCase):
         self.assertEqual(mods["TCM"]["tx_id"], "7E1")
         self.assertEqual(mods["TCM"]["discovery_status"], "assumed")
 
-        # Señales: 43 SAE + 6 ISO 14229 DIDs = 49
+        # Señales: 49 SAE + 6 ISO 14229 DIDs = 55
         sigs = {s["signal_key"]: s for s in musso["signals"]}
-        self.assertEqual(len(sigs), 49)
+        self.assertEqual(len(sigs), 55)
         self.assertEqual(sigs["22F190"]["validation_status"], "unverified")
         self.assertEqual(sigs["22F190"]["access_mode"], "read_only")
         self.assertEqual(sigs["22F190"]["source"], "iso14229_standard_did")
@@ -541,7 +643,7 @@ class TestDatabaseAndInheritance(unittest.TestCase):
             "access_mode": "read_only",
         })
         prof = self.db.resolve_vehicle_profile("musso_custom")
-        self.assertEqual(len(prof["signals"]), 50)
+        self.assertEqual(len(prof["signals"]), 56)
 
         sid = self.db.create_session("musso_custom", "demo", "ELM327", "CAN")
         self.db.log_raw_bus(sid, "22F190", "7E8 03 7F 22 31", status="nrc")

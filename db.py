@@ -521,6 +521,43 @@ class StudioDB:
                             "sae_j1979",
                         ),
                     )
+                    # Keep built-in SAE J1979 definitions aligned when decoder specs are corrected
+                    conn.execute(
+                        """
+                        UPDATE signals
+                        SET name = ?, short_name = ?, unit = ?, category = ?,
+                            min_val = ?, max_val = ?, warn_low = ?, crit_low = ?,
+                            warn_high = ?, crit_high = ?, description = ?,
+                            bix = ?, bit_len = ?, endian = ?, signed = ?,
+                            mul = ?, div = ?, add_offset = ?, round_digits = ?,
+                            min_bytes = ?, special_decoder = ?
+                        WHERE vehicle_slug = 'generic_obd2' AND signal_key = ? AND source = 'sae_j1979'
+                        """,
+                        (
+                            s["name"],
+                            s["short"],
+                            s["unit"],
+                            s["category"],
+                            s.get("min", 0),
+                            s.get("max", 100),
+                            s.get("warn_low"),
+                            s.get("crit_low"),
+                            s.get("warn_high"),
+                            s.get("crit_high"),
+                            s.get("description", ""),
+                            spec.get("bix", 0),
+                            spec.get("bit_len", 8),
+                            spec.get("endian", "big"),
+                            1 if spec.get("signed") else 0,
+                            spec.get("mul", 1.0),
+                            spec.get("div", 1.0),
+                            spec.get("add_offset", 0.0),
+                            spec.get("round_digits"),
+                            s.get("min_bytes", 0),
+                            spec.get("special_decoder"),
+                            sid,
+                        ),
+                    )
 
                 # 3b. Señales estándar SAE J1979 adicionales (generic_obd2 y generic_gasoline)
                 for es in _EXTRA_SAE_SIGNALS_SEED:
@@ -572,6 +609,43 @@ class StudioDB:
                             "verified",
                             "read_only",
                             "sae_j1979",
+                        ),
+                    )
+                    # Keep built-in SAE J1979 definitions aligned when decoder specs are corrected
+                    conn.execute(
+                        """
+                        UPDATE signals
+                        SET name = ?, short_name = ?, unit = ?, category = ?,
+                            min_val = ?, max_val = ?, warn_low = ?, crit_low = ?,
+                            warn_high = ?, crit_high = ?, description = ?,
+                            bix = ?, bit_len = ?, endian = ?, signed = ?,
+                            mul = ?, div = ?, add_offset = ?, round_digits = ?,
+                            min_bytes = ?, special_decoder = ?
+                        WHERE vehicle_slug = 'generic_obd2' AND signal_key = ? AND source = 'sae_j1979'
+                        """,
+                        (
+                            s["name"],
+                            s["short"],
+                            s["unit"],
+                            s["category"],
+                            s.get("min", 0),
+                            s.get("max", 100),
+                            s.get("warn_low"),
+                            s.get("crit_low"),
+                            s.get("warn_high"),
+                            s.get("crit_high"),
+                            s.get("description", ""),
+                            spec.get("bix", 0),
+                            spec.get("bit_len", 8),
+                            spec.get("endian", "big"),
+                            1 if spec.get("signed") else 0,
+                            spec.get("mul", 1.0),
+                            spec.get("div", 1.0),
+                            spec.get("add_offset", 0.0),
+                            spec.get("round_digits"),
+                            s.get("min_bytes", 0),
+                            spec.get("special_decoder"),
+                            sid,
                         ),
                     )
 
@@ -772,7 +846,7 @@ class StudioDB:
                         ["017A", "017C_IN", "017C_OUT", "018C", "0178", "016B", "0105"],
                         "read_only",
                         "verified",
-                        "Monitoreo de presión diferencial DPF, EGT y carga estimada de hollín.",
+                        "Monitoreo de presión diferencial DPF (kPa), EGT y sonda Lambda banda ancha.",
                     ),
                     # ssangyong_musso_2022_d22dtr
                     (
@@ -851,7 +925,7 @@ class StudioDB:
                         ["017A", "017C_IN", "017C_OUT", "018C", "0178", "0175"],
                         "read_only",
                         "verified",
-                        "Presión diferencial DPF, EGT entrada/salida y saturación de hollín.",
+                        "Presión diferencial DPF (kPa), EGT entrada/salida y sonda Lambda banda ancha.",
                     ),
                 ]
                 for f in functions_seed:
@@ -949,8 +1023,8 @@ class StudioDB:
                             "temp_regen_active": 560,
                             "regen_temp_min_c": 560,
                             "temp_critical": 760,
-                            "dp_idle_warn": 18,
-                            "dp_load_warn": 75,
+                            "dp_idle_warn": 20,
+                            "dp_load_warn": 45,
                         },
                     ),
                 ]
@@ -968,6 +1042,31 @@ class StudioDB:
                             now,
                         ),
                     )
+                # Migrate legacy seeded DPF configs that still point soot_sensor_id to 018C or use old mbar thresholds
+                for row in conn.execute(
+                    "SELECT vehicle_slug, config_json FROM vehicle_configs WHERE config_key = 'dpf'"
+                ).fetchall():
+                    try:
+                        cfg_obj = json.loads(row["config_json"])
+                    except (TypeError, ValueError):
+                        continue
+                    if not isinstance(cfg_obj, dict):
+                        continue
+                    changed = False
+                    if row["vehicle_slug"] in ("generic_diesel", "ssangyong_musso_2022_d22dtr"):
+                        if cfg_obj.get("soot_sensor_id") == "018C" and cfg_obj.get("soot_pid") in ("018C", None, ""):
+                            cfg_obj["soot_sensor_id"] = ""
+                            cfg_obj["soot_pid"] = ""
+                            changed = True
+                        if cfg_obj.get("dp_load_warn") in (75, 80, 90) and cfg_obj.get("dp_idle_warn") in (18, 20):
+                            cfg_obj["dp_idle_warn"] = 20
+                            cfg_obj["dp_load_warn"] = 45
+                            changed = True
+                    if changed:
+                        conn.execute(
+                            "UPDATE vehicle_configs SET config_json = ?, updated_at = ? WHERE vehicle_slug = ? AND config_key = 'dpf'",
+                            (json.dumps(cfg_obj, ensure_ascii=False), now, row["vehicle_slug"]),
+                        )
 
     def get_active_vehicle_slug(self):
         with self._lock:

@@ -53,24 +53,50 @@
 
   const decBoostCmd = (d) => (d.length >= 3 ? Math.round(u16(d[1], d[2]) * 0.03125 * 10) / 10 : null);
   const decBoostAct = (d) => (d.length >= 5 ? Math.round(u16(d[3], d[4]) * 0.03125 * 10) / 10 : null);
-  const decVgtPos = (d) => {
-    if (d.length < 3) return null;
-    const v = u16(d[1], d[2]);
-    return v <= 10000 ? Math.round(v * 0.1) / 10 : Math.round((u8(d[1]) * 1000) / 255) / 10;
+  const decVgtPos = (d) => (d.length >= 2 && (u8(d[0]) & 0x01) ? Math.round((u8(d[1]) * 1000) / 255) / 10 : null);
+  const decVgtAct = (d) => (d.length >= 3 && (u8(d[0]) & 0x02) ? Math.round((u8(d[2]) * 1000) / 255) / 10 : null);
+  const s16 = (a, b) => {
+    const v = u16(a, b);
+    return v & 0x8000 ? v - 0x10000 : v;
   };
-  const decDpfDeltaP = (d) => (d.length >= 3 ? Math.round(u16(d[1], d[2]) * 0.03125 * 100) / 10 : null);
+  const decDpfDeltaP = (d) => (d.length >= 3 && (u8(d[0]) & 0x01) ? Math.round(s16(d[1], d[2]) * 0.01 * 100) / 100 : null);
+  const decDpfInletP = (d) => (d.length >= 5 && (u8(d[0]) & 0x02) ? Math.round(u16(d[3], d[4]) * 0.01 * 100) / 100 : null);
+  const decDpfOutletP = (d) => (d.length >= 7 && (u8(d[0]) & 0x04) ? Math.round(u16(d[5], d[6]) * 0.01 * 100) / 100 : null);
   const decDpfTempIn = (d) => (d.length >= 3 ? Math.round((u16(d[1], d[2]) * 0.1 - 40) * 10) / 10 : null);
   const decDpfTempOut = (d) => (d.length >= 5 ? Math.round((u16(d[3], d[4]) * 0.1 - 40) * 10) / 10 : null);
-  const decDpfSoot = (d) => (d.length >= 11 ? Math.round(u16(d[9], d[10]) * 0.01) / 10 : null);
+  const decO28cS1 = (d) => {
+    if (d.length < 11) return null;
+    const v = u16(d[9], d[10]);
+    return v === 0xffff ? null : Math.round((v / 8192) * 1000) / 1000;
+  };
+  const decO28cS2 = (d) => {
+    if (d.length < 13) return null;
+    const v = u16(d[11], d[12]);
+    return v === 0xffff ? null : Math.round((v / 8192) * 1000) / 1000;
+  };
+  const decDpfSoot = decO28cS1;
   const decTemp6x = (d) => {
     if (d.length < 2) return null;
-    for (let i = 1; i < Math.min(5, d.length); i++) {
-      const v = u8(d[i]);
-      if (v !== 0 && v !== 255) return v - 40;
+    const support = u8(d[0]);
+    if ((support & 0x7f) === 0) return null;
+    const candidates = [];
+    for (let i = 0; i < 4; i++) {
+      if ((support & (1 << i)) && 1 + i < d.length) candidates.push([u8(d[1 + i]), 1]);
     }
-    return u8(d[1]) - 40;
+    for (let i = 0; i < 3; i++) {
+      if ((support & (1 << (4 + i))) && 1 + i < d.length) candidates.push([u8(d[1 + i]), 4]);
+    }
+    for (const [rawV, scale] of candidates) {
+      if (rawV !== 0 && rawV !== 255) return rawV * scale - 40;
+    }
+    for (const [rawV, scale] of candidates) {
+      if (rawV !== 255) return rawV * scale - 40;
+    }
+    return null;
   };
-  const decEgt78 = (d) => (d.length >= 3 ? Math.round((u16(d[1], d[2]) * 0.1 - 40) * 10) / 10 : null);
+  const decEgt78 = (d) => (d.length >= 3 && (u8(d[0]) & 0x01) ? Math.round((u16(d[1], d[2]) * 0.1 - 40) * 10) / 10 : null);
+  const decEgt78S2 = (d) => (d.length >= 5 && (u8(d[0]) & 0x02) ? Math.round((u16(d[3], d[4]) * 0.1 - 40) * 10) / 10 : null);
+  const decEgt78S3 = (d) => (d.length >= 7 && (u8(d[0]) & 0x04) ? Math.round((u16(d[5], d[6]) * 0.1 - 40) * 10) / 10 : null);
 
   const CATEGORIES = [
     { id: "cooling", name: "Refrigerante y Temperaturas", icon: "🌡️" },
@@ -95,7 +121,8 @@
     { id: "0133", pid: "0133", name: "Presión Barométrica", short: "Baro", unit: "kPa", category: "intake_boost", min: 60, max: 110, description: "Presión atmosférica local de referencia.", decoder: decU8, min_bytes: 1 },
     { id: "0170_CMD", pid: "0170", name: "Turbo Solicitado (Objetivo ECU)", short: "Turbo Cmd", unit: "kPa", category: "intake_boost", min: 80, max: 280, description: "Presión de sobrealimentación exigida por la computadora.", decoder: decBoostCmd, min_bytes: 3 },
     { id: "0170_ACT", pid: "0170", name: "Turbo Real (Medido)", short: "Turbo Act", unit: "kPa", category: "intake_boost", min: 80, max: 280, description: "Presión real medida en el sistema de sobrealimentación.", decoder: decBoostAct, min_bytes: 5 },
-    { id: "0171", pid: "0171", name: "Comando Geometría Turbo (VGT)", short: "Actuador VGT", unit: "%", category: "intake_boost", min: 0, max: 100, description: "Posición comandada al actuador electrónico de geometría variable.", decoder: decVgtPos, min_bytes: 3 },
+    { id: "0171", pid: "0171", name: "Comando Geometría Turbo (VGT)", short: "VGT Cmd", unit: "%", category: "intake_boost", min: 0, max: 100, description: "Posición comandada al actuador electrónico de geometría variable (Byte B).", decoder: decVgtPos, min_bytes: 2 },
+    { id: "0171_ACT", pid: "0171", name: "Posición Real Turbo (VGT)", short: "VGT Real", unit: "%", category: "intake_boost", min: 0, max: 100, description: "Posición real medida del actuador VGT (Byte C, según soporte Byte A).", decoder: decVgtAct, min_bytes: 3 },
     { id: "0110", pid: "0110", name: "Flujo Masa de Aire (MAF)", short: "MAF", unit: "g/s", category: "intake_boost", min: 0, max: 250, description: "Caudal de aire entrando por el filtro. Ralentí ~7-11 g/s.", decoder: decMaf, min_bytes: 2 },
     { id: "012C", pid: "012C", name: "EGR Comandada", short: "EGR Cmd", unit: "%", category: "intake_boost", min: 0, max: 100, description: "Porcentaje de apertura comandado a la válvula EGR.", decoder: decPct, min_bytes: 1 },
     { id: "012D", pid: "012D", name: "Error de Posición EGR", short: "Error EGR", unit: "%", category: "intake_boost", min: -100, max: 100, warn_high: 15, warn_low: -15, description: "Desvío entre la apertura EGR comandada y la posición medida.", decoder: decEgrErr, min_bytes: 1 },
@@ -118,11 +145,16 @@
     { id: "0162", pid: "0162", name: "Torque Actual Motor", short: "Torque %", unit: "%", category: "fuel_engine", min: -50, max: 120, description: "Porcentaje de torque actual.", decoder: decTorquePct, min_bytes: 1 },
     { id: "0163", pid: "0163", name: "Torque de Referencia Motor", short: "Torque Ref", unit: "Nm", category: "fuel_engine", min: 0, max: 800, description: "Torque nominal máximo configurado en ECU.", decoder: decU16, min_bytes: 2 },
 
-    { id: "017A", pid: "017A", name: "Presión Diferencial DPF", short: "DPF Delta-P", unit: "mbar", category: "dpf_exhaust", min: 0, max: 400, warn_high: 40, crit_high: 80, description: "Contrapresión a través del DPF. Ralentí sano < 15 mbar.", decoder: decDpfDeltaP, min_bytes: 3 },
+    { id: "017A", pid: "017A", name: "Presión Diferencial DPF", short: "DPF Delta-P", unit: "kPa", category: "dpf_exhaust", min: -10, max: 100, warn_high: 25, crit_high: 45, description: "Contrapresión diferencial a través del DPF en kPa (ralentí típico ~1-3 kPa, carga alta ~10-20 kPa; rango sensor 0-100 kPa).", decoder: decDpfDeltaP, min_bytes: 3 },
+    { id: "017A_IN", pid: "017A", name: "Presión Entrada DPF", short: "DPF Entrada", unit: "kPa", category: "dpf_exhaust", min: 0, max: 655, description: "Presión absoluta a la entrada del filtro DPF (PID 017A bytes D-E).", decoder: decDpfInletP, min_bytes: 5 },
+    { id: "017A_OUT", pid: "017A", name: "Presión Salida DPF", short: "DPF Salida", unit: "kPa", category: "dpf_exhaust", min: 0, max: 655, description: "Presión absoluta a la salida del filtro DPF (PID 017A bytes F-G).", decoder: decDpfOutletP, min_bytes: 7 },
     { id: "017C_IN", pid: "017C", name: "Temp. Entrada DPF (EGT)", short: "EGT Entrada", unit: "°C", category: "dpf_exhaust", min: 0, max: 800, warn_high: 680, description: "Temperatura antes del filtro DPF.", decoder: decDpfTempIn, min_bytes: 3 },
     { id: "017C_OUT", pid: "017C", name: "Temp. Salida DPF (EGT)", short: "EGT Salida", unit: "°C", category: "dpf_exhaust", min: 0, max: 800, warn_high: 680, description: "Temperatura a la salida del DPF.", decoder: decDpfTempOut, min_bytes: 5 },
-    { id: "018C", pid: "018C", name: "Saturación de Hollín DPF", short: "Hollín DPF", unit: "%", category: "dpf_exhaust", min: 0, max: 120, warn_high: 85, crit_high: 100, description: "Carga estimada de hollín acumulado.", decoder: decDpfSoot, min_bytes: 11 },
-    { id: "0178", pid: "0178", name: "Temp. Gases Escape Banco 1", short: "EGT B1S1", unit: "°C", category: "dpf_exhaust", min: 0, max: 900, warn_high: 750, description: "Sensor primario de temperatura de escape.", decoder: decEgt78, min_bytes: 3 },
+    { id: "018C", pid: "018C", name: "Sensor O2 Banda Ancha (λ1)", short: "Lambda B1S1", unit: "λ", category: "dpf_exhaust", min: 0, max: 8, description: "Relación aire-combustible Lambda sensor 1 de banda ancha (PID 018C bytes J-K / 8192; 0xFFFF = saturado).", decoder: decO28cS1, min_bytes: 11 },
+    { id: "018C_S2", pid: "018C", name: "Sensor O2 Banda Ancha (λ2)", short: "Lambda B1S2", unit: "λ", category: "dpf_exhaust", min: 0, max: 8, description: "Relación aire-combustible Lambda sensor 2 de banda ancha (PID 018C bytes L-M / 8192; 0xFFFF = saturado).", decoder: decO28cS2, min_bytes: 13 },
+    { id: "0178", pid: "0178", name: "Temp. Gases Escape B1S1", short: "EGT B1S1", unit: "°C", category: "dpf_exhaust", min: 0, max: 900, warn_high: 750, description: "Sensor 1 de temperatura de escape Banco 1 (PID 0178 bytes B-C).", decoder: decEgt78, min_bytes: 3 },
+    { id: "0178_S2", pid: "0178", name: "Temp. Gases Escape B1S2", short: "EGT B1S2", unit: "°C", category: "dpf_exhaust", min: 0, max: 900, warn_high: 750, description: "Sensor 2 de temperatura de escape Banco 1 (PID 0178 bytes D-E).", decoder: decEgt78S2, min_bytes: 5 },
+    { id: "0178_S3", pid: "0178", name: "Temp. Gases Escape B1S3", short: "EGT B1S3", unit: "°C", category: "dpf_exhaust", min: 0, max: 900, warn_high: 750, description: "Sensor 3 de temperatura de escape Banco 1 (PID 0178 bytes F-G).", decoder: decEgt78S3, min_bytes: 7 },
   ];
 
   const DTC_DESCRIPTIONS = {
@@ -800,7 +832,15 @@
       return decTemp6x(hexs);
     }
     if (name === "vgt_pos") return decVgtPos(hexs);
-    if (name === "dpf_soot") return decDpfSoot(hexs);
+    if (name === "vgt_act") return decVgtAct(hexs);
+    if (name === "dpf_deltap") return decDpfDeltaP(hexs);
+    if (name === "dpf_inlet_p") return decDpfInletP(hexs);
+    if (name === "dpf_outlet_p") return decDpfOutletP(hexs);
+    if (name === "o2_wide_8c_s1" || name === "dpf_soot") return decO28cS1(hexs);
+    if (name === "o2_wide_8c_s2") return decO28cS2(hexs);
+    if (name === "egt_78_s1") return decEgt78(hexs);
+    if (name === "egt_78_s2") return decEgt78S2(hexs);
+    if (name === "egt_78_s3") return decEgt78S3(hexs);
     if (name === "atrv") {
       if (rawText !== null && rawText !== undefined) {
         const m = String(rawText).match(/(\d+(?:\.\d+)?)/);
@@ -1704,12 +1744,12 @@
       dpf: {
         egt_sensor_ids: ["017C_IN", "017C_OUT", "0178"],
         dp_sensor_id: "017A",
-        soot_sensor_id: "018C",
+        soot_sensor_id: "",
         temp_preheat: 450,
         temp_regen_active: 550,
         temp_critical: 750,
         dp_idle_warn: 20,
-        dp_load_warn: 80,
+        dp_load_warn: 45,
       },
     },
     {
@@ -1720,12 +1760,12 @@
       dpf: {
         egt_sensor_ids: ["017C_IN", "017C_OUT", "0178"],
         dp_sensor_id: "017A",
-        soot_sensor_id: "018C",
+        soot_sensor_id: "",
         temp_preheat: 480,
         temp_regen_active: 570,
         temp_critical: 780,
-        dp_idle_warn: 18,
-        dp_load_warn: 90,
+        dp_idle_warn: 20,
+        dp_load_warn: 45,
       },
     },
   ];
@@ -1748,7 +1788,7 @@
     const egtSensorIds = tempPid
       ? [tempPid, ...baseEgtIds.filter((x) => x.toUpperCase() !== tempPid)]
       : baseEgtIds;
-    const sootSensorId = String(custom.soot_pid || custom.soot_sensor_id || base.soot_sensor_id || "018C").trim();
+    const sootSensorId = String(custom.soot_pid ?? custom.soot_sensor_id ?? base.soot_sensor_id ?? "").trim();
     const dpSensorId = String(custom.dp_sensor_id || base.dp_sensor_id || "017A").trim();
     const statusPid = custom.status_pid ? String(custom.status_pid).trim().toUpperCase() : null;
     return {
@@ -1765,7 +1805,7 @@
       regen_temp_min_c: Number.isFinite(tempRegenActive) ? tempRegenActive : 550,
       temp_critical: Number.isFinite(tempCritical) ? tempCritical : 750,
       dp_idle_warn: Number(custom.dp_idle_warn ?? base.dp_idle_warn ?? 20),
-      dp_load_warn: Number(custom.dp_load_warn ?? base.dp_load_warn ?? 80),
+      dp_load_warn: Number(custom.dp_load_warn ?? base.dp_load_warn ?? 45),
       soot_warn_pct: Number(custom.soot_warn_pct ?? 50),
       soot_crit_pct: Number(custom.soot_crit_pct ?? 80),
     };

@@ -89,7 +89,8 @@ test("decodeSignal matches all SENSOR_CATALOG decoders and supports bitfields/en
     "0133": [["64"]],
     "0170_CMD": [["03", "0D", "80"]],
     "0170_ACT": [["03", "0D", "80", "0C", "A0", "00"]],
-    "0171": [["01", "1B", "58"]],
+    "0171": [["01", "1B", "58"], ["00", "1B", "58"]],
+    "0171_ACT": [["03", "80", "CC"], ["01", "80", "01"]],
     "0110": [["03", "52"]],
     "012C": [["5A"]],
     "012D": [["85"]],
@@ -108,11 +109,16 @@ test("decodeSignal matches all SENSOR_CATALOG decoders and supports bitfields/en
     "015E": [["00", "64"]],
     "0162": [["9E"]],
     "0163": [["01", "A4"]],
-    "017A": [["01", "00", "22"]],
+    "017A": [["07", "00", "91", "2D", "B4", "2D", "23"], ["01", "FF", "CE"]],
+    "017A_IN": [["07", "00", "91", "2D", "B4", "2D", "23"]],
+    "017A_OUT": [["07", "00", "91", "2D", "B4", "2D", "23"]],
     "017C_IN": [["03", "05", "AA"]],
     "017C_OUT": [["03", "05", "AA", "05", "28"]],
-    "018C": [["FF", "FF", "FF", "FF", "FF", "FF", "FF", "FF", "FF", "81", "B0"]],
-    "0178": [["01", "07", "08"]],
+    "018C": [["00", "00", "00", "00", "00", "00", "00", "00", "00", "20", "00"], ["00", "00", "00", "00", "00", "00", "00", "00", "00", "FF", "FF"]],
+    "018C_S2": [["00", "00", "00", "00", "00", "00", "00", "00", "00", "20", "00", "28", "00"]],
+    "0178": [["07", "0B", "B8", "0F", "A0", "13", "88"], ["00", "07", "08"]],
+    "0178_S2": [["07", "0B", "B8", "0F", "A0", "13", "88"]],
+    "0178_S3": [["07", "0B", "B8", "0F", "A0", "13", "88"]],
   };
 
   for (const catItem of OBDCore.SENSOR_CATALOG) {
@@ -229,6 +235,53 @@ test("resolveDpfConfig, DpfRegenMonitor, and matchVehicleProfile behave universa
     OBDCore.matchVehicleProfile(profiles, { vin: null, fuelTypeCode: null, ignitionType: null }).slug,
     "generic_obd2",
   );
+});
+
+test("issue #1: 0171, 017A, 018C, 0178, 016B decoders & DPF config", () => {
+  const byId = OBDCore.CATALOG_BY_ID;
+
+  // Bug 1: 0171 VGT B*100/255 & C*100/255 with Byte A support bits
+  assert.equal(byId["0171"].decoder(["01", "1B", "58"]), Math.round((0x1b * 1000) / 255) / 10);
+  assert.equal(byId["0171"].decoder(["00", "1B", "58"]), null);
+  assert.ok(byId["0171_ACT"], "Missing 0171_ACT");
+  assert.equal(byId["0171_ACT"].decoder(["01", "80", "01"]), null);
+  assert.equal(byId["0171_ACT"].decoder(["03", "80", "CC"]), Math.round((0xcc * 1000) / 255) / 10);
+
+  // Bug 2: 017A DPF Delta-P signed kPa + inlet/outlet
+  assert.equal(byId["017A"].unit, "kPa");
+  assert.equal(byId["017A"].decoder(["07", "00", "91", "2D", "B4", "2D", "23"]), 1.45);
+  assert.equal(byId["017A"].decoder(["01", "FF", "CE"]), -0.5);
+  assert.equal(byId["017A"].decoder(["00", "00", "91"]), null);
+  assert.ok(byId["017A_IN"], "Missing 017A_IN");
+  assert.ok(byId["017A_OUT"], "Missing 017A_OUT");
+  assert.equal(byId["017A_IN"].decoder(["07", "00", "91", "2D", "B4", "2D", "23"]), 117);
+  assert.equal(byId["017A_OUT"].decoder(["07", "00", "91", "2D", "B4", "2D", "23"]), 115.55);
+
+  // Bug 3: 018C Wideband O2 lambda1/lambda2 + FFFF saturated + removed from default soot_sensor_id
+  assert.match(byId["018C"].name, /O2/i);
+  assert.equal(byId["018C"].unit, "λ");
+  assert.equal(byId["018C"].decoder(["00", "00", "00", "00", "00", "00", "00", "00", "00", "20", "00"]), 1);
+  assert.equal(byId["018C"].decoder(["00", "00", "00", "00", "00", "00", "00", "00", "00", "FF", "FF"]), null);
+  assert.ok(byId["018C_S2"], "Missing 018C_S2");
+  assert.equal(byId["018C_S2"].decoder(["00", "00", "00", "00", "00", "00", "00", "00", "00", "20", "00", "28", "00"]), 1.25);
+  assert.equal(byId["018C_S2"].decoder(["00", "00", "00", "00", "00", "00", "00", "00", "00", "20", "00", "FF", "FF"]), null);
+
+  const defaultDieselDpf = OBDCore.resolveDpfConfig(OBDCore.VEHICLE_PROFILES.find((p) => p.id === "generic_diesel"));
+  assert.equal(defaultDieselDpf.soot_sensor_id, "");
+
+  // Bug 6: 0178 EGT sensors 1, 2, 3
+  assert.equal(byId["0178"].decoder(["00", "07", "08"]), null);
+  assert.ok(byId["0178_S2"], "Missing 0178_S2");
+  assert.ok(byId["0178_S3"], "Missing 0178_S3");
+  const vec78 = ["07", "0B", "B8", "0F", "A0", "13", "88"];
+  assert.equal(byId["0178"].decoder(vec78), 260);
+  assert.equal(byId["0178_S2"].decoder(vec78), 360);
+  assert.equal(byId["0178_S3"].decoder(vec78), 460);
+
+  // Bug 7: 016B/0177/0175 Byte A support bit gating
+  assert.equal(byId["016B"].decoder(["00", "28"]), null);
+  assert.equal(byId["0177"].decoder(["00", "28"]), null);
+  assert.equal(byId["0175"].decoder(["00", "28"]), null);
 });
 
 test("catalog.json carries universal active vehicle and declarative family configs", () => {

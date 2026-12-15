@@ -468,7 +468,7 @@ function updateDpfRegenUI(latest = {}) {
     if (evalRes.dp === null) {
       dpTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-400";
       dpTagEl.innerText = "--";
-    } else if (evalRes.dp > (resolvedDpf.dp_load_warn || 60)) {
+    } else if (evalRes.dp > (resolvedDpf.dp_load_warn || 45)) {
       dpTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300";
       dpTagEl.innerText = "MUY ALTA";
     } else if (evalRes.dp > (resolvedDpf.dp_idle_warn || 20)) {

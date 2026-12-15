@@ -1901,10 +1901,10 @@
         "015E": Math.round((0.9 + rev * 4.2) * 100) / 100,
         "0162": Math.round(12 + rev * 35),
         "0163": isGas ? 240 : 420,
-        "017A": Math.round((10.8 + rev * 14) * 10) / 10,
+        "017A": Math.round((1.4 + rev * 11.2) * 100) / 100,
         "017C_IN": Math.round((105 + rev * 90) * 10) / 10,
         "017C_OUT": Math.round((92 + rev * 72) * 10) / 10,
-        "018C": 33.2,
+        "018C": Math.round((1.45 - rev * 0.25) * 1000) / 1000,
         "0178": Math.round((140 + rev * 110) * 10) / 10,
       };
 
@@ -1913,9 +1913,9 @@
         sim["017C_IN"] = Math.round((585 + Math.sin(elapsedRegen * 0.3) * 35) * 10) / 10;
         sim["017C_OUT"] = Math.round((615 + Math.sin(elapsedRegen * 0.35) * 25) * 10) / 10;
         sim["0178"] = Math.round((570 + Math.sin(elapsedRegen * 0.25) * 30) * 10) / 10;
-        sim["017A"] = Math.round((46 + rev * 22) * 10) / 10;
+        sim["017A"] = Math.round((14 + rev * 8) * 100) / 100;
         this.demoSootMass = Math.max(9.5, this.demoSootMass - 0.35);
-        sim["018C"] = Math.round(this.demoSootMass * 10) / 10;
+        sim["018C"] = 1.12;
       }
 
       const list = profileSignals || OBDCore.ProfileStore?.getSignals(this.vehicleSlug) || [];

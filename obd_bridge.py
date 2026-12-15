@@ -1494,10 +1494,10 @@ class OBDBridge:
             "015E": round(0.9 + rev_factor * 4.2, 2),
             "0162": round(12 + rev_factor * 35),
             "0163": 420,
-            "017A": round(10.8 + rev_factor * 14.0, 1),
+            "017A": round(1.4 + rev_factor * 11.2, 2),
             "017C_IN": round(105.0 + rev_factor * 90.0, 1),
             "017C_OUT": round(92.0 + rev_factor * 72.0, 1),
-            "018C": 33.2,
+            "018C": round(1.45 - rev_factor * 0.25, 3),
             "0178": round(140.0 + rev_factor * 110.0, 1),
         }
 
