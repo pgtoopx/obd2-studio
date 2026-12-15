@@ -205,6 +205,12 @@ async function runEcuDiscovery() {
   }
 }
 
+function _resolveBusBaudKbps(busProtocol) {
+  const norm = OBDCore.normalizeBusProtocol ? OBDCore.normalizeBusProtocol(busProtocol) : String(busProtocol || "ATSP6").toUpperCase();
+  const baud = OBDCore.BUS_PROTOCOLS?.[norm]?.baud_kbps;
+  return baud !== null && baud !== undefined ? Math.round(Number(baud)) : 500;
+}
+
 function _discoveredToModuleDef(ecu) {
   const bp = ecu.bus_protocol || "ATSP6";
   const proto = ecu.protocol || (["ATSP3", "ATSP4", "ATSP5"].includes(bp) ? "kwp2000_iso14230" : "uds_iso14229");
@@ -216,7 +222,7 @@ function _discoveredToModuleDef(ecu) {
     protocol: proto,
     bus_protocol: bp,
     session_cmd: proto === "kwp2000_iso14230" ? "1081" : (proto === "uds_iso14229" ? "1003" : null),
-    can_baud: ["ATSP8", "ATSP9"].includes(bp) ? 250 : (["ATSP3", "ATSP4", "ATSP5"].includes(bp) ? 10 : 500),
+    can_baud: _resolveBusBaudKbps(bp),
     discovery_status: "discovered",
   };
 }
@@ -324,7 +330,7 @@ async function saveModuleFromModal() {
   const rawBaud = Number(document.getElementById("modCanBaud")?.value);
   const canBaud = Number.isFinite(rawBaud) && rawBaud > 0
     ? Math.round(rawBaud)
-    : (["ATSP8", "ATSP9"].includes(busProtocol) ? 250 : (["ATSP3", "ATSP4", "ATSP5"].includes(busProtocol) ? 10 : 500));
+    : _resolveBusBaudKbps(busProtocol);
   const keepaliveVal = document.getElementById("modKeepaliveCmd")?.value.trim().toUpperCase() || null;
   const notesVal = document.getElementById("modNotes")?.value.trim() || null;
   const slug = editingModuleVehicleSlug || OBDCore.ProfileStore.getActiveVehicleSlug();

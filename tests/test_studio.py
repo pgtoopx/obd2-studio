@@ -599,9 +599,12 @@ class TestProtocolEngine(unittest.TestCase):
         p_9141 = parse_elm_frames("68 6A 10 41 05 7B 55")
         self.assertEqual(p_9141["by_rx_id"]["10"]["payload"], ["41", "05", "7B"])
 
-        # Existing ATH0 flat response 41 00 BE 3E B8 11 must remain unstripped
+        # Existing ATH0 flat response 41 00 BE 3E B8 11 & 5-byte PID 016B 41 6B 03 00 96 must remain unstripped
         p_ath0 = parse_elm_frames("41 00 BE 3E B8 11")
         self.assertEqual(p_ath0["by_rx_id"]["DEFAULT"]["payload"], ["41", "00", "BE", "3E", "B8", "11"])
+        p_016b = parse_elm_frames("41 6B 03 00 96")
+        self.assertEqual(p_016b["by_rx_id"]["DEFAULT"]["payload"], ["41", "6B", "03", "00", "96"])
+        self.assertEqual(extract_data_bytes("41 6B 03 00 96", "41", "6B"), ["03", "00", "96"])
 
         # Module switching: J1850, MS-CAN (STP 53), SW-CAN (STP 63), J1939 (ATSPA)
         cmds_j1850 = build_module_switch_cmds({"protocol": "j1850_vpw", "bus_protocol": "ATSP2", "tx_id": "10"})
@@ -812,7 +815,12 @@ class TestDatabaseAndInheritance(unittest.TestCase):
                 parsed_json TEXT,
                 status TEXT NOT NULL DEFAULT 'ok'
             );
+            INSERT INTO diagnostic_sessions (id, vehicle_slug, mode, started_at)
+            VALUES (1, 'generic_obd2', 'live', '2026-01-01T00:00:00Z');
+            INSERT INTO raw_bus_logs (session_id, ts, iso_time, command, raw_response, status)
+            VALUES (1, 1.0, '2026-01-01T00:00:00Z', '010C', '7E8 04 41 0C 0F A0', 'ok');
         """)
+        conn.commit()
         conn.close()
 
         migrated_db = StudioDB(db_path=legacy_path)
@@ -824,6 +832,11 @@ class TestDatabaseAndInheritance(unittest.TestCase):
             check_conn.close()
         self.assertIn("bus_protocol", cols)
         self.assertIn("dialect", cols)
+        pre_logs = migrated_db.get_session_raw_logs(1)
+        self.assertEqual(len(pre_logs), 1)
+        self.assertEqual(pre_logs[0]["command"], "010C")
+        self.assertIsNone(pre_logs[0]["bus_protocol"])
+        self.assertEqual(pre_logs[0]["dialect"], "elm")
 
         sid = migrated_db.create_session("generic_obd2", "live", "vLinker", "CAN")
         migrated_db.log_raw_bus(sid, "22F190", "72E 04 62 F1 90 31", bus_protocol="STP53", dialect="stn")

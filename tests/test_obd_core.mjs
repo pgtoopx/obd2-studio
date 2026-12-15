@@ -1442,6 +1442,10 @@ test("Etapa 1: J1850, ISO 9141-2, MS-CAN, SW-CAN, and J1939 metadata, parsing, s
   const pPwm = core.parseElmFrames("41 6B 10 41 0C 0F A0 7A");
   assert.deepEqual(Array.from(pPwm.by_rx_id["10"].payload), ["41", "0C", "0F", "A0"]);
 
+  const p016b = core.parseElmFrames("41 6B 03 00 96");
+  assert.deepEqual(Array.from(p016b.by_rx_id["DEFAULT"].payload), ["41", "6B", "03", "00", "96"]);
+  assert.deepEqual(Array.from(core.extractDataBytes("41 6B 03 00 96", "41", "6B")), ["03", "00", "96"]);
+
   const pVpw = core.parseElmFrames("6C F1 10 62 F1 90 31 32 33 A5");
   assert.deepEqual(Array.from(pVpw.by_rx_id["10"].payload), ["62", "F1", "90", "31", "32", "33"]);
 

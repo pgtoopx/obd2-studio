@@ -476,6 +476,8 @@
   const _KWP2000_TARGET_ADDRS = ["10", "11", "28", "33", "40"];
   const _J1850_TARGET_ADDRS = ["10", "11", "28", "40", "58", "60"];
 
+  const _J1850_PWM_VALID_SIDS = new Set([0x41, 0x42, 0x43, 0x44, 0x46, 0x47, 0x49, 0x4a, 0x50, 0x5a, 0x62, 0x7f]);
+
   function _extractLegacyBusFrame(hexOnly) {
     if (hexOnly.length < 5) return { rxId: "DEFAULT", payload: hexOnly };
     const b0 = parseInt(hexOnly[0], 16);
@@ -491,12 +493,16 @@
       }
     } else if (
       (b0 === 0x48 && b1Int === 0x6b) ||
-      (b0 === 0x41 && b1Int === 0x6b) ||
       (b0 === 0x68 && b1Int === 0x6a) ||
       (b0 === 0x61 && b1Int === 0x6a) ||
       (b0 === 0x6c && b1 === "F1")
     ) {
       return { rxId: hexOnly[2], payload: hexOnly.slice(3, -1) };
+    } else if (b0 === 0x41 && b1Int === 0x6b) {
+      const b3Int = parseInt(hexOnly[3], 16);
+      if (hexOnly.length >= 6 && _J1850_PWM_VALID_SIDS.has(b3Int) && (b3Int !== 0x41 || hexOnly.length >= 7)) {
+        return { rxId: hexOnly[2], payload: hexOnly.slice(3, -1) };
+      }
     }
     return { rxId: "DEFAULT", payload: hexOnly };
   }

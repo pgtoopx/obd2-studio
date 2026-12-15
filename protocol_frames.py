@@ -282,6 +282,11 @@ def _split_lines_or_flat_frames(raw_text):
     return expanded
 
 
+_J1850_PWM_VALID_SIDS = frozenset({
+    0x41, 0x42, 0x43, 0x44, 0x46, 0x47, 0x49, 0x4A, 0x50, 0x5A, 0x62, 0x7F,
+})
+
+
 def _extract_legacy_bus_frame(hex_only):
     """Extrae (rx_id, payload) para tramas KWP2000, ISO 9141-2 y SAE J1850 PWM/VPW con header de 3 bytes y checksum."""
     if len(hex_only) < 5:
@@ -295,8 +300,13 @@ def _extract_legacy_bus_frame(hex_only):
             return hex_only[2], hex_only[3:-1]
         if kwp_len == 0 and len(hex_only) >= 6 and len(hex_only) == int(hex_only[3], 16) + 5:
             return hex_only[2], hex_only[4:-1]
-    elif (b0, b1_int) in ((0x48, 0x6B), (0x41, 0x6B), (0x68, 0x6A), (0x61, 0x6A)):
+    elif (b0, b1_int) in ((0x48, 0x6B), (0x68, 0x6A), (0x61, 0x6A)):
         return hex_only[2], hex_only[3:-1]
+    elif (b0, b1_int) == (0x41, 0x6B):
+        # Disambiguate J1850 PWM OBD-II header (41 6B <src> <sid> ... <crc>) from unheadered ATH0 PID 016B (41 6B <mask> <temp...>)
+        b3_int = int(hex_only[3], 16)
+        if len(hex_only) >= 6 and b3_int in _J1850_PWM_VALID_SIDS and (b3_int != 0x41 or len(hex_only) >= 7):
+            return hex_only[2], hex_only[3:-1]
     elif b0 == 0x6C and b1 == "F1":
         return hex_only[2], hex_only[3:-1]
     return "DEFAULT", hex_only

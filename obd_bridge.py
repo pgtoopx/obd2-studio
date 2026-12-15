@@ -2462,8 +2462,9 @@ class OBDBridge:
                     elif code in by_code and by_code[code].get("tx_id") != tx_id:
                         code = f"{code}_{tx_id}"
 
-                    bp = ecu.get("bus_protocol") or "ATSP6"
-                    can_baud = 250 if bp in ("ATSP8", "ATSP9") else (10 if bp in ("ATSP3", "ATSP4", "ATSP5") else 500)
+                    bp = normalize_bus_protocol(ecu.get("bus_protocol") or "ATSP6") or "ATSP6"
+                    baud_val = (BUS_PROTOCOLS.get(bp) or {}).get("baud_kbps")
+                    can_baud = round(baud_val) if baud_val is not None else 500
                     proto = ecu.get("protocol") or "uds_iso14229"
                     session_cmd = "1081" if proto == "kwp2000_iso14230" else ("1003" if proto == "uds_iso14229" else None)
 
@@ -2786,15 +2787,22 @@ class OBDBridge:
         return slug, profile, mod_def, None
 
     def _restore_functional_bus(self, mod_def=None):
-        bp = str((mod_def or {}).get("bus_protocol") or "").upper()
+        bp = normalize_bus_protocol((mod_def or {}).get("bus_protocol") or "")
         tx = str((mod_def or {}).get("tx_id") or "").upper()
         ecm = self._modules_by_code.get("ECM") or {}
-        ecm_bp = str(ecm.get("bus_protocol") or "").upper() or self._resolve_initial_bus_protocol()
+        ecm_bp = normalize_bus_protocol(ecm.get("bus_protocol") or "") or self._resolve_initial_bus_protocol()
         ecm_tx = str(ecm.get("tx_id") or "").upper()
-        func_tx = "18DB33F1" if len(ecm_tx) == 8 or ecm_bp in ("ATSP7", "ATSP9") else "7DF"
-        if bp in ("ATSP7", "ATSP9") or len(tx) == 8:
+        is_ecm_29 = len(ecm_tx) == 8 or ecm_bp in ("ATSP7", "ATSP9", "ATSPA", "STP54", "STP64")
+        is_ecm_j1850 = ecm_bp in ("ATSP1", "ATSP2")
+        func_tx = "18DB33F1" if is_ecm_29 else (("616AF1" if ecm_bp == "ATSP1" else "686AF1") if is_ecm_j1850 else "7DF")
+        needs_bp_restore = (
+            (bool(bp) and bp != ecm_bp)
+            or bp in ("ATSP1", "ATSP2", "ATSP3", "ATSP4", "ATSP5", "ATSP7", "ATSP8", "ATSP9", "ATSPA", "ATSPB", "ATSPC", "STP53", "STP54", "STP63", "STP64")
+            or len(tx) == 8
+        )
+        if needs_bp_restore:
             restore_bp = ecm_bp if ecm_bp in BUS_PROTOCOLS else "ATSP0"
-            cmds = (restore_bp, f"ATSH {func_tx}", "ATAR")
+            cmds = (format_bus_protocol_cmd(restore_bp), f"ATSH {func_tx}", "ATAR")
         else:
             cmds = (f"ATSH {func_tx}", "ATAR")
         for rst in cmds:

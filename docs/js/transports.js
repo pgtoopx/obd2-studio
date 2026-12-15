@@ -746,12 +746,21 @@
       });
     }
 
-    async _restoreFunctionalBusDirect(moduleDef) {
-      const bp = String(moduleDef?.bus_protocol || "").toUpperCase();
+    _restoreCmdsForModule(moduleDef) {
+      const bp = OBDCore.normalizeBusProtocol
+        ? OBDCore.normalizeBusProtocol(moduleDef?.bus_protocol || "")
+        : String(moduleDef?.bus_protocol || "").toUpperCase();
       const tx = String(moduleDef?.tx_id || "").toUpperCase();
-      const cmds = (bp === "ATSP7" || bp === "ATSP9" || tx.length === 8)
-        ? ["ATSP6", "ATSH 7DF", "ATAR"]
-        : ["ATSH 7DF", "ATAR"];
+      const restoreBp = (this.busProtocol && OBDCore.BUS_PROTOCOLS?.[this.busProtocol]) ? this.busProtocol : "ATSP6";
+      const restoreCmd = OBDCore.formatBusProtocolCmd ? OBDCore.formatBusProtocolCmd(restoreBp) : restoreBp;
+      const isNonDefault = (Boolean(bp) && bp !== restoreBp) ||
+        ["ATSP1", "ATSP2", "ATSP3", "ATSP4", "ATSP5", "ATSP7", "ATSP8", "ATSP9", "ATSPA", "ATSPB", "ATSPC", "STP53", "STP54", "STP63", "STP64"].includes(bp) ||
+        tx.length === 8;
+      return isNonDefault ? [restoreCmd, "ATSH 7DF", "ATAR"] : ["ATSH 7DF", "ATAR"];
+    }
+
+    async _restoreFunctionalBusDirect(moduleDef) {
+      const cmds = this._restoreCmdsForModule(moduleDef);
       for (const sc of cmds) {
         await this._sendTracked(sc, 150, { module_code: "ECM", tx_id: "7DF", rx_id: "" });
       }
@@ -2513,12 +2522,8 @@
             const modHasHeader = Boolean(modDef && (modDef.tx_id || modDef.rx_id || modDef.bus_protocol));
             let batchCmds = cmds;
             if (hasBusCmds && modCode !== "ECM" && modHasHeader) {
-              const bp = String(modDef.bus_protocol || "").toUpperCase();
-              const tx = String(modDef.tx_id || "").toUpperCase();
-              const restoreCmds = (bp === "ATSP7" || bp === "ATSP9" || tx.length === 8)
-                ? ["ATSP6", "ATSH 7DF", "ATAR"]
-                : ["ATSH 7DF", "ATAR"];
-              batchCmds = [...buildModuleSwitchCmds(modDef), ...cmds, ...restoreCmds];
+              const restoreCmds = this._restoreCmdsForModule(modDef);
+              batchCmds = [...buildModuleSwitchCmds(modDef, this.adapterCapabilities), ...cmds, ...restoreCmds];
             }
 
             const res = await this._api("/api/batch", {
