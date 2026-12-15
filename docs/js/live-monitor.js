@@ -96,11 +96,12 @@ async function scanDTCs() {
 
   let monitorsHtml = "";
   if (res.monitors && Object.keys(res.monitors).length) {
+    const monLabels = res.readiness?.since_clear?.monitors || {};
     monitorsHtml = `
       <div class="mt-3 flex flex-wrap gap-2">
         ${Object.entries(res.monitors).map(([k, v]) => `
           <span class="px-2.5 py-1 rounded-lg text-[11px] font-mono border ${v === "OK" ? "bg-emerald-950/40 border-emerald-500/30 text-emerald-300" : "bg-amber-950/40 border-amber-500/30 text-amber-300"}">
-            ${escapeHtml(k.toUpperCase())}: ${escapeHtml(v)}
+            ${escapeHtml(monLabels[k]?.label || k.toUpperCase())}: ${escapeHtml(v)}
           </span>`).join("")}
       </div>`;
   }
@@ -325,10 +326,16 @@ function updatePostAssemblyUI() {
     const mmEl = document.getElementById(`mm_${id}`);
     const entry = latest[id];
     if (!valEl || !cardEl) return;
-    if (entry) valEl.innerText = entry.value;
+    if (entry && entry.value !== null && entry.value !== undefined) {
+      valEl.innerText = entry.value;
+    } else {
+      valEl.innerText = "--";
+      cardEl.className = "bg-slate-950/70 border border-slate-800 rounded-xl p-3";
+      valEl.className = "text-xl font-black font-mono text-white";
+    }
     const mm = sessionMinMax[id];
     if (mmEl) mmEl.innerText = mm ? `Mín ${mm.min} / Máx ${mm.max}` : "Mín -- / Máx --";
-    if (!entry) return;
+    if (!entry || entry.value === null || entry.value === undefined) return;
     const status = evaluateAlert(getSignalMeta(id), entry.value);
     if (status === "crit") {
       cardEl.className = "bg-red-950/30 border border-red-500/60 rounded-xl p-3";
@@ -468,7 +475,7 @@ function updateDpfRegenUI(latest = {}) {
     if (evalRes.dp === null) {
       dpTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-400";
       dpTagEl.innerText = "--";
-    } else if (evalRes.dp > (resolvedDpf.dp_load_warn || 60)) {
+    } else if (evalRes.dp > (resolvedDpf.dp_load_warn || 45)) {
       dpTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300";
       dpTagEl.innerText = "MUY ALTA";
     } else if (evalRes.dp > (resolvedDpf.dp_idle_warn || 20)) {

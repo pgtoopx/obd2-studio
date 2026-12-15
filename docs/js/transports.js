@@ -137,10 +137,17 @@
   }
 
   function _decodePolledSignal(cmd, raw, catMeta, profMeta) {
+    if (OBDCore.responseMatchesCommandEcho && !OBDCore.responseMatchesCommandEcho(cmd, raw)) {
+      _tlogOnce(`echo_mismatch:${cmd}`, "warn", "transports", "echo_pid_mismatch", `Discarded mismatched response for ${cmd}`, {
+        cmd,
+        rawPreview: String(raw || "").slice(0, 80),
+      });
+      return null;
+    }
     const cUp = String(cmd || "").replace(/\s+/g, "").toUpperCase();
     if (cUp === "ATRV") {
-      const v = parseFloat(String(raw).replace(/[^0-9.]/g, ""));
-      return Number.isNaN(v) ? null : { value: v, rawHex: raw, isBattery: true };
+      const v = OBDCore.parseAtrvVoltage(raw);
+      return v === null ? null : { value: v, rawHex: raw, isBattery: true };
     }
 
     if (_hasExplicitProfileDecoder(profMeta)) {
@@ -506,8 +513,8 @@
         await this._sendTracked("ATSP0", 200);
         await this._sendTracked("ATST32", 150);
         const atrv = await this._sendTracked("ATRV", 200);
-        const parsedV = parseFloat(String(atrv).replace(/[^0-9.]/g, ""));
-        if (!Number.isNaN(parsedV)) this.batteryVoltage = parsedV;
+        const parsedV = OBDCore.parseAtrvVoltage(atrv);
+        if (parsedV !== null) this.batteryVoltage = parsedV;
         this.adapterVersion = (atz || "ELM327").replace(/ATZ/gi, "").trim() || "ELM327 Browser";
         this.protocol = "CAN / Auto (Directo Navegador)";
         await this.discoverPids();
@@ -522,11 +529,17 @@
       }
     }
 
+    _clearLatest(id) {
+      if (this.latest && Object.prototype.hasOwnProperty.call(this.latest, id)) {
+        delete this.latest[id];
+      }
+    }
+
     async discoverPids() {
       const found = new Set();
       const ranges = [["0100", 0x00], ["0120", 0x20], ["0140", 0x40], ["0160", 0x60], ["0180", 0x80]];
       for (const [cmd, base] of ranges) {
-        const raw = await this._sendTracked(cmd, 250);
+        const raw = await this._sendTracked(cmd, 500);
         const bytes = OBDCore.extractDataBytes(raw, "41", cmd.slice(2));
         if (bytes.length >= 4) {
           OBDCore.parseBitmaskPids(base, bytes).forEach((p) => found.add(p));
@@ -936,12 +949,15 @@
 
             for (const [cmd, items] of cmdMap.entries()) {
               if (this.mode === "disconnected") break;
-              const raw = await this._sendTracked(cmd, cmd === "ATRV" ? 120 : 180, ctx);
+              const raw = await this._sendTracked(cmd, cmd === "ATRV" ? 250 : 600, ctx);
+              const hasRaw = Boolean(String(raw || "").trim());
               for (const it of items) {
                 const decoded = _decodePolledSignal(cmd, raw, it.catMeta, it.profMeta);
                 if (decoded) {
                   if (decoded.isBattery) this.batteryVoltage = decoded.value;
                   this._record(it.id, decoded.value, decoded.rawHex);
+                } else if (hasRaw) {
+                  this._clearLatest(it.id);
                 }
               }
             }
@@ -957,26 +973,28 @@
 
     async readDTCs() {
       return this._enqueue(async () => {
-        const raw0101 = await this._sendTracked("0101", 200);
+        const raw0101 = await this._sendTracked("0101", 600);
         const b0101 = OBDCore.extractDataBytes(raw0101, "41", "01");
         let milOn = false;
         let dtcCount = 0;
         const monitors = {};
+        let readiness = null;
         if (b0101.length >= 4) {
-          const ba = parseInt(b0101[0], 16);
-          const bb = parseInt(b0101[1], 16);
-          const bd = parseInt(b0101[3], 16);
-          milOn = Boolean(ba & 0x80);
-          dtcCount = ba & 0x7f;
-          monitors.misfire = !(bb & 0x10) ? "OK" : "Pendiente";
-          monitors.fuel_system = !(bb & 0x20) ? "OK" : "Pendiente";
-          monitors.components = !(bb & 0x40) ? "OK" : "Pendiente";
-          monitors.egr_vvt = !(bd & 0x80) ? "OK" : "Pendiente";
-          monitors.dpf_pm = !(bd & 0x40) ? "OK" : "Pendiente";
+          readiness = OBDCore.decodeImReadiness(b0101);
+          if (readiness?.ok) {
+            milOn = Boolean(readiness.mil_on);
+            dtcCount = Number(readiness.dtc_count || 0);
+            const scMons = readiness.since_clear?.monitors || {};
+            for (const [k, m] of Object.entries(scMons)) {
+              if (m && m.supported) {
+                monitors[k] = m.status === "ready" ? "OK" : "Pendiente";
+              }
+            }
+          }
         }
 
         const parseMode = async (cmdHex, respMode) => {
-          const raw = await this._sendTracked(cmdHex, 250);
+          const raw = await this._sendTracked(cmdHex, 600);
           if (!raw) return [];
           const parsed = OBDCore.parseElmFrames(raw);
           const list = [];
@@ -1007,7 +1025,7 @@
         const permanent = await parseMode("0A", "4A");
 
         let ff = null;
-        const rawFf = await this._sendTracked("020200", 200);
+        const rawFf = await this._sendTracked("020200", 600);
         const ffBytes = OBDCore.extractDataBytes(rawFf, "42", "02");
         if (ffBytes.length >= 3) {
           const ffCode = OBDCore.decodeDtcPair(ffBytes[1], ffBytes[2]);
@@ -1082,7 +1100,7 @@
           }
         }
 
-        return { ok: true, mil_on: milOn, dtc_count: dtcCount, confirmed, pending, permanent, monitors, freeze_frame: ff };
+        return { ok: true, mil_on: milOn, dtc_count: dtcCount, confirmed, pending, permanent, monitors, readiness, freeze_frame: ff };
       });
     }
 
@@ -1284,6 +1302,10 @@
 
     async sendAT(cmd, timeoutMs = 1500) {
       if (!this.writeChar) return "";
+      if (this._pendingLatePrompt) {
+        await new Promise((r) => setTimeout(r, 60));
+        this._pendingLatePrompt = false;
+      }
       this._rxBuffer = "";
       const payload = new TextEncoder().encode(cmd + "\r");
       return new Promise(async (resolve) => {
@@ -1291,6 +1313,7 @@
           const out = this._rxBuffer.replace(/>/g, "").trim();
           this._rxBuffer = "";
           this._rxResolver = null;
+          this._pendingLatePrompt = true;
           _tlogOnce(`ble_timeout:${cmd}`, "warn", "transports", "ble_at_timeout", `BLE AT timeout for ${cmd}`, {
             cmd,
             timeoutMs,
@@ -1412,6 +1435,10 @@
 
     async sendAT(cmd, timeoutMs = 1500) {
       if (this.mode === "disconnected" || !this.writer) return "";
+      if (this._pendingLatePrompt) {
+        await new Promise((r) => setTimeout(r, 60));
+        this._pendingLatePrompt = false;
+      }
       this._rxBuffer = "";
       const payload = new TextEncoder().encode(cmd + "\r");
       return new Promise(async (resolve) => {
@@ -1419,6 +1446,7 @@
           const out = this._rxBuffer.replace(/>/g, "").trim();
           this._rxBuffer = "";
           this._rxResolver = null;
+          this._pendingLatePrompt = true;
           _tlogOnce(`serial_timeout:${cmd}`, "warn", "transports", "serial_at_timeout", `Web Serial AT timeout for ${cmd}`, {
             cmd,
             timeoutMs,
@@ -1901,10 +1929,10 @@
         "015E": Math.round((0.9 + rev * 4.2) * 100) / 100,
         "0162": Math.round(12 + rev * 35),
         "0163": isGas ? 240 : 420,
-        "017A": Math.round((10.8 + rev * 14) * 10) / 10,
+        "017A": Math.round((1.4 + rev * 11.2) * 100) / 100,
         "017C_IN": Math.round((105 + rev * 90) * 10) / 10,
         "017C_OUT": Math.round((92 + rev * 72) * 10) / 10,
-        "018C": 33.2,
+        "018C": Math.round((1.45 - rev * 0.25) * 1000) / 1000,
         "0178": Math.round((140 + rev * 110) * 10) / 10,
       };
 
@@ -1913,9 +1941,9 @@
         sim["017C_IN"] = Math.round((585 + Math.sin(elapsedRegen * 0.3) * 35) * 10) / 10;
         sim["017C_OUT"] = Math.round((615 + Math.sin(elapsedRegen * 0.35) * 25) * 10) / 10;
         sim["0178"] = Math.round((570 + Math.sin(elapsedRegen * 0.25) * 30) * 10) / 10;
-        sim["017A"] = Math.round((46 + rev * 22) * 10) / 10;
+        sim["017A"] = Math.round((14 + rev * 8) * 100) / 100;
         this.demoSootMass = Math.max(9.5, this.demoSootMass - 0.35);
-        sim["018C"] = Math.round(this.demoSootMass * 10) / 10;
+        sim["018C"] = 1.12;
       }
 
       const list = profileSignals || OBDCore.ProfileStore?.getSignals(this.vehicleSlug) || [];
@@ -2381,11 +2409,14 @@
             const results = res.results || {};
             for (const [cmd, items] of cmdMap.entries()) {
               const raw = results[cmd] || "";
+              const hasRaw = Boolean(String(raw).trim());
               for (const it of items) {
                 const decoded = _decodePolledSignal(cmd, raw, it.catMeta, it.profMeta);
                 if (decoded) {
                   if (decoded.isBattery) this.batteryVoltage = decoded.value;
                   this._record(it.id, decoded.value, decoded.rawHex);
+                } else if (hasRaw) {
+                  this._clearLatest(it.id);
                 }
               }
             }
@@ -2919,8 +2950,8 @@
       if (atrvStream?.length && atrvStream[0].value_num !== null && atrvStream[0].value_num !== undefined) {
         this.batteryVoltage = Number(atrvStream[0].value_num);
       } else if (this._byCmd.has("ATRV")) {
-        const v = parseFloat(String(this._byCmd.get("ATRV")[0].raw).replace(/[^0-9.]/g, ""));
-        if (!Number.isNaN(v)) this.batteryVoltage = v;
+        const v = OBDCore.parseAtrvVoltage(this._byCmd.get("ATRV")[0].raw);
+        if (v !== null) this.batteryVoltage = v;
       }
 
       await this.discoverPids();

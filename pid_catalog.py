@@ -124,20 +124,37 @@ def dec_boost_act(d):
     return None
 
 def dec_vgt_pos(d):
-    # PID 0171: Byte A = support, B..C = Commanded VGT A
-    if len(d) >= 3:
-        # En algunos OEM viene escalado * 100 / 255 o / 327.68
-        val = u16(d[1], d[2])
-        if val <= 10000:
-            return round(val * 0.01, 1)
+    # PID 0171: Byte A = support bits (bit 0 = Cmd A, bit 1 = Act A), B = Cmd A, C = Act A
+    if len(d) >= 2 and (u8(d[0]) & 0x01):
         return round((u8(d[1]) * 100.0) / 255.0, 1)
     return None
 
+def dec_vgt_act(d):
+    # PID 0171: Byte A bit 1 = Actual VGT A Position supported -> C * 100 / 255
+    if len(d) >= 3 and (u8(d[0]) & 0x02):
+        return round((u8(d[2]) * 100.0) / 255.0, 1)
+    return None
+
+def _s16(a, b):
+    val = u16(a, b)
+    return val - 0x10000 if (val & 0x8000) else val
+
 def dec_dpf_deltap(d):
-    # PID 017A: Byte A = support, B..C = Delta-P (* 0.03125 kPa -> mbar = kPa * 10)
-    if len(d) >= 3:
-        kpa = u16(d[1], d[2]) * 0.03125
-        return round(kpa * 10.0, 1)  # mbar
+    # PID 017A: Byte A bit 0 = Delta-P supported, B..C = signed s16 * 0.01 kPa
+    if len(d) >= 3 and (u8(d[0]) & 0x01):
+        return round(_s16(d[1], d[2]) * 0.01, 2)
+    return None
+
+def dec_dpf_inlet_p(d):
+    # PID 017A: Byte A bit 1 = Inlet Pressure supported, D..E = u16 * 0.01 kPa
+    if len(d) >= 5 and (u8(d[0]) & 0x02):
+        return round(u16(d[3], d[4]) * 0.01, 2)
+    return None
+
+def dec_dpf_outlet_p(d):
+    # PID 017A: Byte A bit 2 = Outlet Pressure supported, F..G = u16 * 0.01 kPa
+    if len(d) >= 7 and (u8(d[0]) & 0x04):
+        return round(u16(d[5], d[6]) * 0.01, 2)
     return None
 
 def dec_dpf_temp_in(d):
@@ -152,12 +169,25 @@ def dec_dpf_temp_out(d):
         return round(u16(d[3], d[4]) * 0.1 - 40.0, 1)
     return None
 
-def dec_dpf_soot(d):
-    # PID 018C: bytes finales de masa de hollín / % carga
+def dec_o2_8c_s1(d):
+    # PID 018C: Sensor O2 banda ancha lambda1 = J..K / 8192 (0xFFFF = saturado/no disponible)
     if len(d) >= 11:
         val = u16(d[9], d[10])
-        return round(val * 0.001, 1)  # % o g aproximado
+        if val == 0xFFFF:
+            return None
+        return round(val / 8192.0, 3)
     return None
+
+def dec_o2_8c_s2(d):
+    # PID 018C: Sensor O2 banda ancha lambda2 = L..M / 8192 (0xFFFF = saturado/no disponible)
+    if len(d) >= 13:
+        val = u16(d[11], d[12])
+        if val == 0xFFFF:
+            return None
+        return round(val / 8192.0, 3)
+    return None
+
+dec_dpf_soot = dec_o2_8c_s1
 
 def dec_coolant_67(d):
     # PID 0167: Byte A = support mask, Byte B = Temp 1 (offset 40)
@@ -171,41 +201,113 @@ def dec_iat_68(d):
         return u8(d[1]) - 40
     return None
 
+def _dec_temp_supported(d):
+    if len(d) < 2:
+        return None
+    support = u8(d[0])
+    if (support & 0x7F) == 0:
+        return None
+    candidates = []
+    for i in range(4):
+        if (support & (1 << i)) and (1 + i) < len(d):
+            candidates.append((u8(d[1 + i]), 1))
+    for i in range(3):
+        if (support & (1 << (4 + i))) and (1 + i) < len(d):
+            candidates.append((u8(d[1 + i]), 4))
+    for raw_v, scale in candidates:
+        if raw_v != 0 and raw_v != 255:
+            return raw_v * scale - 40
+    for raw_v, scale in candidates:
+        if raw_v != 255:
+            return raw_v * scale - 40
+    return None
+
 def dec_egr_temp_6b(d):
     # PID 016B: Byte A = support mask, Byte B..E = sensors (offset 40)
-    if len(d) >= 2:
-        # Buscar primer byte no-cero tras la máscara o usar B
-        for b in d[1:5]:
-            v = u8(b)
-            if v != 0 and v != 255:
-                return v - 40
-        return u8(d[1]) - 40
-    return None
+    return _dec_temp_supported(d)
 
 def dec_cac_temp_77(d):
     # PID 0177: Charge Air Cooler Temp (Intercooler)
-    if len(d) >= 2:
-        for b in d[1:5]:
-            v = u8(b)
-            if v != 0 and v != 255:
-                return v - 40
-        return u8(d[1]) - 40
-    return None
+    return _dec_temp_supported(d)
 
 def dec_turbo_temp_75(d):
     # PID 0175: Turbocharger Temperature
-    if len(d) >= 2:
-        for b in d[1:5]:
-            v = u8(b)
-            if v != 0 and v != 255:
-                return v - 40
-        return u8(d[1]) - 40
-    return None
+    return _dec_temp_supported(d)
 
 def dec_egt_78(d):
-    # PID 0178: EGT Bank 1 Sensor 1 (2 bytes * 0.1 - 40)
-    if len(d) >= 3:
+    # PID 0178: Byte A bit 0 = EGT Bank 1 Sensor 1 (B..C * 0.1 - 40)
+    if len(d) >= 3 and (u8(d[0]) & 0x01):
         return round(u16(d[1], d[2]) * 0.1 - 40.0, 1)
+    return None
+
+def dec_egt_78_s2(d):
+    # PID 0178: Byte A bit 1 = EGT Bank 1 Sensor 2 (D..E * 0.1 - 40)
+    if len(d) >= 5 and (u8(d[0]) & 0x02):
+        return round(u16(d[3], d[4]) * 0.1 - 40.0, 1)
+    return None
+
+def dec_egt_78_s3(d):
+    # PID 0178: Byte A bit 2 = EGT Bank 1 Sensor 3 (F..G * 0.1 - 40)
+    if len(d) >= 7 and (u8(d[0]) & 0x04):
+        return round(u16(d[5], d[6]) * 0.1 - 40.0, 1)
+    return None
+
+def _dec_supported_pct(d, bit_mask, idx):
+    if len(d) > idx and (u8(d[0]) & bit_mask):
+        return round((u8(d[idx]) * 100.0) / 255.0, 1)
+    return None
+
+def dec_egr_69_cmd_a(d):
+    return _dec_supported_pct(d, 0x01, 1)
+
+def dec_egr_69_act_a(d):
+    return _dec_supported_pct(d, 0x02, 2)
+
+def dec_egr_69_cmd_b(d):
+    return _dec_supported_pct(d, 0x08, 4)
+
+def dec_egr_69_act_b(d):
+    return _dec_supported_pct(d, 0x10, 5)
+
+def _dec_supported_rail_bar(d, bit_mask, hi_idx):
+    if len(d) > (hi_idx + 1) and (u8(d[0]) & bit_mask):
+        return round(u16(d[hi_idx], d[hi_idx + 1]) * 0.1, 1)
+    return None
+
+def dec_rail_6d_cmd(d):
+    return _dec_supported_rail_bar(d, 0x01, 1)
+
+def dec_rail_6d_act(d):
+    return _dec_supported_rail_bar(d, 0x02, 3)
+
+def dec_turbo_inlet_6f(d):
+    # PID 016F: Byte A bit 0 = Sensor A (Byte B kPa), bit 1 = Sensor B (Byte C kPa)
+    if len(d) >= 2 and (u8(d[0]) & 0x01):
+        return u8(d[1])
+    if len(d) >= 3 and (u8(d[0]) & 0x02):
+        return u8(d[2])
+    return None
+
+def dec_dpf_aftertreatment_status(d):
+    # PID 018B: Byte A bit 0 = DPF Regen Status supported, Byte B bit 0 = Active
+    if len(d) >= 2 and (u8(d[0]) & 0x01):
+        return "Regen Activa" if (u8(d[1]) & 0x01) else "Inactivo"
+    return None
+
+def dec_dpf_regen_trigger(d):
+    # PID 018B: Byte A bit 2 = Normalized trigger (Byte C * 100 / 255 %)
+    return _dec_supported_pct(d, 0x04, 2)
+
+def dec_dpf_regen_avgt(d):
+    # PID 018B: Byte A bit 5 = Avg time between regens (D..E min)
+    if len(d) >= 5 and (u8(d[0]) & 0x20):
+        return u16(d[3], d[4])
+    return None
+
+def dec_dpf_regen_avgd(d):
+    # PID 018B: Byte A bit 6 = Avg distance between regens (F..G km)
+    if len(d) >= 7 and (u8(d[0]) & 0x40):
+        return u16(d[5], d[6])
     return None
 
 def dec_trim_pct(d):
@@ -469,14 +571,92 @@ SENSOR_CATALOG = [
         "id": "0171",
         "pid": "0171",
         "name": "Comando Geometría Turbo (VGT)",
-        "short": "Actuador VGT",
+        "short": "VGT Cmd",
         "unit": "%",
         "category": "intake_boost",
         "min": 0,
         "max": 100,
-        "description": "Posición comandada al actuador electrónico de geometría variable.",
+        "description": "Posición comandada al actuador electrónico de geometría variable (Byte B).",
         "decoder": dec_vgt_pos,
+        "min_bytes": 2,
+    },
+    {
+        "id": "0171_ACT",
+        "pid": "0171",
+        "name": "Posición Real Turbo (VGT)",
+        "short": "VGT Real",
+        "unit": "%",
+        "category": "intake_boost",
+        "min": 0,
+        "max": 100,
+        "description": "Posición real medida del actuador VGT (Byte C, si el bit de soporte A1 está activo).",
+        "decoder": dec_vgt_act,
         "min_bytes": 3,
+    },
+    {
+        "id": "016F",
+        "pid": "016F",
+        "name": "Presión Entrada Compresor Turbo",
+        "short": "Presión In Turbo",
+        "unit": "kPa",
+        "category": "intake_boost",
+        "min": 0,
+        "max": 255,
+        "description": "Presión absoluta en la entrada del compresor del turbo (PID 016F).",
+        "decoder": dec_turbo_inlet_6f,
+        "min_bytes": 2,
+    },
+    {
+        "id": "0169_CMD_A",
+        "pid": "0169",
+        "name": "EGR A Comandada (0169)",
+        "short": "EGR A Cmd",
+        "unit": "%",
+        "category": "intake_boost",
+        "min": 0,
+        "max": 100,
+        "description": "Porcentaje comandado válvula EGR A (PID 0169 Byte B).",
+        "decoder": dec_egr_69_cmd_a,
+        "min_bytes": 2,
+    },
+    {
+        "id": "0169_ACT_A",
+        "pid": "0169",
+        "name": "EGR A Real (0169)",
+        "short": "EGR A Real",
+        "unit": "%",
+        "category": "intake_boost",
+        "min": 0,
+        "max": 100,
+        "description": "Posición real medida válvula EGR A (PID 0169 Byte C).",
+        "decoder": dec_egr_69_act_a,
+        "min_bytes": 3,
+    },
+    {
+        "id": "0169_CMD_B",
+        "pid": "0169",
+        "name": "EGR B Comandada (0169)",
+        "short": "EGR B Cmd",
+        "unit": "%",
+        "category": "intake_boost",
+        "min": 0,
+        "max": 100,
+        "description": "Porcentaje comandado válvula EGR B (PID 0169 Byte E).",
+        "decoder": dec_egr_69_cmd_b,
+        "min_bytes": 5,
+    },
+    {
+        "id": "0169_ACT_B",
+        "pid": "0169",
+        "name": "EGR B Real (0169)",
+        "short": "EGR B Real",
+        "unit": "%",
+        "category": "intake_boost",
+        "min": 0,
+        "max": 100,
+        "description": "Posición real medida válvula EGR B (PID 0169 Byte F).",
+        "decoder": dec_egr_69_act_b,
+        "min_bytes": 6,
     },
     {
         "id": "0110",
@@ -631,6 +811,32 @@ SENSOR_CATALOG = [
         "decoder": dec_dist,
         "min_bytes": 2,
     },
+    {
+        "id": "014D",
+        "pid": "014D",
+        "name": "Tiempo Motor con MIL Encendido",
+        "short": "Tiempo MIL",
+        "unit": "min",
+        "category": "electrical_levels",
+        "min": 0,
+        "max": 65535,
+        "description": "Minutos acumulados con la luz Check Engine (MIL) activa (PID 014D).",
+        "decoder": dec_runtime,
+        "min_bytes": 2,
+    },
+    {
+        "id": "014E",
+        "pid": "014E",
+        "name": "Tiempo desde Borrado DTCs",
+        "short": "Tiempo Borrado",
+        "unit": "min",
+        "category": "electrical_levels",
+        "min": 0,
+        "max": 65535,
+        "description": "Minutos de funcionamiento del motor desde el último borrado de fallas (PID 014E).",
+        "decoder": dec_runtime,
+        "min_bytes": 2,
+    },
 
     # --- CATEGORÍA: MOTOR E INYECCIÓN ---
     {
@@ -714,6 +920,19 @@ SENSOR_CATALOG = [
         "min_bytes": 2,
     },
     {
+        "id": "0161",
+        "pid": "0161",
+        "name": "Torque Demandado Conductor",
+        "short": "Torque Dem.",
+        "unit": "%",
+        "category": "fuel_engine",
+        "min": -125,
+        "max": 130,
+        "description": "Porcentaje de torque solicitado por el conductor (PID 0161).",
+        "decoder": dec_torque_pct,
+        "min_bytes": 1,
+    },
+    {
         "id": "0162",
         "pid": "0162",
         "name": "Torque Actual Motor",
@@ -739,6 +958,32 @@ SENSOR_CATALOG = [
         "decoder": dec_ref_torque,
         "min_bytes": 2,
     },
+    {
+        "id": "016D_CMD",
+        "pid": "016D",
+        "name": "Presión Riel Comandada (016D)",
+        "short": "Riel Cmd",
+        "unit": "bar",
+        "category": "fuel_engine",
+        "min": 0,
+        "max": 2500,
+        "description": "Presión objetivo de riel de combustible (PID 016D bytes B-C).",
+        "decoder": dec_rail_6d_cmd,
+        "min_bytes": 3,
+    },
+    {
+        "id": "016D_ACT",
+        "pid": "016D",
+        "name": "Presión Riel Real (016D)",
+        "short": "Riel Real",
+        "unit": "bar",
+        "category": "fuel_engine",
+        "min": 0,
+        "max": 2500,
+        "description": "Presión real medida en riel de combustible (PID 016D bytes D-E).",
+        "decoder": dec_rail_6d_act,
+        "min_bytes": 5,
+    },
 
     # --- CATEGORÍA: DPF Y ESCAPE ---
     {
@@ -746,15 +991,41 @@ SENSOR_CATALOG = [
         "pid": "017A",
         "name": "Presión Diferencial DPF",
         "short": "DPF Delta-P",
-        "unit": "mbar",
+        "unit": "kPa",
         "category": "dpf_exhaust",
-        "min": 0,
-        "max": 400,
-        "warn_high": 40,
-        "crit_high": 80,
-        "description": "Contrapresión diferencial a través del DPF. Ralentí sano < 15 mbar.",
+        "min": -10,
+        "max": 100,
+        "warn_high": 25,
+        "crit_high": 45,
+        "description": "Contrapresión diferencial a través del DPF en kPa (ralentí típico ~1-3 kPa, carga alta ~10-20 kPa; rango sensor 0-100 kPa).",
         "decoder": dec_dpf_deltap,
         "min_bytes": 3,
+    },
+    {
+        "id": "017A_IN",
+        "pid": "017A",
+        "name": "Presión Entrada DPF",
+        "short": "DPF Entrada",
+        "unit": "kPa",
+        "category": "dpf_exhaust",
+        "min": 0,
+        "max": 655,
+        "description": "Presión absoluta a la entrada del filtro DPF (PID 017A bytes D-E).",
+        "decoder": dec_dpf_inlet_p,
+        "min_bytes": 5,
+    },
+    {
+        "id": "017A_OUT",
+        "pid": "017A",
+        "name": "Presión Salida DPF",
+        "short": "DPF Salida",
+        "unit": "kPa",
+        "category": "dpf_exhaust",
+        "min": 0,
+        "max": 655,
+        "description": "Presión absoluta a la salida del filtro DPF (PID 017A bytes F-G).",
+        "decoder": dec_dpf_outlet_p,
+        "min_bytes": 7,
     },
     {
         "id": "017C_IN",
@@ -787,31 +1058,124 @@ SENSOR_CATALOG = [
     {
         "id": "018C",
         "pid": "018C",
-        "name": "Saturación de Hollín DPF",
-        "short": "Hollín DPF",
-        "unit": "%",
+        "name": "Sensor O2 Banda Ancha (λ1)",
+        "short": "Lambda B1S1",
+        "unit": "λ",
         "category": "dpf_exhaust",
         "min": 0,
-        "max": 120,
-        "warn_high": 85,
-        "crit_high": 100,
-        "description": "Porcentaje estimado de carga de hollín acumulado en el DPF.",
-        "decoder": dec_dpf_soot,
+        "max": 8,
+        "description": "Relación aire-combustible Lambda sensor 1 de banda ancha (PID 018C bytes J-K / 8192; 0xFFFF = saturado).",
+        "decoder": dec_o2_8c_s1,
         "min_bytes": 11,
+    },
+    {
+        "id": "018C_S2",
+        "pid": "018C",
+        "name": "Sensor O2 Banda Ancha (λ2)",
+        "short": "Lambda B1S2",
+        "unit": "λ",
+        "category": "dpf_exhaust",
+        "min": 0,
+        "max": 8,
+        "description": "Relación aire-combustible Lambda sensor 2 de banda ancha (PID 018C bytes L-M / 8192; 0xFFFF = saturado).",
+        "decoder": dec_o2_8c_s2,
+        "min_bytes": 13,
     },
     {
         "id": "0178",
         "pid": "0178",
-        "name": "Temp. Gases Escape Banco 1",
+        "name": "Temp. Gases Escape B1S1",
         "short": "EGT B1S1",
         "unit": "°C",
         "category": "dpf_exhaust",
         "min": 0,
         "max": 900,
         "warn_high": 750,
-        "description": "Sensor de temperatura de gases de escape primario.",
+        "description": "Sensor 1 de temperatura de gases de escape Banco 1 (PID 0178 bytes B-C).",
         "decoder": dec_egt_78,
         "min_bytes": 3,
+    },
+    {
+        "id": "0178_S2",
+        "pid": "0178",
+        "name": "Temp. Gases Escape B1S2",
+        "short": "EGT B1S2",
+        "unit": "°C",
+        "category": "dpf_exhaust",
+        "min": 0,
+        "max": 900,
+        "warn_high": 750,
+        "description": "Sensor 2 de temperatura de gases de escape Banco 1 (PID 0178 bytes D-E).",
+        "decoder": dec_egt_78_s2,
+        "min_bytes": 5,
+    },
+    {
+        "id": "0178_S3",
+        "pid": "0178",
+        "name": "Temp. Gases Escape B1S3",
+        "short": "EGT B1S3",
+        "unit": "°C",
+        "category": "dpf_exhaust",
+        "min": 0,
+        "max": 900,
+        "warn_high": 750,
+        "description": "Sensor 3 de temperatura de gases de escape Banco 1 (PID 0178 bytes F-G).",
+        "decoder": dec_egt_78_s3,
+        "min_bytes": 7,
+    },
+    {
+        "id": "018B",
+        "pid": "018B",
+        "name": "Estado Postratamiento y Regen DPF",
+        "short": "Regen DPF",
+        "unit": "",
+        "category": "dpf_exhaust",
+        "min": 0,
+        "max": 1,
+        "description": "Estado de regeneración activa del DPF en post-tratamiento diésel (PID 018B Byte B).",
+        "decoder": dec_dpf_aftertreatment_status,
+        "min_bytes": 2,
+    },
+    {
+        "id": "018B_TRIG",
+        "pid": "018B",
+        "name": "Disparador Regeneración DPF",
+        "short": "Trigger DPF",
+        "unit": "%",
+        "category": "dpf_exhaust",
+        "min": 0,
+        "max": 100,
+        "warn_high": 85,
+        "crit_high": 98,
+        "description": "Carga/disparador normalizado para próxima regeneración DPF (PID 018B Byte C).",
+        "decoder": dec_dpf_regen_trigger,
+        "min_bytes": 3,
+    },
+    {
+        "id": "018B_AVGT",
+        "pid": "018B",
+        "name": "Tiempo Medio Entre Regeneraciones",
+        "short": "T. Medio Regen",
+        "unit": "min",
+        "category": "dpf_exhaust",
+        "min": 0,
+        "max": 65535,
+        "description": "Tiempo promedio entre regeneraciones activas del DPF (PID 018B bytes D-E).",
+        "decoder": dec_dpf_regen_avgt,
+        "min_bytes": 5,
+    },
+    {
+        "id": "018B_AVGD",
+        "pid": "018B",
+        "name": "Distancia Media Entre Regeneraciones",
+        "short": "Dist. Regen",
+        "unit": "km",
+        "category": "dpf_exhaust",
+        "min": 0,
+        "max": 65535,
+        "description": "Distancia promedio entre regeneraciones activas del DPF (PID 018B bytes F-G).",
+        "decoder": dec_dpf_regen_avgd,
+        "min_bytes": 7,
     },
 ]
 
@@ -844,32 +1208,6 @@ EXTRA_SAE_CATALOG = [
         "description": "Cantidad de ciclos de calentamiento completados desde el último borrado de DTCs (PID 0130).",
         "decoder": dec_u8,
         "min_bytes": 1,
-    },
-    {
-        "id": "014D",
-        "pid": "014D",
-        "name": "Tiempo Motor con MIL Encendido",
-        "short": "Tiempo MIL",
-        "unit": "min",
-        "category": "electrical_levels",
-        "min": 0,
-        "max": 65535,
-        "description": "Minutos acumulados con la luz Check Engine (MIL) activa (PID 014D).",
-        "decoder": dec_runtime,
-        "min_bytes": 2,
-    },
-    {
-        "id": "014E",
-        "pid": "014E",
-        "name": "Tiempo desde Borrado DTCs",
-        "short": "Tiempo Borrado",
-        "unit": "min",
-        "category": "electrical_levels",
-        "min": 0,
-        "max": 65535,
-        "description": "Minutos de funcionamiento del motor desde el último borrado de fallas (PID 014E).",
-        "decoder": dec_runtime,
-        "min_bytes": 2,
     },
     {
         "id": "0151",
@@ -1051,9 +1389,11 @@ def extract_data_bytes(raw_str, expected_mode, expected_pid_hex):
     # Intentar primero parseo ISO-TP / ATH1 / ATH0 indexado para eliminar headers CAN, PCI (2N) y padding
     from protocol_frames import extract_response_payload
 
-    data_bytes, _, _ = extract_response_payload(raw_str, f"{m}{p}")
+    data_bytes, _, parsed = extract_response_payload(raw_str, f"{m}{p}")
     if data_bytes:
         return data_bytes
+    if parsed.get("frames") or parsed.get("negative_responses"):
+        return []
 
     upper_raw = raw_str.upper()
     if any(err in upper_raw for err in ("NO DATA", "ERROR", "UNABLE", "STOPPED")):

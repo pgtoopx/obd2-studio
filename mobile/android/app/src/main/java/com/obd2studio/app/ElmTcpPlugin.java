@@ -43,6 +43,7 @@ public class ElmTcpPlugin extends Plugin {
     private String connectedHost = "";
     private int connectedPort = 0;
     private boolean wifiBound = false;
+    private volatile boolean pendingLatePrompt = false;
 
     @PluginMethod
     public void connect(PluginCall call) {
@@ -243,6 +244,10 @@ public class ElmTcpPlugin extends Plugin {
 
     private JSObject executeCommandInternal(String cmd, int timeoutMs, int delayMs) throws IOException {
         long startNs = System.nanoTime();
+        if (pendingLatePrompt) {
+            drainLatePromptQuietly(120);
+            pendingLatePrompt = false;
+        }
         drainInputQuietly();
 
         String cleanCmd = cmd == null ? "" : cmd.trim();
@@ -291,6 +296,7 @@ public class ElmTcpPlugin extends Plugin {
 
         long latencyMs = Math.round((System.nanoTime() - startNs) / 1_000_000.0);
         if (!foundPrompt) {
+            pendingLatePrompt = true;
             JSObject timeoutData = new JSObject();
             timeoutData.put("cmd", cleanCmd);
             timeoutData.put("timeoutMs", timeoutMs);
@@ -307,6 +313,35 @@ public class ElmTcpPlugin extends Plugin {
         res.put("promptFound", foundPrompt);
         res.put("latencyMs", latencyMs);
         return res;
+    }
+
+    private void drainLatePromptQuietly(int maxWaitMs) {
+        if (inputStream == null) return;
+        long drainDeadline = System.currentTimeMillis() + maxWaitMs;
+        byte[] dump = new byte[256];
+        try {
+            while (System.currentTimeMillis() < drainDeadline) {
+                if (inputStream.available() > 0) {
+                    int n = inputStream.read(dump, 0, Math.min(dump.length, inputStream.available()));
+                    if (n <= 0) break;
+                    for (int i = 0; i < n; i++) {
+                        if (dump[i] == '>') {
+                            drainInputQuietly();
+                            return;
+                        }
+                    }
+                } else {
+                    try {
+                        Thread.sleep(10);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
+        } catch (IOException ignored) {
+            // Drain best-effort before next command
+        }
     }
 
     private void drainInputQuietly() {
@@ -434,6 +469,7 @@ public class ElmTcpPlugin extends Plugin {
         connectedHost = "";
         connectedPort = 0;
         wifiBound = false;
+        pendingLatePrompt = false;
         unregisterWifiCallback();
 
         if (hadConnection) {

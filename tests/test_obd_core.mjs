@@ -89,7 +89,13 @@ test("decodeSignal matches all SENSOR_CATALOG decoders and supports bitfields/en
     "0133": [["64"]],
     "0170_CMD": [["03", "0D", "80"]],
     "0170_ACT": [["03", "0D", "80", "0C", "A0", "00"]],
-    "0171": [["01", "1B", "58"]],
+    "0171": [["01", "1B", "58"], ["00", "1B", "58"]],
+    "0171_ACT": [["03", "80", "CC"], ["01", "80", "01"]],
+    "016F": [["01", "63", "00"], ["00", "63", "00"]],
+    "0169_CMD_A": [["1B", "80", "7F", "80", "40", "3E"]],
+    "0169_ACT_A": [["1B", "80", "7F", "80", "40", "3E"]],
+    "0169_CMD_B": [["1B", "80", "7F", "80", "40", "3E"]],
+    "0169_ACT_B": [["1B", "80", "7F", "80", "40", "3E"], ["03", "80", "7F", "80", "40", "3E"]],
     "0110": [["03", "52"]],
     "012C": [["5A"]],
     "012D": [["85"]],
@@ -100,19 +106,33 @@ test("decodeSignal matches all SENSOR_CATALOG decoders and supports bitfields/en
     "011F": [["00", "78"]],
     "0121": [["00", "2A"]],
     "0131": [["00", "0C"]],
+    "014D": [["00", "2A"]],
+    "014E": [["01", "00"]],
     "010C": [["0C", "80"]],
     "010D": [["52"]],
     "0104": [["2C"]],
     "0149": [["30"]],
     "0123": [["0A", "8C"]],
     "015E": [["00", "64"]],
+    "0161": [["BD"]],
     "0162": [["9E"]],
     "0163": [["01", "A4"]],
-    "017A": [["01", "00", "22"]],
+    "016D_CMD": [["03", "32", "50", "32", "00"]],
+    "016D_ACT": [["03", "32", "50", "32", "00"], ["01", "32", "50", "32", "00"]],
+    "017A": [["07", "00", "91", "2D", "B4", "2D", "23"], ["01", "FF", "CE"]],
+    "017A_IN": [["07", "00", "91", "2D", "B4", "2D", "23"]],
+    "017A_OUT": [["07", "00", "91", "2D", "B4", "2D", "23"]],
     "017C_IN": [["03", "05", "AA"]],
     "017C_OUT": [["03", "05", "AA", "05", "28"]],
-    "018C": [["FF", "FF", "FF", "FF", "FF", "FF", "FF", "FF", "FF", "81", "B0"]],
-    "0178": [["01", "07", "08"]],
+    "018C": [["00", "00", "00", "00", "00", "00", "00", "00", "00", "20", "00"], ["00", "00", "00", "00", "00", "00", "00", "00", "00", "FF", "FF"]],
+    "018C_S2": [["00", "00", "00", "00", "00", "00", "00", "00", "00", "20", "00", "28", "00"]],
+    "0178": [["07", "0B", "B8", "0F", "A0", "13", "88"], ["00", "07", "08"]],
+    "0178_S2": [["07", "0B", "B8", "0F", "A0", "13", "88"]],
+    "0178_S3": [["07", "0B", "B8", "0F", "A0", "13", "88"]],
+    "018B": [["65", "03", "CC", "01", "90", "02", "58"], ["01", "00"]],
+    "018B_TRIG": [["65", "03", "CC", "01", "90", "02", "58"]],
+    "018B_AVGT": [["65", "03", "CC", "01", "90", "02", "58"]],
+    "018B_AVGD": [["65", "03", "CC", "01", "90", "02", "58"]],
   };
 
   for (const catItem of OBDCore.SENSOR_CATALOG) {
@@ -231,6 +251,86 @@ test("resolveDpfConfig, DpfRegenMonitor, and matchVehicleProfile behave universa
   );
 });
 
+test("issue #1: 0171, 017A, 018C, 0178, 016B decoders & DPF config", () => {
+  const byId = OBDCore.CATALOG_BY_ID;
+
+  // Bug 1: 0171 VGT B*100/255 & C*100/255 with Byte A support bits
+  assert.equal(byId["0171"].decoder(["01", "1B", "58"]), Math.round((0x1b * 1000) / 255) / 10);
+  assert.equal(byId["0171"].decoder(["00", "1B", "58"]), null);
+  assert.ok(byId["0171_ACT"], "Missing 0171_ACT");
+  assert.equal(byId["0171_ACT"].decoder(["01", "80", "01"]), null);
+  assert.equal(byId["0171_ACT"].decoder(["03", "80", "CC"]), Math.round((0xcc * 1000) / 255) / 10);
+
+  // Bug 2: 017A DPF Delta-P signed kPa + inlet/outlet
+  assert.equal(byId["017A"].unit, "kPa");
+  assert.equal(byId["017A"].decoder(["07", "00", "91", "2D", "B4", "2D", "23"]), 1.45);
+  assert.equal(byId["017A"].decoder(["01", "FF", "CE"]), -0.5);
+  assert.equal(byId["017A"].decoder(["00", "00", "91"]), null);
+  assert.ok(byId["017A_IN"], "Missing 017A_IN");
+  assert.ok(byId["017A_OUT"], "Missing 017A_OUT");
+  assert.equal(byId["017A_IN"].decoder(["07", "00", "91", "2D", "B4", "2D", "23"]), 117);
+  assert.equal(byId["017A_OUT"].decoder(["07", "00", "91", "2D", "B4", "2D", "23"]), 115.55);
+
+  // Bug 3: 018C Wideband O2 lambda1/lambda2 + FFFF saturated + removed from default soot_sensor_id
+  assert.match(byId["018C"].name, /O2/i);
+  assert.equal(byId["018C"].unit, "λ");
+  assert.equal(byId["018C"].decoder(["00", "00", "00", "00", "00", "00", "00", "00", "00", "20", "00"]), 1);
+  assert.equal(byId["018C"].decoder(["00", "00", "00", "00", "00", "00", "00", "00", "00", "FF", "FF"]), null);
+  assert.ok(byId["018C_S2"], "Missing 018C_S2");
+  assert.equal(byId["018C_S2"].decoder(["00", "00", "00", "00", "00", "00", "00", "00", "00", "20", "00", "28", "00"]), 1.25);
+  assert.equal(byId["018C_S2"].decoder(["00", "00", "00", "00", "00", "00", "00", "00", "00", "20", "00", "FF", "FF"]), null);
+
+  const defaultDieselDpf = OBDCore.resolveDpfConfig(OBDCore.VEHICLE_PROFILES.find((p) => p.id === "generic_diesel"));
+  assert.equal(defaultDieselDpf.soot_sensor_id, "");
+
+  // Bug 6: 0178 EGT sensors 1, 2, 3
+  assert.equal(byId["0178"].decoder(["00", "07", "08"]), null);
+  assert.ok(byId["0178_S2"], "Missing 0178_S2");
+  assert.ok(byId["0178_S3"], "Missing 0178_S3");
+  const vec78 = ["07", "0B", "B8", "0F", "A0", "13", "88"];
+  assert.equal(byId["0178"].decoder(vec78), 260);
+  assert.equal(byId["0178_S2"].decoder(vec78), 360);
+  assert.equal(byId["0178_S3"].decoder(vec78), 460);
+
+  // Bug 7: 016B/0177/0175 Byte A support bit gating
+  assert.equal(byId["016B"].decoder(["00", "28"]), null);
+  assert.equal(byId["0177"].decoder(["00", "28"]), null);
+  assert.equal(byId["0175"].decoder(["00", "28"]), null);
+});
+
+test("issue #1: requested SAE PIDs 0161, 0169, 016D, 016F, 018B, 014D, 014E", () => {
+  const byId = OBDCore.CATALOG_BY_ID;
+  for (const sid of [
+    "014D", "014E", "0161", "0169_CMD_A", "0169_ACT_A", "0169_CMD_B", "0169_ACT_B",
+    "016D_CMD", "016D_ACT", "016F", "018B", "018B_TRIG", "018B_AVGT", "018B_AVGD",
+  ]) {
+    assert.ok(byId[sid], `Missing ${sid} in OBDCore.CATALOG_BY_ID`);
+  }
+
+  assert.equal(byId["0161"].decoder(["BD"]), 64);
+  const vec69 = ["1B", "80", "7F", "80", "40", "3E"];
+  assert.equal(byId["0169_CMD_A"].decoder(vec69), 50.2);
+  assert.equal(byId["0169_ACT_A"].decoder(vec69), 49.8);
+  assert.equal(byId["0169_CMD_B"].decoder(vec69), 25.1);
+  assert.equal(byId["0169_ACT_B"].decoder(vec69), 24.3);
+  assert.equal(byId["0169_ACT_B"].decoder(["03", "80", "7F", "80", "40", "3E"]), null);
+
+  const vec6d = ["03", "32", "50", "32", "00"];
+  assert.equal(byId["016D_CMD"].decoder(vec6d), 1288);
+  assert.equal(byId["016D_ACT"].decoder(vec6d), 1280);
+  assert.equal(byId["016D_ACT"].decoder(["01", "32", "50", "32", "00"]), null);
+
+  assert.equal(byId["016F"].decoder(["01", "63", "00"]), 99);
+  assert.equal(byId["016F"].decoder(["00", "63", "00"]), null);
+
+  const vec8b = ["65", "03", "CC", "01", "90", "02", "58"];
+  assert.equal(byId["018B"].decoder(vec8b), "Regen Activa");
+  assert.equal(byId["018B"].decoder(["01", "00"]), "Inactivo");
+  assert.equal(byId["018B_TRIG"].decoder(vec8b), 80);
+  assert.equal(byId["018B_AVGT"].decoder(vec8b), 400);
+  assert.equal(byId["018B_AVGD"].decoder(vec8b), 600);
+});
+
 test("catalog.json carries universal active vehicle and declarative family configs", () => {
   const catalogJson = JSON.parse(
     fs.readFileSync(path.join(ROOT_DIR, "docs", "profiles", "catalog.json"), "utf8"),
@@ -326,6 +426,92 @@ test("lookupWmiOffline resolves exact 3-char and 2-char WMI prefixes offline", (
   assert.deepEqual(plain(obdCore.lookupWmiOffline("1fa6p8cf0h5000001")), { wmi: "1FA", make: "Ford" });
   assert.deepEqual(plain(obdCore.lookupWmiOffline("JTDBR32E830000001")), { wmi: "JTD", make: "Toyota" });
   assert.equal(obdCore.lookupWmiOffline("ZZ"), null);
+});
+
+test("issue #1: strict ATRV parsing and readiness support-bit / diesel monitors", async () => {
+  const sandbox = loadTransportsSandbox();
+  const obdCore = sandbox.OBDCore;
+  const { DirectELMEngine } = sandbox.OBDTransports;
+
+  // Bug 4: strict ATRV
+  assert.equal(obdCore.decodeSignal({ special_decoder: "atrv" }, [], "14.2V"), 14.2);
+  assert.equal(obdCore.decodeSignal({ special_decoder: "atrv" }, [], "ATRV\n12.8V\r>"), 12.8);
+  assert.equal(obdCore.decodeSignal({ special_decoder: "atrv" }, [], "41 0C 0F A0"), null);
+  assert.equal(obdCore.decodeSignal({ special_decoder: "atrv" }, [], "ELM327 v2.1"), null);
+
+  const engine = new DirectELMEngine();
+  engine.mode = "tcp";
+  let nextAtrv = "41 0C 0F A0";
+  let next0101 = "7E8 06 41 01 81 0E EB 41";
+  engine.sendAT = async (cmd) => {
+    if (cmd === "ATRV") return nextAtrv;
+    if (cmd === "0101") return next0101;
+    if (cmd === "03") return "7E8 04 43 01 02 99";
+    return "NO DATA";
+  };
+
+  await engine.pollIds(["ATRV"]);
+  assert.equal(engine.latest["ATRV"], undefined);
+  assert.equal(engine.batteryVoltage, null);
+
+  nextAtrv = "13.9V";
+  await engine.pollIds(["ATRV"]);
+  assert.equal(engine.latest["ATRV"].value, 13.9);
+  assert.equal(engine.batteryVoltage, 13.9);
+
+  // Bug 8: readiness support bits & diesel monitors (Musso 81 0E EB 41)
+  const dieselDtcs = await engine.readDTCs();
+  assert.equal(dieselDtcs.mil_on, true);
+  assert.equal(dieselDtcs.dtc_count, 1);
+  assert.equal(dieselDtcs.monitors.boost_pressure, "OK");
+  assert.equal(dieselDtcs.monitors.nox_scr_monitor, "OK");
+  assert.equal(dieselDtcs.monitors.exhaust_gas_sensor, "OK");
+  assert.equal(dieselDtcs.monitors.egr_vvt, "OK");
+  assert.equal(dieselDtcs.monitors.pm_filter, "Pendiente");
+  assert.equal(dieselDtcs.monitors.nmhc_catalyst, "Pendiente");
+
+  // Spark readiness must respect support bits and not emit diesel dpf_pm
+  next0101 = "7E8 06 41 01 00 07 61 00";
+  const sparkDtcs = await engine.readDTCs();
+  assert.equal(sparkDtcs.monitors.catalyst, "OK");
+  assert.equal(sparkDtcs.monitors.o2_sensor, "OK");
+  assert.equal(sparkDtcs.monitors.dpf_pm, undefined);
+});
+
+test("issue #1: pollIds timeout >= 500ms, echo/PID mismatch filtering, and clearing stale latest on null", async () => {
+  const sandbox = loadTransportsSandbox();
+  const obdCore = sandbox.OBDCore;
+  const { DirectELMEngine } = sandbox.OBDTransports;
+
+  // Fallback token scan must not falsely match 41 0C inside a valid 41 05 frame payload
+  assert.deepEqual([...obdCore.extractDataBytes("7E8 05 41 05 41 0C 00", "41", "0C")], []);
+
+  const engine = new DirectELMEngine();
+  engine.mode = "tcp";
+  const seenTimeouts = [];
+  let resp010c = "0105\n41 05 41 0C 0F A0";
+  let resp016b = "7E8 04 41 6B 01 80";
+  engine.sendAT = async (cmd, timeoutMs) => {
+    seenTimeouts.push([cmd, timeoutMs]);
+    if (cmd === "010C") return resp010c;
+    if (cmd === "016B") return resp016b;
+    return "NO DATA";
+  };
+
+  await engine.pollIds(["010C", "016B"]);
+  const rpmTimeout = seenTimeouts.find(([c]) => c === "010C")?.[1];
+  assert.ok(rpmTimeout >= 500, `Expected 010C poll timeout >= 500ms, got ${rpmTimeout}`);
+  // Mismatched echo/PID response must be discarded
+  assert.equal(engine.latest["010C"], undefined);
+  // Valid 016B recorded initially
+  assert.equal(engine.latest["016B"].value, 88);
+
+  // Subsequent 016B response with Byte A = 00 (unsupported) must clear stale latest["016B"]
+  resp016b = "7E8 04 41 6B 00 28";
+  resp010c = "010C\n7E8 04 41 0C 0C 80";
+  await engine.pollIds(["010C", "016B"]);
+  assert.equal(engine.latest["010C"].value, 800);
+  assert.equal(engine.latest["016B"], undefined);
 });
 
 function loadTransportsSandbox(extraGlobals = {}) {
@@ -1153,6 +1339,87 @@ test("Session recording attaches appLogs, drains native logs, logs poll errors, 
     await sandbox.uploadStoredRecordingToCloud("rec_logs_batch");
     assert.ok(alerts404.some(([m, t]) => t === "success" && m.includes("Sesión #100")));
 
+    await sandbox.disconnectOBD(true);
+  } finally {
+    sandbox.stopPolling();
+  }
+});
+
+test("issue #1: extended reconnect backoff, CSV gap marker, and rowsToCsv header union", async () => {
+  let connectAttempt = 0;
+  let failConnectCount = 5;
+  let dropPoll = true;
+
+  const mockElmTcp = {
+    async connect(opts) {
+      connectAttempt += 1;
+      // Initial connect succeeds; reconnect attempts 1..4 fail, attempt 5 succeeds (>4 old max!)
+      if (connectAttempt >= 2 && failConnectCount > 0) {
+        failConnectCount -= 1;
+        throw new Error("Adapter still rebooting");
+      }
+      return { ok: true, host: opts.host, port: opts.port };
+    },
+    async sendCommand(opts) {
+      if (opts.cmd === "ATI") return { ok: true, raw: "ELM327 v2.3" };
+      if (opts.cmd === "0105") {
+        if (dropPoll) {
+          dropPoll = false;
+          throw new Error("Socket cerrado por el adaptador");
+        }
+        return { ok: true, raw: "7E8 03 41 05 7B" };
+      }
+      return { ok: true, raw: "OK" };
+    },
+    async disconnect() {
+      return { ok: true };
+    },
+  };
+
+  const { sandbox, getState } = loadAppRuntimeSandbox({
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: { ElmTcp: mockElmTcp },
+    },
+  });
+
+  try {
+    // Default schedule must exceed old ~5.2s limit
+    assert.ok(Array.isArray(sandbox.AUTO_RECONNECT_DELAYS));
+    const totalMs = sandbox.AUTO_RECONNECT_DELAYS.reduce((a, b) => a + b, 0);
+    assert.ok(totalMs >= 30000, `Expected reconnect backoff >= 30000ms, got ${totalMs}`);
+    assert.ok(sandbox.AUTO_RECONNECT_DELAYS.length >= 6);
+
+    // Speed up delays in test runtime while testing >4 retry attempts & CSV gap marker
+    sandbox.AUTO_RECONNECT_DELAYS.splice(0, sandbox.AUTO_RECONNECT_DELAYS.length, 5, 5, 10, 10, 10, 10, 10, 10);
+
+    getState().AppSettings.load();
+    await sandbox.connectMode("wifi", { host: "192.168.0.10", port: 35000 });
+    await sandbox.startCsvLogging();
+    // Normal sample first
+    dropPoll = false;
+    await sandbox.runPollTick();
+    // Next tick drops and takes 6 reconnect attempts (would fail under old 4-attempt limit!)
+    dropPoll = true;
+    await sandbox.runPollTick();
+
+    const st = getState();
+    assert.equal(st.transportType, "wifi");
+    assert.equal(st.isRecordingCsv, true);
+    assert.ok(st.activeRecording.rows.some((r) => r._event === "reconnect_ok" && typeof r._gap_ms === "number"));
+
+    // rowsToCsv must include _event, _gap_ms, and any extra columns added in later rows
+    const csv = sandbox.rowsToCsv([
+      { Timestamp: "t1", "0105": 83 },
+      { Timestamp: "t2", _event: "reconnect_ok", _gap_ms: 1234 },
+      { Timestamp: "t3", "0105": 84, EXTRA_PID: 99 },
+    ]);
+    const headerLine = csv.split("\n")[0];
+    assert.ok(headerLine.includes("_event"));
+    assert.ok(headerLine.includes("_gap_ms"));
+    assert.ok(headerLine.includes("EXTRA_PID"));
+
+    await sandbox.stopCsvLogging();
     await sandbox.disconnectOBD(true);
   } finally {
     sandbox.stopPolling();

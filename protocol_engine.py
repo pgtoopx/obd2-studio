@@ -9,9 +9,28 @@ import time
 
 from pid_catalog import (
     dec_cac_temp_77,
-    dec_dpf_soot,
+    dec_dpf_aftertreatment_status,
+    dec_dpf_deltap,
+    dec_dpf_inlet_p,
+    dec_dpf_outlet_p,
+    dec_dpf_regen_avgd,
+    dec_dpf_regen_avgt,
+    dec_dpf_regen_trigger,
+    dec_egr_69_act_a,
+    dec_egr_69_act_b,
+    dec_egr_69_cmd_a,
+    dec_egr_69_cmd_b,
     dec_egr_temp_6b,
+    dec_egt_78,
+    dec_egt_78_s2,
+    dec_egt_78_s3,
+    dec_o2_8c_s1,
+    dec_o2_8c_s2,
+    dec_rail_6d_act,
+    dec_rail_6d_cmd,
+    dec_turbo_inlet_6f,
     dec_turbo_temp_75,
+    dec_vgt_act,
     dec_vgt_pos,
     decode_dtc_pair,
     describe_dtc,
@@ -113,6 +132,24 @@ def _decode_fuel_system_byte(byte_val):
     return f"Unknown (0x{byte_val:02X})"
 
 
+_ATRV_LINE_RE = re.compile(r"^(\d+(?:\.\d+)?)V$", re.IGNORECASE)
+
+
+def parse_atrv_voltage(raw_text):
+    """Parse ELM327 ATRV responses strictly matching ^\\d+(\\.\\d+)?V$ per line."""
+    if raw_text is None:
+        return None
+    cleaned = str(raw_text).replace(">", "").replace("\r", "\n")
+    for line in cleaned.split("\n"):
+        line = line.strip()
+        if not line or line.upper() == "ATRV":
+            continue
+        m = _ATRV_LINE_RE.match(line)
+        if m:
+            return round(float(m.group(1)), 2)
+    return None
+
+
 def _run_special_decoder(name, ints, hexs, raw_text=None):
     if name == "fuel_system_03":
         if not ints:
@@ -130,14 +167,48 @@ def _run_special_decoder(name, ints, hexs, raw_text=None):
         return dec_turbo_temp_75(hexs)
     if name == "vgt_pos":
         return dec_vgt_pos(hexs)
-    if name == "dpf_soot":
-        return dec_dpf_soot(hexs)
+    if name == "vgt_act":
+        return dec_vgt_act(hexs)
+    if name == "dpf_deltap":
+        return dec_dpf_deltap(hexs)
+    if name == "dpf_inlet_p":
+        return dec_dpf_inlet_p(hexs)
+    if name == "dpf_outlet_p":
+        return dec_dpf_outlet_p(hexs)
+    if name in ("o2_wide_8c_s1", "dpf_soot"):
+        return dec_o2_8c_s1(hexs)
+    if name == "o2_wide_8c_s2":
+        return dec_o2_8c_s2(hexs)
+    if name == "egt_78_s1":
+        return dec_egt_78(hexs)
+    if name == "egt_78_s2":
+        return dec_egt_78_s2(hexs)
+    if name == "egt_78_s3":
+        return dec_egt_78_s3(hexs)
+    if name == "egr_69_cmd_a":
+        return dec_egr_69_cmd_a(hexs)
+    if name == "egr_69_act_a":
+        return dec_egr_69_act_a(hexs)
+    if name == "egr_69_cmd_b":
+        return dec_egr_69_cmd_b(hexs)
+    if name == "egr_69_act_b":
+        return dec_egr_69_act_b(hexs)
+    if name == "rail_6d_cmd":
+        return dec_rail_6d_cmd(hexs)
+    if name == "rail_6d_act":
+        return dec_rail_6d_act(hexs)
+    if name == "turbo_inlet_6f":
+        return dec_turbo_inlet_6f(hexs)
+    if name == "dpf_aftertreatment_status":
+        return dec_dpf_aftertreatment_status(hexs)
+    if name == "dpf_regen_trigger":
+        return dec_dpf_regen_trigger(hexs)
+    if name == "dpf_regen_avgt":
+        return dec_dpf_regen_avgt(hexs)
+    if name == "dpf_regen_avgd":
+        return dec_dpf_regen_avgd(hexs)
     if name == "atrv":
-        if raw_text is not None:
-            m = re.search(r"(\d+(?:\.\d+)?)", str(raw_text))
-            if m:
-                return round(float(m.group(1)), 2)
-        return None
+        return parse_atrv_voltage(raw_text)
     if name == "ascii":
         if not ints:
             return None

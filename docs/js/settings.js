@@ -635,8 +635,8 @@ function renderSettingsConfigs() {
           <input id="setDpfTempMin" type="number" step="5" value="${escapeHtml(resolvedDpf.regen_temp_min_c ?? resolvedDpf.temp_regen_active ?? 550)}" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono" />
         </div>
         <div>
-          <label for="setDpfSootPid" class="block text-[11px] text-slate-300 mb-1">PID hollín</label>
-          <input id="setDpfSootPid" type="text" value="${escapeHtml(resolvedDpf.soot_pid || resolvedDpf.soot_sensor_id || "018C")}" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono uppercase" />
+          <label for="setDpfSootPid" class="block text-[11px] text-slate-300 mb-1">PID hollín (opcional)</label>
+          <input id="setDpfSootPid" type="text" value="${escapeHtml(resolvedDpf.soot_pid || resolvedDpf.soot_sensor_id || "")}" placeholder="ej: 22xxxx" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono uppercase" />
         </div>
         <div>
           <label for="setDpfTempPid" class="block text-[11px] text-slate-300 mb-1">PID temp. EGT</label>
@@ -694,7 +694,7 @@ async function saveSettingsDpfConfig() {
   const existing = veh?.configs?.dpf && typeof veh.configs.dpf === "object" ? { ...veh.configs.dpf } : {};
   const regenTemp = Number(document.getElementById("setDpfTempMin")?.value || 550);
   const tempPid = (document.getElementById("setDpfTempPid")?.value || "").trim().toUpperCase();
-  const sootPid = (document.getElementById("setDpfSootPid")?.value || "").trim().toUpperCase() || "018C";
+  const sootPid = (document.getElementById("setDpfSootPid")?.value || "").trim().toUpperCase();
   const statusPid = (document.getElementById("setDpfStatusPid")?.value || "").trim().toUpperCase() || null;
   const payload = {
     ...existing,
