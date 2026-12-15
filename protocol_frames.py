@@ -61,6 +61,22 @@ BUS_PROTOCOLS = {
         "baud_kbps": None,
         "protocol": "obd2_j1979",
     },
+    "ATSP1": {
+        "code": "ATSP1",
+        "name": "SAE J1850 PWM (41.6 kbps)",
+        "family": "j1850_pwm",
+        "can_bits": None,
+        "baud_kbps": 41.6,
+        "protocol": "j1850",
+    },
+    "ATSP2": {
+        "code": "ATSP2",
+        "name": "SAE J1850 VPW (10.4 kbps)",
+        "family": "j1850_vpw",
+        "can_bits": None,
+        "baud_kbps": 10.4,
+        "protocol": "j1850",
+    },
     "ATSP3": {
         "code": "ATSP3",
         "name": "ISO 9141-2 (5 baud init, 10.4 kbps)",
@@ -117,7 +133,81 @@ BUS_PROTOCOLS = {
         "baud_kbps": 250,
         "protocol": "uds_iso14229",
     },
+    "ATSPA": {
+        "code": "ATSPA",
+        "name": "SAE J1939 CAN (29-bit, 250 kbps)",
+        "family": "j1939",
+        "can_bits": 29,
+        "baud_kbps": 250,
+        "protocol": "j1939",
+    },
+    "ATSPB": {
+        "code": "ATSPB",
+        "name": "CAN User1 (11-bit, 125 kbps)",
+        "family": "can_user1",
+        "can_bits": 11,
+        "baud_kbps": 125,
+        "protocol": "uds_iso14229",
+    },
+    "ATSPC": {
+        "code": "ATSPC",
+        "name": "CAN User2 (11-bit, 50 kbps)",
+        "family": "can_user2",
+        "can_bits": 11,
+        "baud_kbps": 50,
+        "protocol": "uds_iso14229",
+    },
+    "STP53": {
+        "code": "STP53",
+        "name": "STN MS-CAN ISO 15765 (11-bit, 125 kbps)",
+        "family": "ms_can",
+        "can_bits": 11,
+        "baud_kbps": 125,
+        "protocol": "uds_iso14229",
+        "requires_stn": True,
+    },
+    "STP54": {
+        "code": "STP54",
+        "name": "STN MS-CAN ISO 15765 (29-bit, 125 kbps)",
+        "family": "ms_can_29bit",
+        "can_bits": 29,
+        "baud_kbps": 125,
+        "protocol": "uds_iso14229",
+        "requires_stn": True,
+    },
+    "STP63": {
+        "code": "STP63",
+        "name": "STN SW-CAN GMLAN ISO 15765 (11-bit, 33.3 kbps)",
+        "family": "sw_can",
+        "can_bits": 11,
+        "baud_kbps": 33.3,
+        "protocol": "uds_iso14229",
+        "requires_stn": True,
+    },
+    "STP64": {
+        "code": "STP64",
+        "name": "STN SW-CAN GMLAN ISO 15765 (29-bit, 33.3 kbps)",
+        "family": "sw_can_29bit",
+        "can_bits": 29,
+        "baud_kbps": 33.3,
+        "protocol": "uds_iso14229",
+        "requires_stn": True,
+    },
 }
+
+
+def normalize_bus_protocol(code):
+    """Normaliza códigos de protocolo ('STP 53' -> 'STP53', 'atsp6' -> 'ATSP6')."""
+    compact = re.sub(r"\s+", "", str(code or "").strip().upper())
+    return compact
+
+
+def format_bus_protocol_cmd(code):
+    """Formatea un código normalizado como comando AT/STN ejecutable ('STP53' -> 'STP 53')."""
+    norm = normalize_bus_protocol(code)
+    if norm.startswith("STP") and len(norm) > 3:
+        return f"STP {norm[3:]}"
+    return norm or "ATSP6"
 
 
 def describe_nrc(nrc):
@@ -190,6 +280,26 @@ def _split_lines_or_flat_frames(raw_text):
         else:
             expanded.append(ln)
     return expanded
+
+
+def _extract_legacy_bus_frame(hex_only):
+    """Extrae (rx_id, payload) para tramas KWP2000, ISO 9141-2 y SAE J1850 PWM/VPW con header de 3 bytes y checksum."""
+    if len(hex_only) < 5:
+        return "DEFAULT", hex_only
+    b0 = int(hex_only[0], 16)
+    b1 = hex_only[1]
+    b1_int = int(b1, 16)
+    kwp_len = b0 & 0x3F
+    if (b0 & 0xC0) in (0x80, 0xC0) and b1 == "F1":
+        if kwp_len > 0 and len(hex_only) == kwp_len + 4:
+            return hex_only[2], hex_only[3:-1]
+        if kwp_len == 0 and len(hex_only) >= 6 and len(hex_only) == int(hex_only[3], 16) + 5:
+            return hex_only[2], hex_only[4:-1]
+    elif (b0, b1_int) in ((0x48, 0x6B), (0x41, 0x6B), (0x68, 0x6A), (0x61, 0x6A)):
+        return hex_only[2], hex_only[3:-1]
+    elif b0 == 0x6C and b1 == "F1":
+        return hex_only[2], hex_only[3:-1]
+    return "DEFAULT", hex_only
 
 
 def parse_elm_frames(raw_text):
@@ -372,22 +482,7 @@ def parse_elm_frames(raw_text):
         hex_only = [t.upper() for t in tokens if _is_hex_byte(t)]
         if hex_only:
             flush_indexed()
-            frame_rx_id = "DEFAULT"
-            frame_payload = hex_only
-            if len(hex_only) >= 5:
-                b0 = int(hex_only[0], 16)
-                b1 = hex_only[1]
-                kwp_len = b0 & 0x3F
-                if (b0 & 0xC0) in (0x80, 0xC0) and b1 == "F1":
-                    if kwp_len > 0 and len(hex_only) == kwp_len + 4:
-                        frame_rx_id = hex_only[2]
-                        frame_payload = hex_only[3:-1]
-                    elif kwp_len == 0 and len(hex_only) >= 6 and len(hex_only) == int(hex_only[3], 16) + 5:
-                        frame_rx_id = hex_only[2]
-                        frame_payload = hex_only[4:-1]
-                elif b0 == 0x48 and b1 == "6B":
-                    frame_rx_id = hex_only[2]
-                    frame_payload = hex_only[3:-1]
+            frame_rx_id, frame_payload = _extract_legacy_bus_frame(hex_only)
             frame_obj = _finalize_payload(
                 rx_id=frame_rx_id,
                 payload_hex=frame_payload,

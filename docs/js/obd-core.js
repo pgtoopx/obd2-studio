@@ -321,6 +321,22 @@
       baud_kbps: null,
       protocol: "obd2_j1979",
     },
+    ATSP1: {
+      code: "ATSP1",
+      name: "SAE J1850 PWM (41.6 kbps)",
+      family: "j1850_pwm",
+      can_bits: null,
+      baud_kbps: 41.6,
+      protocol: "j1850",
+    },
+    ATSP2: {
+      code: "ATSP2",
+      name: "SAE J1850 VPW (10.4 kbps)",
+      family: "j1850_vpw",
+      can_bits: null,
+      baud_kbps: 10.4,
+      protocol: "j1850",
+    },
     ATSP3: {
       code: "ATSP3",
       name: "ISO 9141-2 (5 baud init, 10.4 kbps)",
@@ -377,14 +393,113 @@
       baud_kbps: 250,
       protocol: "uds_iso14229",
     },
+    ATSPA: {
+      code: "ATSPA",
+      name: "SAE J1939 CAN (29-bit, 250 kbps)",
+      family: "j1939",
+      can_bits: 29,
+      baud_kbps: 250,
+      protocol: "j1939",
+    },
+    ATSPB: {
+      code: "ATSPB",
+      name: "CAN User1 (11-bit, 125 kbps)",
+      family: "can_user1",
+      can_bits: 11,
+      baud_kbps: 125,
+      protocol: "uds_iso14229",
+    },
+    ATSPC: {
+      code: "ATSPC",
+      name: "CAN User2 (11-bit, 50 kbps)",
+      family: "can_user2",
+      can_bits: 11,
+      baud_kbps: 50,
+      protocol: "uds_iso14229",
+    },
+    STP53: {
+      code: "STP53",
+      name: "STN MS-CAN ISO 15765 (11-bit, 125 kbps)",
+      family: "ms_can",
+      can_bits: 11,
+      baud_kbps: 125,
+      protocol: "uds_iso14229",
+      requires_stn: true,
+    },
+    STP54: {
+      code: "STP54",
+      name: "STN MS-CAN ISO 15765 (29-bit, 125 kbps)",
+      family: "ms_can_29bit",
+      can_bits: 29,
+      baud_kbps: 125,
+      protocol: "uds_iso14229",
+      requires_stn: true,
+    },
+    STP63: {
+      code: "STP63",
+      name: "STN SW-CAN GMLAN ISO 15765 (11-bit, 33.3 kbps)",
+      family: "sw_can",
+      can_bits: 11,
+      baud_kbps: 33.3,
+      protocol: "uds_iso14229",
+      requires_stn: true,
+    },
+    STP64: {
+      code: "STP64",
+      name: "STN SW-CAN GMLAN ISO 15765 (29-bit, 33.3 kbps)",
+      family: "sw_can_29bit",
+      can_bits: 29,
+      baud_kbps: 33.3,
+      protocol: "uds_iso14229",
+      requires_stn: true,
+    },
   };
+
+  function normalizeBusProtocol(code) {
+    return String(code || "").trim().toUpperCase().replace(/\s+/g, "");
+  }
+
+  function formatBusProtocolCmd(code) {
+    const norm = normalizeBusProtocol(code);
+    if (norm.startsWith("STP") && norm.length > 3) {
+      return `STP ${norm.slice(3)}`;
+    }
+    return norm || "ATSP6";
+  }
 
   const _STANDARD_CAN_11BIT_EXTRA = [
     "700", "710", "720", "726", "730", "740",
     "750", "760", "780", "7A0", "7C0", "7D0",
   ];
+  const _SW_CAN_11BIT_IDS = ["241", "244", "24C", "252", "640", "7E0", "7E1", "7E2"];
   const _CAN_29BIT_ECU_IDS = ["00", "10", "11", "18", "28", "30", "40", "50", "60", "70", "F1"];
   const _KWP2000_TARGET_ADDRS = ["10", "11", "28", "33", "40"];
+  const _J1850_TARGET_ADDRS = ["10", "11", "28", "40", "58", "60"];
+
+  function _extractLegacyBusFrame(hexOnly) {
+    if (hexOnly.length < 5) return { rxId: "DEFAULT", payload: hexOnly };
+    const b0 = parseInt(hexOnly[0], 16);
+    const b1 = hexOnly[1];
+    const b1Int = parseInt(b1, 16);
+    const kwpLen = b0 & 0x3f;
+    if (((b0 & 0xc0) === 0x80 || (b0 & 0xc0) === 0xc0) && b1 === "F1") {
+      if (kwpLen > 0 && hexOnly.length === kwpLen + 4) {
+        return { rxId: hexOnly[2], payload: hexOnly.slice(3, -1) };
+      }
+      if (kwpLen === 0 && hexOnly.length >= 6 && hexOnly.length === parseInt(hexOnly[3], 16) + 5) {
+        return { rxId: hexOnly[2], payload: hexOnly.slice(4, -1) };
+      }
+    } else if (
+      (b0 === 0x48 && b1Int === 0x6b) ||
+      (b0 === 0x41 && b1Int === 0x6b) ||
+      (b0 === 0x68 && b1Int === 0x6a) ||
+      (b0 === 0x61 && b1Int === 0x6a) ||
+      (b0 === 0x6c && b1 === "F1")
+    ) {
+      return { rxId: hexOnly[2], payload: hexOnly.slice(3, -1) };
+    }
+    return { rxId: "DEFAULT", payload: hexOnly };
+  }
 
   function _isHexByte(token) {
     return _HEX_PAIR_RE.test(token);
@@ -693,31 +808,11 @@
         continue;
       }
 
-      // Caso 3: Línea KWP2000/ISO-9141 con encabezado ATH1 o línea ATH0 plana con bytes hex
+      // Caso 3: Línea KWP2000/ISO-9141/J1850 con encabezado ATH1 o línea ATH0 plana con bytes hex
       const hexOnly = tokens.filter(_isHexByte).map((t) => t.toUpperCase());
       if (hexOnly.length) {
         flushIndexed();
-        let frameRxId = "DEFAULT";
-        let framePayload = hexOnly;
-        if (hexOnly.length >= 5) {
-          const b0 = parseInt(hexOnly[0], 16);
-          const b1 = hexOnly[1];
-          const kwpLen = b0 & 0x3f;
-          if ((b0 & 0xc0) === 0x80 || (b0 & 0xc0) === 0xc0) {
-            if (b1 === "F1") {
-              if (kwpLen > 0 && hexOnly.length === kwpLen + 4) {
-                frameRxId = hexOnly[2];
-                framePayload = hexOnly.slice(3, -1);
-              } else if (kwpLen === 0 && hexOnly.length >= 6 && hexOnly.length === parseInt(hexOnly[3], 16) + 5) {
-                frameRxId = hexOnly[2];
-                framePayload = hexOnly.slice(4, -1);
-              }
-            }
-          } else if (b0 === 0x48 && b1 === "6B") {
-            frameRxId = hexOnly[2];
-            framePayload = hexOnly.slice(3, -1);
-          }
-        }
+        const { rxId: frameRxId, payload: framePayload } = _extractLegacyBusFrame(hexOnly);
         const frameObj = _finalizePayload(frameRxId, framePayload, true, 1, [ln]);
         result.frames.push(frameObj);
         result.by_rx_id[frameRxId] = frameObj;
@@ -2860,39 +2955,52 @@
 
   function _resolveBusProtocol(moduleDef) {
     if (!moduleDef) return "ATSP6";
-    const rawBp = String(moduleDef.bus_protocol || "").trim().toUpperCase();
+    const rawBp = normalizeBusProtocol(moduleDef.bus_protocol || "");
     if (BUS_PROTOCOLS[rawBp]) return rawBp;
     const proto = String(moduleDef.protocol || "obd2_j1979").trim().toLowerCase();
     const txId = String(moduleDef.tx_id || "").trim().toUpperCase();
     const canBaud = Number(moduleDef.can_baud || 500);
+    if (proto === "j1850_pwm") return "ATSP1";
+    if (proto === "j1850_vpw" || proto === "j1850") return "ATSP2";
     if (["kwp2000_iso14230", "kwp2000", "iso9141", "iso9141_2"].includes(proto)) {
       return ["iso9141", "iso9141_2"].includes(proto) ? "ATSP3" : "ATSP5";
     }
+    if (proto === "j1939") return "ATSPA";
+    if (proto === "ms_can") return txId.length === 8 ? "STP54" : "STP53";
+    if (proto === "sw_can") return txId.length === 8 ? "STP64" : "STP63";
     if (txId.length === 8) {
       return canBaud === 250 ? "ATSP9" : "ATSP7";
     }
     return canBaud === 250 ? "ATSP8" : "ATSP6";
   }
 
-  function buildModuleSwitchCmds(moduleDef) {
+  function buildModuleSwitchCmds(moduleDef, adapterCaps = null) {
     if (!moduleDef) {
       return ["ATSP6", "ATH1", "ATAL", "ATCAF1", "ATSH 7DF", "ATAR"];
     }
     const proto = String(moduleDef.protocol || "obd2_j1979").trim().toLowerCase();
     let busProtocol = _resolveBusProtocol(moduleDef);
+    if (adapterCaps && adapterCaps.supports_stn === false && (busProtocol === "STP53" || busProtocol === "STP54")) {
+      busProtocol = "ATSPB";
+    }
     const isKwp = ["ATSP3", "ATSP4", "ATSP5"].includes(busProtocol) ||
       ["kwp2000_iso14230", "kwp2000", "iso9141", "iso9141_2"].includes(proto);
-    const defaultTx = isKwp ? "10" : "7DF";
+    const isJ1850 = ["ATSP1", "ATSP2"].includes(busProtocol) ||
+      ["j1850", "j1850_pwm", "j1850_vpw"].includes(proto);
+    const defaultTx = isKwp || isJ1850 ? "10" : "7DF";
     const txId = String(moduleDef.tx_id || moduleDef.tx_header || defaultTx).trim().toUpperCase();
     const rxId = String(moduleDef.rx_id || moduleDef.rx_header || "").trim().toUpperCase();
     const sessionCmd = String(moduleDef.session_cmd || "").trim().toUpperCase();
+    let bpCmd = formatBusProtocolCmd(busProtocol);
 
     if (isKwp) {
-      const cmds = [busProtocol, "ATH1"];
+      const cmds = [bpCmd, "ATH1"];
       if (txId.length === 2) {
         cmds.push(`ATIIA ${txId}`);
         if (busProtocol === "ATSP4" || busProtocol === "ATSP5") {
           cmds.push(`ATSH 81${txId}F1`);
+        } else {
+          cmds.push("ATSH 686AF1");
         }
       } else {
         cmds.push(`ATSH ${txId}`);
@@ -2903,18 +3011,30 @@
       return cmds;
     }
 
-    if (txId.length === 8 || busProtocol === "ATSP7" || busProtocol === "ATSP9") {
-      if (busProtocol !== "ATSP7" && busProtocol !== "ATSP9") {
+    if (isJ1850) {
+      const defaultHdr = busProtocol === "ATSP1" ? "616AF1" : "686AF1";
+      let jHdr = defaultHdr;
+      if (txId.length === 2) jHdr = `6C${txId}F1`;
+      else if (txId.length === 6) jHdr = txId;
+      const cmds = [bpCmd, "ATH1", "ATAL", `ATSH ${jHdr}`];
+      if (sessionCmd) cmds.push(sessionCmd);
+      return cmds;
+    }
+
+    const is29Bit = txId.length === 8 || ["ATSP7", "ATSP9", "ATSPA", "STP54", "STP64"].includes(busProtocol);
+    if (is29Bit) {
+      if (!["ATSP7", "ATSP9", "ATSPA", "STP54", "STP64"].includes(busProtocol)) {
         busProtocol = Number(moduleDef.can_baud || 500) === 250 ? "ATSP9" : "ATSP7";
+        bpCmd = formatBusProtocolCmd(busProtocol);
       }
-      const cmds = [busProtocol, "ATH1", "ATAL", "ATCAF1"];
+      const cmds = [bpCmd, "ATH1", "ATAL", "ATCAF1"];
       if (txId.length === 8) {
         cmds.push(`ATCP ${txId.slice(0, 2)}`);
         cmds.push(`ATSH ${txId.slice(2)}`);
       } else {
         cmds.push(`ATSH ${txId}`);
       }
-      if (rxId.length === 8 && txId !== "18DB33F1") {
+      if (rxId.length === 8 && txId !== "18DB33F1" && txId !== "18EAFFFE") {
         cmds.push(`ATCRA ${rxId}`);
       } else {
         cmds.push("ATAR");
@@ -2923,7 +3043,7 @@
       return cmds;
     }
 
-    const cmds = [busProtocol, "ATH1", "ATAL", "ATCAF1", `ATSH ${txId}`];
+    const cmds = [bpCmd, "ATH1", "ATAL", "ATCAF1", `ATSH ${txId}`];
     if (rxId && txId !== "7DF") {
       cmds.push(`ATCRA ${rxId}`);
     } else {
@@ -2981,11 +3101,12 @@
 
   function _suggestModuleCode(txId, rxId = null, systemName = null, partNumber = null) {
     const tx = String(txId || "").trim().toUpperCase();
+    const rx = String(rxId || "").trim().toUpperCase();
     const combined = `${systemName || ""} ${partNumber || ""}`.toUpperCase();
-    if (["7E0", "7DF", "18DA00F1", "18DA10F1", "10"].includes(tx)) return "ECM";
-    if (["7E1", "18DA18F1", "11"].includes(tx)) return "TCM";
-    if (combined.includes("ABS") || combined.includes("ESP") || ["7D0", "760", "18DA28F1", "28"].includes(tx)) return "ABS";
-    if (combined.includes("BCM") || combined.includes("BODY") || ["726", "740", "18DA40F1", "40"].includes(tx)) return "BCM";
+    if (["7E0", "7DF", "18DA00F1", "18DA10F1", "10"].includes(tx) || (["686AF1", "616AF1"].includes(tx) && ["10", "00"].includes(rx))) return "ECM";
+    if (["7E1", "18DA18F1", "11"].includes(tx) || rx === "11") return "TCM";
+    if (combined.includes("ABS") || combined.includes("ESP") || ["7D0", "760", "18DA28F1", "28"].includes(tx) || rx === "28") return "ABS";
+    if (combined.includes("BCM") || combined.includes("BODY") || ["726", "740", "18DA40F1", "40"].includes(tx) || rx === "40") return "BCM";
     if (combined.includes("IPC") || combined.includes("CLUSTER") || ["720", "7C0"].includes(tx)) return "IPC";
     if (combined.includes("EPS") || combined.includes("STEER") || ["730", "18DA30F1"].includes(tx)) return "EPS";
     if (combined.includes("SRS") || combined.includes("AIRBAG") || ["750", "18DA50F1"].includes(tx)) return "SRS";
@@ -3000,13 +3121,18 @@
       effTimeout = scanMode;
       mode = "powertrain_11bit";
     }
-    const rawBp = String(busProtocol || "").trim().toUpperCase();
+    const rawBp = normalizeBusProtocol(busProtocol || "");
     let effBp = BUS_PROTOCOLS[rawBp] ? rawBp : null;
     if (!effBp) {
       if (mode === "can_29bit") effBp = "ATSP7";
+      else if (mode === "j1939") effBp = "ATSPA";
+      else if (mode === "ms_can") effBp = "STP53";
+      else if (mode === "sw_can") effBp = "STP63";
+      else if (mode === "j1850_legacy") effBp = "ATSP2";
       else if (mode === "kwp2000_legacy") effBp = "ATSP5";
       else effBp = "ATSP6";
     }
+    const effBpCmd = formatBusProtocolCmd(effBp);
 
     const rawLogs = [];
     const atstUnits = Math.max(0x10, Math.min(0xff, Math.round(Number(effTimeout || 400) / 4)));
@@ -3034,14 +3160,14 @@
     const ecusByKey = {};
     let broadcastVin = null;
 
-    const upsertFound = ({ txId, rxId, frames, protoName, vin = null, partNum = null, sysName = null, obd0902 = false }) => {
+    const upsertFound = ({ txId, rxId, frames, protoName, vin = null, partNum = null, sysName = null, obd0902 = false, bpOverride = null }) => {
       if (vin && !broadcastVin) broadcastVin = vin;
       const key = `${txId}->${rxId}`;
       const existing = ecusByKey[key] || ecusByKey[`7DF->${rxId}`] || ecusByKey[`18DB33F1->${rxId}`] || {};
       if (key !== `7DF->${rxId}`) delete ecusByKey[`7DF->${rxId}`];
       if (key !== `18DB33F1->${rxId}`) delete ecusByKey[`18DB33F1->${rxId}`];
 
-      const supportsUds = Boolean(existing.supports_uds) || (protoName !== "kwp2000_iso14230" && frames.length > 0);
+      const supportsUds = Boolean(existing.supports_uds) || (!["kwp2000_iso14230", "j1850"].includes(protoName) && frames.length > 0);
       const nrcs = [...(existing.nrcs || []), ...frames.filter((f) => f.is_negative && f.nrc).map((f) => f.nrc)];
       const effVin = vin || existing.vin || broadcastVin || null;
       const effPart = partNum || existing.part_number || null;
@@ -3050,7 +3176,7 @@
       const modName = effSys || (effPart ? `${code} (${effPart})` : `Módulo ${code}`);
 
       ecusByKey[key] = {
-        bus_protocol: effBp,
+        bus_protocol: bpOverride || effBp,
         protocol: protoName,
         tx_id: txId,
         rx_id: rxId,
@@ -3061,14 +3187,14 @@
         system_name: effSys,
         discovery_status: "discovered",
         supports_obd2_0902: Boolean(existing.supports_obd2_0902 || obd0902),
-        supports_uds: protoName !== "kwp2000_iso14230" ? supportsUds : false,
+        supports_uds: !["kwp2000_iso14230", "j1850"].includes(protoName) ? supportsUds : false,
         nrcs,
       };
     };
 
     try {
       if (mode === "kwp2000_legacy") {
-        for (const sc of [effBp, "ATH1", atstCmd, "ATSW 96"]) {
+        for (const sc of [effBpCmd, "ATH1", atstCmd, "ATSW 96"]) {
           await runCmd(sc, { module_code: "DISCOVERY", tx_id: "10", rx_id: "" });
         }
         for (const addr of _KWP2000_TARGET_ADDRS) {
@@ -3098,12 +3224,70 @@
             sysName: partNum,
           });
         }
-      } else if (mode === "can_29bit") {
-        for (const sc of [effBp, "ATH1", "ATAL", "ATCAF1", atstCmd, "ATCP 18", "ATSH DB33F1", "ATAR"]) {
+        if (!Object.keys(ecusByKey).length) {
+          for (const sc of ["ATSP3", "ATH1", atstCmd, "ATSH 686AF1", "ATAR"]) {
+            await runCmd(sc, { module_code: "DISCOVERY", tx_id: "686AF1", rx_id: "" });
+          }
+          const { parsed: p0100 } = await runCmd("0100", { module_code: "DISCOVERY", tx_id: "686AF1", rx_id: "" });
+          const { parsed: p0902 } = await runCmd("0902", { module_code: "DISCOVERY", tx_id: "686AF1", rx_id: "" });
+          const isoVin = _decodeVinFromFrames(p0902);
+          for (const frame of [...p0100.frames, ...p0902.frames]) {
+            const rxId = frame.rx_id;
+            if (!rxId || rxId === "DEFAULT") continue;
+            upsertFound({
+              txId: rxId,
+              rxId,
+              frames: [frame],
+              protoName: "obd2_j1979",
+              vin: isoVin,
+              obd0902: p0902.frames.some((f) => f.rx_id === rxId && f.payload?.[0] === "49" && f.payload?.[1] === "02"),
+              bpOverride: "ATSP3",
+            });
+          }
+        }
+      } else if (mode === "j1850_legacy") {
+        const funcHdr = effBp === "ATSP1" ? "616AF1" : "686AF1";
+        for (const sc of [effBpCmd, "ATH1", "ATAL", atstCmd, `ATSH ${funcHdr}`, "ATAR"]) {
+          await runCmd(sc, { module_code: "DISCOVERY", tx_id: funcHdr, rx_id: "" });
+        }
+        const { parsed: p0100 } = await runCmd("0100", { module_code: "DISCOVERY", tx_id: funcHdr, rx_id: "" });
+        const { parsed: p0902 } = await runCmd("0902", { module_code: "DISCOVERY", tx_id: funcHdr, rx_id: "" });
+        broadcastVin = _decodeVinFromFrames(p0902);
+        for (const frame of [...p0100.frames, ...p0902.frames]) {
+          const rxId = frame.rx_id;
+          if (!rxId || rxId === "DEFAULT") continue;
+          upsertFound({
+            txId: funcHdr,
+            rxId,
+            frames: [frame],
+            protoName: "j1850",
+            vin: broadcastVin,
+            obd0902: p0902.frames.some((f) => f.rx_id === rxId && f.payload?.[0] === "49" && f.payload?.[1] === "02"),
+          });
+        }
+        for (const addr of _J1850_TARGET_ADDRS) {
+          const ctx = { module_code: `ECU_${addr}`, tx_id: `6C${addr}F1`, rx_id: addr };
+          await runCmd(`ATSH 6C${addr}F1`, ctx);
+          const { parsed: pSess } = await runCmd("1001", ctx);
+          if (!pSess.frames.length) continue;
+          const { parsed: pVin } = await runCmd("22F190", ctx);
+          const allFrames = [...pSess.frames, ...pVin.frames];
+          const respRx = (allFrames.find((f) => f.rx_id && f.rx_id !== "DEFAULT") || {}).rx_id || addr;
+          upsertFound({
+            txId: addr,
+            rxId: respRx,
+            frames: allFrames,
+            protoName: "j1850",
+            vin: _decodeVinFromFrames(pVin) || broadcastVin,
+          });
+        }
+      } else if (mode === "can_29bit" || mode === "j1939") {
+        for (const sc of [effBpCmd, "ATH1", "ATAL", "ATCAF1", atstCmd, "ATCP 18", "ATSH DB33F1", "ATAR"]) {
           await runCmd(sc, { module_code: "DISCOVERY", tx_id: "18DB33F1", rx_id: "" });
         }
         const { parsed: p0902 } = await runCmd("0902", { module_code: "DISCOVERY", tx_id: "18DB33F1", rx_id: "" });
         broadcastVin = _decodeVinFromFrames(p0902);
+        const proto29 = mode === "j1939" ? "j1939" : "obd2_j1979";
         for (const frame of p0902.frames) {
           const rxId = frame.rx_id;
           if (!rxId || rxId === "DEFAULT") continue;
@@ -3112,10 +3296,15 @@
             txId: inferredTx,
             rxId,
             frames: [frame],
-            protoName: "obd2_j1979",
+            protoName: proto29,
             vin: broadcastVin,
             obd0902: !frame.is_negative,
           });
+        }
+        if (mode === "j1939") {
+          await runCmd("ATCP 18", { module_code: "DISCOVERY", tx_id: "18EAFFFE", rx_id: "" });
+          await runCmd("ATSH EAFFFE", { module_code: "DISCOVERY", tx_id: "18EAFFFE", rx_id: "" });
+          await runCmd("00FEEC", { module_code: "DISCOVERY", tx_id: "18EAFFFE", rx_id: "" });
         }
 
         for (const ecuId of _CAN_29BIT_ECU_IDS) {
@@ -3141,14 +3330,14 @@
             txId,
             rxId: respRx,
             frames: allFrames,
-            protoName: "uds_iso14229",
+            protoName: mode === "j1939" ? "j1939" : "uds_iso14229",
             vin: _decodeVinFromFrames(pVin) || broadcastVin,
             partNum: _decodeAsciiDid(pPart, "F1", "87"),
             sysName: _decodeAsciiDid(pSys, "F1", "97"),
           });
         }
       } else {
-        for (const sc of [effBp, "ATH1", "ATAL", "ATCAF1", atstCmd, "ATSH 7DF", "ATAR"]) {
+        for (const sc of [effBpCmd, "ATH1", "ATAL", "ATCAF1", atstCmd, "ATSH 7DF", "ATAR"]) {
           await runCmd(sc, { module_code: "DISCOVERY", tx_id: "7DF", rx_id: "" });
         }
         const { parsed: p0902 } = await runCmd("0902", { module_code: "DISCOVERY", tx_id: "7DF", rx_id: "" });
@@ -3175,11 +3364,13 @@
           for (let cid = 0x700; cid <= 0x7ff; cid++) {
             if (cid !== 0x7df) probeTxIds.push(cid.toString(16).toUpperCase().padStart(3, "0"));
           }
-        } else if (mode === "standard_can_11bit") {
+        } else if (mode === "standard_can_11bit" || mode === "ms_can") {
           probeTxIds = [
             ...Array.from({ length: 8 }, (_, i) => `7E${i.toString(16).toUpperCase()}`),
             ..._STANDARD_CAN_11BIT_EXTRA,
           ];
+        } else if (mode === "sw_can") {
+          probeTxIds = [..._SW_CAN_11BIT_IDS];
         } else {
           probeTxIds = Array.from({ length: 8 }, (_, i) => `7E${i.toString(16).toUpperCase()}`);
         }
@@ -3229,10 +3420,14 @@
       if (mode === "full_11bit_700_7ff") {
         await runCmd("ATST32", { module_code: "DISCOVERY", tx_id: "7DF", rx_id: "" });
       }
-      if (mode === "can_29bit") {
+      if (mode === "can_29bit" || mode === "j1939") {
         await runCmd("ATCP 18", { module_code: "ECM", tx_id: "18DB33F1", rx_id: "" });
         await runCmd("ATSH DB33F1", { module_code: "ECM", tx_id: "18DB33F1", rx_id: "" });
         await runCmd("ATAR", { module_code: "ECM", tx_id: "18DB33F1", rx_id: "" });
+      } else if (mode === "j1850_legacy") {
+        const funcHdr = effBp === "ATSP1" ? "616AF1" : "686AF1";
+        await runCmd(`ATSH ${funcHdr}`, { module_code: "ECM", tx_id: funcHdr, rx_id: "" });
+        await runCmd("ATAR", { module_code: "ECM", tx_id: funcHdr, rx_id: "" });
       } else if (mode !== "kwp2000_legacy") {
         await runCmd("ATSH 7DF", { module_code: "ECM", tx_id: "7DF", rx_id: "" });
         await runCmd("ATAR", { module_code: "ECM", tx_id: "7DF", rx_id: "" });
@@ -3708,6 +3903,8 @@
     DTC_DESCRIPTIONS,
     NRC_DESCRIPTIONS,
     BUS_PROTOCOLS,
+    normalizeBusProtocol,
+    formatBusProtocolCmd,
     ISO14229_IDENT_DIDS,
     resolveDpfConfig,
     DpfRegenMonitor,

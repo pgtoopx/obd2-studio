@@ -49,6 +49,8 @@ from protocol_frames import (
     _split_lines_or_flat_frames,
     describe_nrc,
     extract_response_payload,
+    format_bus_protocol_cmd,
+    normalize_bus_protocol,
     parse_elm_frames,
 )
 
@@ -56,8 +58,10 @@ _STANDARD_CAN_11BIT_EXTRA = (
     "700", "710", "720", "726", "730", "740",
     "750", "760", "780", "7A0", "7C0", "7D0",
 )
+_SW_CAN_11BIT_IDS = ("241", "244", "24C", "252", "640", "7E0", "7E1", "7E2")
 _CAN_29BIT_ECU_IDS = ("00", "10", "11", "18", "28", "30", "40", "50", "60", "70", "F1")
 _KWP2000_TARGET_ADDRS = ("10", "11", "28", "33", "40")
+_J1850_TARGET_ADDRS = ("10", "11", "28", "40", "58", "60")
 
 
 def _normalize_data_bytes(data_bytes):
@@ -1017,46 +1021,67 @@ def decode_mode09_ipt(payload_bytes):
 def _resolve_bus_protocol(module_def):
     if not module_def:
         return "ATSP6"
-    raw_bp = str(module_def.get("bus_protocol") or "").strip().upper()
+    raw_bp = normalize_bus_protocol(module_def.get("bus_protocol") or "")
     if raw_bp in BUS_PROTOCOLS:
         return raw_bp
     proto = str(module_def.get("protocol") or "obd2_j1979").strip().lower()
     tx_id = str(module_def.get("tx_id") or "").strip().upper()
     can_baud = int(module_def.get("can_baud") or 500)
+    if proto in ("j1850_pwm",):
+        return "ATSP1"
+    if proto in ("j1850_vpw", "j1850"):
+        return "ATSP2"
     if proto in ("kwp2000_iso14230", "kwp2000", "iso9141", "iso9141_2"):
         return "ATSP3" if proto in ("iso9141", "iso9141_2") else "ATSP5"
+    if proto == "j1939":
+        return "ATSPA"
+    if proto == "ms_can":
+        return "STP54" if len(tx_id) == 8 else "STP53"
+    if proto == "sw_can":
+        return "STP64" if len(tx_id) == 8 else "STP63"
     if len(tx_id) == 8:
         return "ATSP9" if can_baud == 250 else "ATSP7"
     return "ATSP8" if can_baud == 250 else "ATSP6"
 
 
-def build_module_switch_cmds(module_def):
+def build_module_switch_cmds(module_def, adapter_caps=None):
     """
-    Genera la secuencia segura de comandos ELM327 para direccionar un módulo
-    sobre CAN 11-bit, CAN 29-bit o KWP2000 / ISO 9141.
+    Genera la secuencia segura de comandos ELM327/STN para direccionar un módulo
+    sobre CAN 11-bit, CAN 29-bit, MS-CAN, SW-CAN, J1939, KWP2000/ISO 9141 o J1850.
     """
     if not module_def:
         return ["ATSP6", "ATH1", "ATAL", "ATCAF1", "ATSH 7DF", "ATAR"]
 
     proto = str(module_def.get("protocol") or "obd2_j1979").strip().lower()
     bus_protocol = _resolve_bus_protocol(module_def)
+    if (
+        adapter_caps is not None
+        and adapter_caps.get("supports_stn") is False
+        and bus_protocol in ("STP53", "STP54")
+    ):
+        bus_protocol = "ATSPB"
+
     is_kwp = bus_protocol in ("ATSP3", "ATSP4", "ATSP5") or proto in (
         "kwp2000_iso14230",
         "kwp2000",
         "iso9141",
         "iso9141_2",
     )
-    default_tx = "10" if is_kwp else "7DF"
+    is_j1850 = bus_protocol in ("ATSP1", "ATSP2") or proto in ("j1850", "j1850_pwm", "j1850_vpw")
+    default_tx = "10" if (is_kwp or is_j1850) else "7DF"
     tx_id = str(module_def.get("tx_id") or module_def.get("tx_header") or default_tx).strip().upper()
     rx_id = str(module_def.get("rx_id") or module_def.get("rx_header") or "").strip().upper()
     session_cmd = str(module_def.get("session_cmd") or "").strip().upper()
+    bp_cmd = format_bus_protocol_cmd(bus_protocol)
 
     if is_kwp:
-        cmds = [bus_protocol, "ATH1"]
+        cmds = [bp_cmd, "ATH1"]
         if len(tx_id) == 2:
             cmds.append(f"ATIIA {tx_id}")
             if bus_protocol in ("ATSP4", "ATSP5"):
                 cmds.append(f"ATSH 81{tx_id}F1")
+            else:
+                cmds.append("ATSH 686AF1")
         elif len(tx_id) == 6:
             cmds.append(f"ATSH {tx_id}")
         else:
@@ -1068,16 +1093,31 @@ def build_module_switch_cmds(module_def):
             cmds.append(session_cmd)
         return cmds
 
-    if len(tx_id) == 8 or bus_protocol in ("ATSP7", "ATSP9"):
-        if bus_protocol not in ("ATSP7", "ATSP9"):
+    if is_j1850:
+        default_hdr = "616AF1" if bus_protocol == "ATSP1" else "686AF1"
+        if len(tx_id) == 2:
+            j_hdr = f"6C{tx_id}F1"
+        elif len(tx_id) == 6:
+            j_hdr = tx_id
+        else:
+            j_hdr = default_hdr
+        cmds = [bp_cmd, "ATH1", "ATAL", f"ATSH {j_hdr}"]
+        if session_cmd:
+            cmds.append(session_cmd)
+        return cmds
+
+    is_29bit = len(tx_id) == 8 or bus_protocol in ("ATSP7", "ATSP9", "ATSPA", "STP54", "STP64")
+    if is_29bit:
+        if bus_protocol not in ("ATSP7", "ATSP9", "ATSPA", "STP54", "STP64"):
             bus_protocol = "ATSP9" if int(module_def.get("can_baud") or 500) == 250 else "ATSP7"
-        cmds = [bus_protocol, "ATH1", "ATAL", "ATCAF1"]
+            bp_cmd = format_bus_protocol_cmd(bus_protocol)
+        cmds = [bp_cmd, "ATH1", "ATAL", "ATCAF1"]
         if len(tx_id) == 8:
             cmds.append(f"ATCP {tx_id[:2]}")
             cmds.append(f"ATSH {tx_id[2:]}")
         else:
             cmds.append(f"ATSH {tx_id}")
-        if len(rx_id) == 8 and tx_id != "18DB33F1":
+        if len(rx_id) == 8 and tx_id not in ("18DB33F1", "18EAFFFE"):
             cmds.append(f"ATCRA {rx_id}")
         else:
             cmds.append("ATAR")
@@ -1085,7 +1125,7 @@ def build_module_switch_cmds(module_def):
             cmds.append(session_cmd)
         return cmds
 
-    cmds = [bus_protocol, "ATH1", "ATAL", "ATCAF1", f"ATSH {tx_id}"]
+    cmds = [bp_cmd, "ATH1", "ATAL", "ATCAF1", f"ATSH {tx_id}"]
     if rx_id and tx_id != "7DF":
         cmds.append(f"ATCRA {rx_id}")
     else:
@@ -1152,14 +1192,15 @@ def _decode_kwp_ident(parsed_frames, option_hex):
 
 def _suggest_module_code(tx_id, rx_id=None, system_name=None, part_number=None, protocol=None):
     tx = str(tx_id or "").strip().upper()
+    rx = str(rx_id or "").strip().upper()
     combined = f"{system_name or ''} {part_number or ''}".upper()
-    if tx in ("7E0", "7DF", "18DA00F1", "18DA10F1", "10"):
+    if tx in ("7E0", "7DF", "18DA00F1", "18DA10F1", "10") or (tx in ("686AF1", "616AF1") and rx in ("10", "00")):
         return "ECM"
-    if tx in ("7E1", "18DA18F1", "11"):
+    if tx in ("7E1", "18DA18F1", "11") or rx == "11":
         return "TCM"
-    if "ABS" in combined or "ESP" in combined or tx in ("7D0", "760", "18DA28F1", "28"):
+    if "ABS" in combined or "ESP" in combined or tx in ("7D0", "760", "18DA28F1", "28") or rx == "28":
         return "ABS"
-    if "BCM" in combined or "BODY" in combined or tx in ("726", "740", "18DA40F1", "40"):
+    if "BCM" in combined or "BODY" in combined or tx in ("726", "740", "18DA40F1", "40") or rx == "40":
         return "BCM"
     if "IPC" in combined or "CLUSTER" in combined or tx in ("720", "7C0"):
         return "IPC"
@@ -1174,24 +1215,28 @@ def _suggest_module_code(tx_id, rx_id=None, system_name=None, part_number=None, 
 
 def discover_ecus(transact_fn, scan_mode="powertrain_11bit", bus_protocol=None, timeout_ms=400):
     """
-    Descubrimiento seguro de ECUs de solo lectura para CAN 11-bit, CAN 29-bit y KWP2000.
-    Soporta `scan_mode`:
-      - powertrain_11bit: 7DF + 7E0..7E7
-      - standard_can_11bit: 7DF + 7E0..7E7 + direcciones comunes chasis/carrocería
-      - full_11bit_700_7ff: barrido completo 700..7FF (ATST19 temporal y restaura ATST32 en finally)
-      - can_29bit: 18DB33F1 + 18DAxxF1 (00, 10, 11, 18, 28, 30, 40, 50, 60, 70, F1)
-      - kwp2000_legacy: ATSP5 (o ATSP3/ATSP4) sondeando 1A80/1A90 en 10, 11, 28, 33, 40
+    Descubrimiento seguro de ECUs de solo lectura para CAN 11-bit, CAN 29-bit,
+    MS-CAN, SW-CAN, J1939, KWP2000/ISO 9141-2 y SAE J1850.
     """
     mode = str(scan_mode or "powertrain_11bit").strip().lower()
-    raw_bp = str(bus_protocol or "").strip().upper()
+    raw_bp = normalize_bus_protocol(bus_protocol or "")
     if raw_bp in BUS_PROTOCOLS:
         eff_bp = raw_bp
-    elif mode == "can_29bit":
+    elif mode in ("can_29bit",):
         eff_bp = "ATSP7"
+    elif mode == "j1939":
+        eff_bp = "ATSPA"
+    elif mode == "ms_can":
+        eff_bp = "STP53"
+    elif mode == "sw_can":
+        eff_bp = "STP63"
+    elif mode == "j1850_legacy":
+        eff_bp = "ATSP2"
     elif mode == "kwp2000_legacy":
         eff_bp = "ATSP5"
     else:
         eff_bp = "ATSP6"
+    eff_bp_cmd = format_bus_protocol_cmd(eff_bp)
 
     raw_logs = []
     atst_units = max(0x10, min(0xFF, round(int(timeout_ms) / 4)))
@@ -1219,7 +1264,7 @@ def discover_ecus(transact_fn, scan_mode="powertrain_11bit", bus_protocol=None, 
     ecus_by_key = {}
     broadcast_vin = None
 
-    def upsert_found(tx_id, rx_id, frames, proto_name, vin=None, part_num=None, sys_name=None, obd0902=False):
+    def upsert_found(tx_id, rx_id, frames, proto_name, vin=None, part_num=None, sys_name=None, obd0902=False, bp_override=None):
         nonlocal broadcast_vin
         if vin and not broadcast_vin:
             broadcast_vin = vin
@@ -1247,7 +1292,7 @@ def discover_ecus(transact_fn, scan_mode="powertrain_11bit", bus_protocol=None, 
         mod_name = eff_sys or (f"{code} ({eff_part})" if eff_part else f"Módulo {code}")
 
         ecus_by_key[key] = {
-            "bus_protocol": eff_bp,
+            "bus_protocol": bp_override or eff_bp,
             "protocol": proto_name,
             "tx_id": tx_id,
             "rx_id": rx_id,
@@ -1258,13 +1303,13 @@ def discover_ecus(transact_fn, scan_mode="powertrain_11bit", bus_protocol=None, 
             "system_name": eff_sys,
             "discovery_status": "discovered",
             "supports_obd2_0902": bool(existing.get("supports_obd2_0902") or obd0902),
-            "supports_uds": bool(supports_uds) if proto_name != "kwp2000_iso14230" else False,
+            "supports_uds": bool(supports_uds) if proto_name not in ("kwp2000_iso14230", "j1850") else False,
             "nrcs": nrcs,
         }
 
     try:
         if mode == "kwp2000_legacy":
-            for setup_cmd in (eff_bp, "ATH1", atst_cmd, "ATSW 96"):
+            for setup_cmd in (eff_bp_cmd, "ATH1", atst_cmd, "ATSW 96"):
                 run_cmd(setup_cmd)
 
             for addr in _KWP2000_TARGET_ADDRS:
@@ -1293,12 +1338,70 @@ def discover_ecus(transact_fn, scan_mode="powertrain_11bit", bus_protocol=None, 
                     sys_name=part_num,
                 )
 
-        elif mode == "can_29bit":
-            for setup_cmd in (eff_bp, "ATH1", "ATAL", "ATCAF1", atst_cmd, "ATCP 18", "ATSH DB33F1", "ATAR"):
+            if not ecus_by_key:
+                for setup_cmd in ("ATSP3", "ATH1", atst_cmd, "ATSH 686AF1", "ATAR"):
+                    run_cmd(setup_cmd)
+                _, p_0100 = run_cmd("0100")
+                _, p_0902 = run_cmd("0902")
+                iso_vin = _decode_vin_from_frames(p_0902)
+                for frame in p_0100["frames"] + p_0902["frames"]:
+                    rx_id = frame["rx_id"]
+                    if rx_id == "DEFAULT":
+                        continue
+                    upsert_found(
+                        tx_id=rx_id,
+                        rx_id=rx_id,
+                        frames=[frame],
+                        proto_name="obd2_j1979",
+                        vin=iso_vin,
+                        obd0902=any(f.get("payload", [])[:2] == ["49", "02"] for f in p_0902["frames"] if f["rx_id"] == rx_id),
+                        bp_override="ATSP3",
+                    )
+
+        elif mode == "j1850_legacy":
+            func_hdr = "616AF1" if eff_bp == "ATSP1" else "686AF1"
+            for setup_cmd in (eff_bp_cmd, "ATH1", "ATAL", atst_cmd, f"ATSH {func_hdr}", "ATAR"):
+                run_cmd(setup_cmd)
+
+            _, p_0100 = run_cmd("0100")
+            _, p_0902 = run_cmd("0902")
+            broadcast_vin = _decode_vin_from_frames(p_0902)
+            for frame in p_0100["frames"] + p_0902["frames"]:
+                rx_id = frame["rx_id"]
+                if rx_id == "DEFAULT":
+                    continue
+                upsert_found(
+                    tx_id=func_hdr,
+                    rx_id=rx_id,
+                    frames=[frame],
+                    proto_name="j1850",
+                    vin=broadcast_vin,
+                    obd0902=any(f.get("payload", [])[:2] == ["49", "02"] for f in p_0902["frames"] if f["rx_id"] == rx_id),
+                )
+
+            for addr in _J1850_TARGET_ADDRS:
+                run_cmd(f"ATSH 6C{addr}F1")
+                _, p_sess = run_cmd("1001")
+                if not p_sess["frames"]:
+                    continue
+                _, p_vin = run_cmd("22F190")
+                all_frames = p_sess["frames"] + p_vin["frames"]
+                resp_rx = next((f["rx_id"] for f in all_frames if f["rx_id"] != "DEFAULT"), addr)
+                upsert_found(
+                    tx_id=addr,
+                    rx_id=resp_rx,
+                    frames=all_frames,
+                    proto_name="j1850",
+                    vin=_decode_vin_from_frames(p_vin) or broadcast_vin,
+                )
+
+        elif mode in ("can_29bit", "j1939"):
+            for setup_cmd in (eff_bp_cmd, "ATH1", "ATAL", "ATCAF1", atst_cmd, "ATCP 18", "ATSH DB33F1", "ATAR"):
                 run_cmd(setup_cmd)
 
             _, parsed_0902 = run_cmd("0902")
             broadcast_vin = _decode_vin_from_frames(parsed_0902)
+            proto_29 = "j1939" if mode == "j1939" else "obd2_j1979"
             for frame in parsed_0902["frames"]:
                 rx_id = frame["rx_id"]
                 if rx_id == "DEFAULT":
@@ -1310,10 +1413,15 @@ def discover_ecus(transact_fn, scan_mode="powertrain_11bit", bus_protocol=None, 
                     tx_id=inferred_tx,
                     rx_id=rx_id,
                     frames=[frame],
-                    proto_name="obd2_j1979",
+                    proto_name=proto_29,
                     vin=broadcast_vin,
                     obd0902=not frame["is_negative"],
                 )
+
+            if mode == "j1939":
+                run_cmd("ATCP 18")
+                run_cmd("ATSH EAFFFE")
+                run_cmd("00FEEC")
 
             for ecu_id in _CAN_29BIT_ECU_IDS:
                 tx_id = f"18DA{ecu_id}F1"
@@ -1340,15 +1448,15 @@ def discover_ecus(transact_fn, scan_mode="powertrain_11bit", bus_protocol=None, 
                     tx_id=tx_id,
                     rx_id=resp_rx,
                     frames=all_frames,
-                    proto_name="uds_iso14229",
+                    proto_name="j1939" if mode == "j1939" else "uds_iso14229",
                     vin=vin,
                     part_num=part_num,
                     sys_name=sys_name,
                 )
 
         else:
-            # 11-bit CAN modes: powertrain_11bit | standard_can_11bit | full_11bit_700_7ff
-            for setup_cmd in (eff_bp, "ATH1", "ATAL", "ATCAF1", atst_cmd, "ATSH 7DF", "ATAR"):
+            # 11-bit CAN modes: powertrain_11bit | standard_can_11bit | full_11bit_700_7ff | ms_can | sw_can
+            for setup_cmd in (eff_bp_cmd, "ATH1", "ATAL", "ATCAF1", atst_cmd, "ATSH 7DF", "ATAR"):
                 run_cmd(setup_cmd)
 
             _, parsed_0902 = run_cmd("0902")
@@ -1369,8 +1477,10 @@ def discover_ecus(transact_fn, scan_mode="powertrain_11bit", bus_protocol=None, 
 
             if mode == "full_11bit_700_7ff":
                 probe_tx_ids = [f"{cid:03X}" for cid in range(0x700, 0x800) if cid != 0x7DF]
-            elif mode == "standard_can_11bit":
+            elif mode in ("standard_can_11bit", "ms_can"):
                 probe_tx_ids = [f"7E{i:X}" for i in range(8)] + list(_STANDARD_CAN_11BIT_EXTRA)
+            elif mode == "sw_can":
+                probe_tx_ids = list(_SW_CAN_11BIT_IDS)
             else:
                 probe_tx_ids = [f"7E{i:X}" for i in range(8)]
 
@@ -1418,9 +1528,13 @@ def discover_ecus(transact_fn, scan_mode="powertrain_11bit", bus_protocol=None, 
     finally:
         if mode == "full_11bit_700_7ff":
             run_cmd("ATST32")
-        if mode == "can_29bit":
+        if mode in ("can_29bit", "j1939"):
             run_cmd("ATCP 18")
             run_cmd("ATSH DB33F1")
+            run_cmd("ATAR")
+        elif mode == "j1850_legacy":
+            func_hdr = "616AF1" if eff_bp == "ATSP1" else "686AF1"
+            run_cmd(f"ATSH {func_hdr}")
             run_cmd("ATAR")
         elif mode != "kwp2000_legacy":
             run_cmd("ATSH 7DF")
