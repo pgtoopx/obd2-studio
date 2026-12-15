@@ -43,12 +43,27 @@ async function scanDTCs() {
     return;
   }
   container.innerHTML = `<div class="text-xs text-sky-300 p-4 text-center">Consultando ECU (Modos 0101, 03, 07, 0A y Freeze Frame 02)...</div>`;
-  const res = await activeTransport.readDTCs();
+  const span = typeof OBDAppLogger !== "undefined" ? OBDAppLogger.span("live_monitor", "scan_dtcs", "Scanning OBD-II DTCs") : null;
+  let res;
+  try {
+    res = await activeTransport.readDTCs();
+  } catch (err) {
+    span?.fail(err);
+    throw err;
+  }
   lastDtcResult = res;
   if (!res.ok) {
+    span?.fail(res.error || "Failed scanning DTCs");
     container.innerHTML = `<div class="text-xs text-red-300 bg-red-950/40 border border-red-500/30 rounded-xl p-4">${escapeHtml(res.error)}</div>`;
     return;
   }
+  span?.end("DTC scan complete", {
+    mil_on: Boolean(res.mil_on),
+    confirmed_count: res.confirmed?.length || 0,
+    pending_count: res.pending?.length || 0,
+    permanent_count: res.permanent?.length || 0,
+    has_freeze_frame: Boolean(res.freeze_frame),
+  });
 
   const totalDtcs = (res.confirmed?.length || 0) + (res.pending?.length || 0) + (res.permanent?.length || 0);
   if (totalDtcs > 0 && AppSettings.get("audioEnabled") && AppSettings.get("alertOnDtc")) {
@@ -197,9 +212,15 @@ async function clearDTCs(force = false) {
   }
 
   if (res && res.ok) {
+    if (typeof OBDAppLogger !== "undefined") {
+      OBDAppLogger.info("live_monitor", "clear_dtcs", "OBD-II DTC memory cleared", { force: Boolean(force) });
+    }
     showConnAlert(res.message, "success");
     await scanDTCs();
   } else {
+    if (typeof OBDAppLogger !== "undefined") {
+      OBDAppLogger.warn("live_monitor", "clear_dtcs_failed", res?.error || "Failed clearing DTCs", { force: Boolean(force) });
+    }
     showConnAlert(res?.error || "Error al borrar códigos.", "error");
   }
 }
@@ -373,6 +394,15 @@ function updateDpfRegenUI(latest = {}) {
     : (activeVeh?.configs?.dpf || {});
   const evalRes = dpfMonitor.evaluate(activeVeh || { dpf: resolvedDpf }, latest);
 
+  if (prevDpfState !== evalRes.state && typeof OBDAppLogger !== "undefined") {
+    OBDAppLogger.info("live_monitor", "dpf_state_change", `DPF state: ${prevDpfState || "NONE"} -> ${evalRes.state}`, {
+      from: prevDpfState,
+      to: evalRes.state,
+      egt: evalRes.egt,
+      soot: evalRes.soot,
+      dp: evalRes.dp,
+    });
+  }
   if (prevDpfState !== "REGENERATING" && evalRes.state === "REGENERATING") {
     if (typeof showConnAlert === "function") {
       showConnAlert(

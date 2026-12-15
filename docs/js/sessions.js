@@ -1,6 +1,19 @@
 /**
- * OBD2 Studio — Sessions (IndexedDB Recordings, SQLite/Cloud Sync, Replay & Raw Bus Inspector)
+ * OBD2 Studio — Sessions (IndexedDB Recordings, SQLite/Cloud Sync, Replay, Raw Bus & App Log Inspector)
  */
+
+let currentAppLogSource = { type: "client", sessionId: null, recordingId: null, title: "Buffer local del navegador" };
+let currentAppLogRows = [];
+const _recordingSeenAppKeys = new WeakMap();
+
+function _sessLog(level, event, message, data = null) {
+  try {
+    if (typeof OBDAppLogger !== "undefined" && OBDAppLogger && typeof OBDAppLogger.log === "function") {
+      return OBDAppLogger.log(level, "sessions", event, message, data, { layer: "js" });
+    }
+  } catch (_) {}
+  return null;
+}
 
 function updateClientRawCount() {
   const cnt = OBDTransports?.rawBusBuffer?.list().length || 0;
@@ -8,9 +21,18 @@ function updateClientRawCount() {
   if (el) el.innerText = String(cnt);
 }
 
+function updateClientAppLogCount() {
+  const cnt = typeof OBDAppLogger !== "undefined" && OBDAppLogger?.list ? OBDAppLogger.list().length : 0;
+  for (const id of ["clientAppLogCount", "clientAppLogCountRaw"]) {
+    const el = document.getElementById(id);
+    if (el) el.innerText = String(cnt);
+  }
+}
+
 async function refreshSqliteSessions() {
   const listEl = document.getElementById("sqliteSessionsList");
   updateClientRawCount();
+  updateClientAppLogCount();
   if (!listEl) return;
 
   if (!OBDCore.ProfileStore.backendAvailable) {
@@ -35,7 +57,7 @@ async function refreshSqliteSessions() {
             ${s.vin ? `<span class="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 font-mono text-[10px]">VIN ${escapeHtml(s.vin)}</span>` : ""}
           </div>
           <div class="text-[11px] font-mono text-slate-400 mt-1">
-            Inicio: ${escapeHtml((s.started_at || "").slice(0, 19).replace("T", " "))} • Tramas: <strong class="text-white">${s.raw_count || 0}</strong> • Muestras: <strong class="text-white">${s.sample_count || 0}</strong>
+            Inicio: ${escapeHtml((s.started_at || "").slice(0, 19).replace("T", " "))} • Tramas: <strong class="text-white">${s.raw_count || 0}</strong> • Muestras: <strong class="text-white">${s.sample_count || 0}</strong> • App logs: <strong class="text-white">${s.app_log_count || 0}</strong>
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
@@ -44,6 +66,9 @@ async function refreshSqliteSessions() {
           </button>
           <button onclick="inspectSqliteSession(${s.id})" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">
             🔍 Inspeccionar Bus
+          </button>
+          <button onclick="inspectSqliteAppLogs(${s.id})" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30">
+            📋 App Log
           </button>
           <a href="${escapeHtml(getApiPrefix())}/api/sessions/${s.id}/export?format=csv" download="session_${s.id}.csv" onclick="return handleSqliteExport(event, ${s.id}, 'csv')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">
             ⬇ Procesado
@@ -91,6 +116,151 @@ function loadClientRawBus() {
   if (typeof switchMainTab === "function") switchMainTab("sessions");
   if (typeof switchSubTab === "function") switchSubTab("sessions", "rawbus");
   renderRawBusInspector("Buffer local del navegador", `${rows.length} transacciones en memoria`);
+}
+
+function _getFilteredAppLogs() {
+  const rows = currentAppLogSource.type === "client" && typeof OBDAppLogger !== "undefined" && OBDAppLogger?.list
+    ? OBDAppLogger.list()
+    : currentAppLogRows;
+  const level = (document.getElementById("appLogFilterLevel")?.value || "all").toLowerCase();
+  const layer = (document.getElementById("appLogFilterLayer")?.value || "all").toLowerCase();
+  const search = (document.getElementById("appLogFilterSearch")?.value || "").trim().toLowerCase();
+  return rows.filter((e) => {
+    if (level !== "all" && String(e.level || "").toLowerCase() !== level) return false;
+    if (layer !== "all" && String(e.layer || "").toLowerCase() !== layer) return false;
+    if (search) {
+      const hay = `${e.scope || ""} ${e.event || ""} ${e.message || ""} ${e.layer || ""} ${e.data ? JSON.stringify(e.data) : ""}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+    return true;
+  });
+}
+
+function toggleAppLogRow(idx) {
+  const detailRow = document.getElementById(`appLogDetail_${idx}`);
+  const summaryRow = document.getElementById(`appLogRow_${idx}`);
+  if (!detailRow) return;
+  const isHidden = detailRow.classList.contains("hidden");
+  detailRow.classList.toggle("hidden", !isHidden);
+  if (summaryRow) summaryRow.setAttribute("aria-expanded", String(isHidden));
+}
+
+function renderAppLogInspector() {
+  const titleEl = document.getElementById("appLogSourceTitle");
+  const metaEl = document.getElementById("appLogSourceMeta");
+  const tbody = document.getElementById("appLogTableBody");
+  if (!tbody) return;
+
+  if (currentAppLogSource.type === "client" && typeof OBDAppLogger !== "undefined" && OBDAppLogger?.list) {
+    currentAppLogRows = OBDAppLogger.list();
+  }
+  const filtered = _getFilteredAppLogs();
+  if (titleEl) titleEl.innerText = currentAppLogSource.title || "Inspector de App Logs";
+  if (metaEl) metaEl.innerText = `${filtered.length} mostrados de ${currentAppLogRows.length} eventos registrados`;
+
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-slate-400">Sin logs para los filtros seleccionados.</td></tr>`;
+    return;
+  }
+
+  const levelBadge = {
+    error: "bg-red-500/20 text-red-300 border-red-500/30",
+    warn: "bg-amber-500/20 text-amber-300 border-amber-500/30",
+    info: "bg-sky-500/15 text-sky-300 border-sky-500/30",
+    debug: "bg-slate-800 text-slate-300 border-slate-700",
+  };
+
+  tbody.innerHTML = filtered.slice(-400).reverse().map((e, idx) => {
+    const tStr = (e.iso_time || "").slice(11, 23) || "--";
+    const lv = String(e.level || "info").toLowerCase();
+    const lvCls = levelBadge[lv] || levelBadge.info;
+    const durStr = e.duration_ms !== null && e.duration_ms !== undefined ? `${e.duration_ms} ms` : "--";
+    const dataPretty = e.data !== null && e.data !== undefined ? JSON.stringify(e.data, null, 2) : "";
+    return `
+      <tr id="appLogRow_${idx}" class="hover:bg-slate-900/60">
+        <td class="py-2 px-2 text-slate-400 whitespace-nowrap">${escapeHtml(tStr)}</td>
+        <td class="py-2 px-2 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded border text-[10px] font-bold ${lvCls}">${escapeHtml(lv.toUpperCase())}</span></td>
+        <td class="py-2 px-2 text-purple-300 whitespace-nowrap">${escapeHtml(e.layer || "js")}</td>
+        <td class="py-2 px-2 text-sky-300 whitespace-nowrap">${escapeHtml(e.scope || "")}<span class="text-slate-500">.</span><span class="text-white">${escapeHtml(e.event || "")}</span></td>
+        <td class="py-2 px-2 text-slate-200 max-w-[220px] sm:max-w-md truncate" title="${escapeHtml(e.message || "")}">
+          <button type="button" onclick="toggleAppLogRow(${idx})" aria-expanded="false" aria-controls="appLogDetail_${idx}" class="text-left w-full truncate hover:text-sky-300 focus:outline-none">
+            <span class="text-sky-400 mr-1">▸</span>${escapeHtml(e.message || "(sin mensaje)")}
+          </button>
+        </td>
+        <td class="py-2 px-2 text-right text-slate-400 whitespace-nowrap">${escapeHtml(durStr)}</td>
+      </tr>
+      <tr id="appLogDetail_${idx}" class="hidden bg-slate-900/70">
+        <td colspan="6" class="px-3 py-2.5 text-xs font-mono text-slate-200 break-all border-t border-slate-800/60">
+          <div class="text-[11px] text-slate-400 mb-1">${escapeHtml(e.iso_time || "")} • ${escapeHtml(e.layer || "js")} • ${escapeHtml(e.scope || "")}.${escapeHtml(e.event || "")}</div>
+          <div class="p-2 rounded-lg bg-slate-950 border border-slate-800 select-all whitespace-pre-wrap">${escapeHtml(e.message || "")}${dataPretty ? `\n${escapeHtml(dataPretty)}` : ""}</div>
+        </td>
+      </tr>`;
+  }).join("");
+}
+
+function loadClientAppLogs() {
+  const rows = typeof OBDAppLogger !== "undefined" && OBDAppLogger?.list ? OBDAppLogger.list() : [];
+  currentAppLogSource = { type: "client", sessionId: null, recordingId: null, title: "Buffer local de App Logs" };
+  currentAppLogRows = rows;
+  if (typeof switchMainTab === "function") switchMainTab("sessions");
+  if (typeof switchSubTab === "function") switchSubTab("sessions", "applogs");
+  renderAppLogInspector();
+}
+
+async function inspectSqliteAppLogs(sessionId) {
+  try {
+    const res = await apiFetchJson(`/api/sessions/${sessionId}/app-logs?limit=2000`);
+    if (!res.ok || !res.data?.ok) {
+      return showConnAlert(res.data?.error || `No se pudieron cargar App Logs de Sesión #${sessionId}.`, "error");
+    }
+    const logs = res.data.logs || res.data.app_logs || res.data.entries || [];
+    currentAppLogSource = { type: "sqlite", sessionId, recordingId: null, title: `App Logs Sesión SQLite #${sessionId}` };
+    currentAppLogRows = logs;
+    if (typeof switchMainTab === "function") switchMainTab("sessions");
+    if (typeof switchSubTab === "function") switchSubTab("sessions", "applogs");
+    renderAppLogInspector();
+  } catch (err) {
+    _sessLog("error", "inspect_sqlite_applogs_error", err?.message || String(err), { sessionId, error: err });
+    showConnAlert(`Error consultando App Logs: ${err?.message || err}`, "error");
+  }
+}
+
+async function inspectStoredAppLogs(id) {
+  const rec = await OBDStorage.getRecording(id);
+  if (!rec) return;
+  currentAppLogSource = {
+    type: "recording",
+    sessionId: null,
+    recordingId: id,
+    title: `App Logs Grabación (${rec.startedAt ? new Date(rec.startedAt).toLocaleString() : id})`,
+  };
+  currentAppLogRows = Array.isArray(rec.appLogs) ? rec.appLogs : [];
+  if (typeof switchMainTab === "function") switchMainTab("sessions");
+  if (typeof switchSubTab === "function") switchSubTab("sessions", "applogs");
+  renderAppLogInspector();
+}
+
+async function exportAppLogsJsonl() {
+  const rows = _getFilteredAppLogs();
+  if (!rows.length) return showConnAlert("No hay App Logs para exportar.", "info");
+  const jsonl = typeof OBDAppLogger !== "undefined" && OBDAppLogger?.exportJsonl
+    ? OBDAppLogger.exportJsonl(rows)
+    : rows.map((r) => JSON.stringify(r)).join("\n");
+  const filename = currentAppLogSource.type === "sqlite" && currentAppLogSource.sessionId
+    ? `obd2_applogs_session_${currentAppLogSource.sessionId}.jsonl`
+    : `obd2_applogs_${Date.now()}.jsonl`;
+  await shareOrDownloadFile(filename, jsonl, "application/x-ndjson", "OBD2 App Logs", "Traza de ejecución OBD2 Studio");
+}
+
+function clearClientAppLogs() {
+  if (typeof OBDAppLogger !== "undefined" && OBDAppLogger?.clear) {
+    OBDAppLogger.clear();
+  }
+  updateClientAppLogCount();
+  if (currentAppLogSource.type === "client") {
+    currentAppLogRows = [];
+    renderAppLogInspector();
+  }
 }
 
 async function _activateReplayTransport(transport, res) {
@@ -482,20 +652,51 @@ async function exportRawBusCsv() {
   await shareOrDownloadFile(filename, csv, "text/csv", "Raw Bus CSV", "Exportación de tramas OBD2 Studio");
 }
 
-function _syncActiveRecordingRawRows() {
+function _appLogEntryKey(e) {
+  if (e && e.id !== undefined && e.id !== null && String(e.id).trim() !== "") {
+    return `id:${e.layer || "js"}|${e.id}`;
+  }
+  return `sig:${e?.iso_time || ""}|${e?.layer || ""}|${e?.scope || ""}|${e?.event || ""}|${e?.message || ""}`;
+}
+
+function _syncActiveRecordingBuffers() {
   if (!activeRecording) return;
   if (!Array.isArray(activeRecording.rawRows)) activeRecording.rawRows = [];
-  const all = OBDTransports?.rawBusBuffer?.list() || [];
+  if (!Array.isArray(activeRecording.appLogs)) activeRecording.appLogs = [];
+
+  const allRaw = OBDTransports?.rawBusBuffer?.list() || [];
   const startIso = activeRecording.startedAt || "";
-  const seen = new Set(activeRecording.rawRows.map((r) => `${r.iso_time || ""}|${r.cmd || ""}|${r.raw || ""}`));
-  for (const entry of all) {
+  const seenRaw = new Set(activeRecording.rawRows.map((r) => `${r.iso_time || ""}|${r.cmd || ""}|${r.raw || ""}`));
+  for (const entry of allRaw) {
     if (startIso && entry.iso_time && entry.iso_time < startIso) continue;
     const key = `${entry.iso_time || ""}|${entry.cmd || ""}|${entry.raw || ""}`;
-    if (!seen.has(key)) {
-      seen.add(key);
+    if (!seenRaw.has(key)) {
+      seenRaw.add(key);
       activeRecording.rawRows.push(entry);
     }
   }
+
+  if (typeof OBDAppLogger !== "undefined" && OBDAppLogger?.list) {
+    let seenApp = _recordingSeenAppKeys.get(activeRecording);
+    if (!seenApp) {
+      seenApp = new Set(activeRecording.appLogs.map(_appLogEntryKey));
+      _recordingSeenAppKeys.set(activeRecording, seenApp);
+    }
+    const startedMs = startIso ? Date.parse(startIso) : NaN;
+    const preWindowIso = !Number.isNaN(startedMs) ? new Date(startedMs - 60000).toISOString() : "";
+    for (const entry of OBDAppLogger.list()) {
+      if (preWindowIso && entry.iso_time && entry.iso_time < preWindowIso) continue;
+      const key = _appLogEntryKey(entry);
+      if (!seenApp.has(key)) {
+        seenApp.add(key);
+        activeRecording.appLogs.push(entry);
+      }
+    }
+  }
+}
+
+function _syncActiveRecordingRawRows() {
+  _syncActiveRecordingBuffers();
 }
 
 async function startCsvLogging() {
@@ -513,8 +714,19 @@ async function startCsvLogging() {
     vin: vehicleInfo?.vin || "--",
     rows: [],
     rawRows: [],
+    appLogs: [],
   };
-  await OBDStorage.saveRecording(activeRecording);
+  _sessLog("info", "recording_started", `Started session recording ${activeRecording.id}`, {
+    recordingId: activeRecording.id,
+    transport: transportType,
+    vin: activeRecording.vin,
+  });
+  _syncActiveRecordingBuffers();
+  try {
+    await OBDStorage.saveRecording(activeRecording);
+  } catch (err) {
+    _sessLog("error", "storage_save_error", err?.message || String(err), { recordingId: activeRecording.id, phase: "start", error: err });
+  }
   if (dot) dot.className = "w-2 h-2 rounded-full bg-red-500 pulse-dot";
   if (lbl) lbl.innerText = "Detener";
   document.getElementById("btnLog")?.classList.add("text-red-300", "bg-red-500/10");
@@ -536,9 +748,21 @@ async function stopCsvLogging() {
   document.getElementById("btnLog")?.classList.remove("text-red-300", "bg-red-500/10");
   pill?.classList.add("hidden");
   if (activeRecording) {
-    _syncActiveRecordingRawRows();
+    if (typeof drainNativeLogsToAppLogger === "function") {
+      await drainNativeLogsToAppLogger("recording_stop");
+    }
+    _sessLog("info", "recording_stopped", `Stopped session recording ${activeRecording.id}`, {
+      recordingId: activeRecording.id,
+      rowsCount: activeRecording.rows?.length || 0,
+      rawCount: activeRecording.rawRows?.length || 0,
+    });
+    _syncActiveRecordingBuffers();
     activeRecording.endedAt = new Date().toISOString();
-    await OBDStorage.saveRecording(activeRecording);
+    try {
+      await OBDStorage.saveRecording(activeRecording);
+    } catch (err) {
+      _sessLog("error", "storage_save_error", err?.message || String(err), { recordingId: activeRecording.id, phase: "stop", error: err });
+    }
     const total = activeRecording.rows.length;
     activeRecording = null;
     if (typeof syncNativeKeepAliveSession === "function") syncNativeKeepAliveSession("update");
@@ -574,12 +798,14 @@ function captureCsvRow() {
     }
   });
   activeRecording.rows.push(row);
-  _syncActiveRecordingRawRows();
+  _syncActiveRecordingBuffers();
   const n = activeRecording.rows.length;
   const cnt = document.getElementById("recLiveCount");
   if (cnt) cnt.innerText = String(n);
   if (n % 5 === 0) {
-    OBDStorage.saveRecording(activeRecording);
+    Promise.resolve(OBDStorage.saveRecording(activeRecording)).catch((err) => {
+      _sessLog("error", "storage_save_error", err?.message || String(err), { recordingId: activeRecording?.id, phase: "periodic", error: err });
+    });
     if (typeof syncNativeKeepAliveSession === "function") syncNativeKeepAliveSession("update");
   }
 }
@@ -615,6 +841,7 @@ async function refreshStoredRecordingsList() {
     const recNum = list.length - idx;
     const rows = rec.rows || [];
     const rawCount = rec.rawRows?.length || 0;
+    const appLogCount = rec.appLogs?.length || 0;
     const dt = rec.startedAt ? new Date(rec.startedAt).toLocaleString() : rec.id;
     const isCurrent = activeRecording && activeRecording.id === rec.id;
     const maxCool = rows.reduce((m, r) => (typeof r["0105"] === "number" && r["0105"] > m ? r["0105"] : m), -99);
@@ -629,13 +856,15 @@ async function refreshStoredRecordingsList() {
             <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-sky-300">${escapeHtml((rec.transport || "obd").toUpperCase())}</span>
           </div>
           <div class="text-xs text-slate-400 font-mono mt-1">
-            Muestras: <strong class="text-white">${rows.length}</strong> • Raw: <strong class="text-white">${rawCount}</strong> • VIN: ${escapeHtml(rec.vin || "--")} • Máx ECT: ${maxCool > -99 ? maxCool + "°C" : "--"} • Máx RPM: ${maxRpm || "--"}
+            Muestras: <strong class="text-white">${rows.length}</strong> • Raw: <strong class="text-white">${rawCount}</strong> • App logs: <strong class="text-white">${appLogCount}</strong> • VIN: ${escapeHtml(rec.vin || "--")} • Máx ECT: ${maxCool > -99 ? maxCool + "°C" : "--"} • Máx RPM: ${maxRpm || "--"}
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
           <button onclick="viewStoredRecording('${escapeHtml(rec.id)}')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">👁️ Ver gráfica</button>
           <button onclick="downloadStoredCsv('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">⬇️ Descargar procesado</button>
           <button onclick="downloadStoredRaw('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">⬇️ Descargar raw</button>
+          <button onclick="inspectStoredAppLogs('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30">📋 App Log</button>
+          <button onclick="downloadStoredAppLog('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/30">⬇ App Log</button>
           <button onclick="uploadStoredRecordingToCloud('${escapeHtml(rec.id)}', this)" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30">☁️ Subir a la nube</button>
           <button onclick="deleteStoredRecording('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30" aria-label="Eliminar grabación">🗑️</button>
         </div>
@@ -693,6 +922,43 @@ async function downloadStoredRaw(id) {
   await shareOrDownloadFile(`obd2_raw_${stamp}.jsonl`, jsonl, "application/x-ndjson", "Tramas Raw OBD2", `VIN: ${rec.vin || "--"}`);
 }
 
+async function downloadStoredAppLog(id) {
+  const rec = await OBDStorage.getRecording(id);
+  const appLogs = rec?.appLogs || [];
+  if (!appLogs.length) return showConnAlert("Esta grabación no tiene App Logs registrados.", "info");
+  const stamp = (rec.startedAt || id).replace(/[:.]/g, "-").slice(0, 19);
+  const jsonl = appLogs.map((r) => JSON.stringify(r)).join("\n");
+  await shareOrDownloadFile(`obd2_applogs_${stamp}.jsonl`, jsonl, "application/x-ndjson", "OBD2 App Logs", `VIN: ${rec.vin || "--"}`);
+}
+
+async function _uploadAppLogsBatched(sessionId, appLogs) {
+  if (!sessionId || !Array.isArray(appLogs) || !appLogs.length) return { uploaded: 0, unsupported: false };
+  const BATCH_SIZE = 500;
+  let uploaded = 0;
+  for (let i = 0; i < appLogs.length; i += BATCH_SIZE) {
+    const batch = appLogs.slice(i, i + BATCH_SIZE);
+    try {
+      const resp = await apiFetchJson(`/api/sessions/${sessionId}/app-logs`, {
+        method: "POST",
+        body: JSON.stringify({ logs: batch }),
+      });
+      if (!resp.ok) {
+        if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
+          _sessLog("warn", "upload_app_logs_unsupported", `Server does not support /app-logs (HTTP ${resp.status})`, { sessionId, status: resp.status });
+          return { uploaded, unsupported: true };
+        }
+        _sessLog("warn", "upload_app_logs_batch_failed", resp.data?.error || `HTTP ${resp.status}`, { sessionId, batchIndex: i / BATCH_SIZE, status: resp.status });
+        break;
+      }
+      uploaded += batch.length;
+    } catch (err) {
+      _sessLog("warn", "upload_app_logs_error", err?.message || String(err), { sessionId, error: err });
+      break;
+    }
+  }
+  return { uploaded, unsupported: false };
+}
+
 async function uploadStoredRecordingToCloud(id, btnEl = null) {
   if (_activeCloudUploads.has(id)) return;
   const rec = await OBDStorage.getRecording(id);
@@ -720,11 +986,15 @@ async function uploadStoredRecordingToCloud(id, btnEl = null) {
         }
       },
     });
+    const appLogs = Array.isArray(rec.appLogs) ? rec.appLogs : [];
+    const logUploadRes = await _uploadAppLogsBatched(res.session_id, appLogs);
     OBDCore.ProfileStore.backendAvailable = true;
     updateBackendBadge();
     await refreshSqliteSessions();
-    showConnAlert(`Grabación subida a la nube como Sesión #${res.session_id} (${res.imported_count} tramas).`, "success");
+    const extraLogMsg = logUploadRes.uploaded > 0 ? ` y ${logUploadRes.uploaded} app logs` : "";
+    showConnAlert(`Grabación subida a la nube como Sesión #${res.session_id} (${res.imported_count} tramas${extraLogMsg}).`, "success");
   } catch (e) {
+    _sessLog("error", "upload_recording_error", e?.message || String(e), { recordingId: id, error: e });
     showConnAlert(`Error subiendo a la nube: ${e.message}`, "error");
   } finally {
     _activeCloudUploads.delete(id);
@@ -738,8 +1008,9 @@ async function uploadStoredRecordingToCloud(id, btnEl = null) {
 async function downloadStoredJson(id) {
   const rec = await OBDStorage.getRecording(id);
   if (!rec) return;
+  const payload = { ...rec, appLogs: Array.isArray(rec.appLogs) ? rec.appLogs : [] };
   const stamp = (rec.startedAt || id).replace(/[:.]/g, "-").slice(0, 19);
-  await shareOrDownloadFile(`obd2_log_${stamp}.json`, JSON.stringify(rec, null, 2), "application/json", "Grabación OBD2 JSON", `VIN: ${rec.vin || "--"}`);
+  await shareOrDownloadFile(`obd2_log_${stamp}.json`, JSON.stringify(payload, null, 2), "application/json", "Grabación OBD2 JSON", `VIN: ${rec.vin || "--"}`);
 }
 
 function downloadActiveRecordingCsv() { if (viewedRecording) downloadStoredCsv(viewedRecording.id); }

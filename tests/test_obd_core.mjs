@@ -510,6 +510,7 @@ function loadAppRuntimeSandbox(overrides = {}) {
     },
     fetch: async () => ({ ok: false, json: async () => ({}) }),
     OBDCore: loadOBDCore(),
+    OBDAppLogger: overrides.OBDAppLogger || null,
     OBDStorage: {
       saveRecording: async () => {},
       listRecordings: async () => [],
@@ -862,4 +863,298 @@ test("uploadStoredRecordingToCloud chunks large recordings below 2 MiB and clean
     /Error simulado en lote 2/
   );
   assert.ok(cleanupReqs.some((r) => r.method === "DELETE" && r.url.endsWith("/api/sessions/88")));
+});
+
+function loadAppLogger(extraSandbox = {}) {
+  const code = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "app-logger.js"), "utf8");
+  const listeners = new Map();
+  const sandbox = {
+    window: null,
+    console,
+    performance,
+    Date,
+    Math,
+    JSON,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Map,
+    Set,
+    WeakSet,
+    RegExp,
+    Error,
+    addEventListener: extraSandbox.omitAddEventListener
+      ? undefined
+      : (type, fn) => {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+    ...extraSandbox,
+  };
+  if (extraSandbox.omitAddEventListener) delete sandbox.addEventListener;
+  sandbox.window = sandbox;
+  vm.runInNewContext(code, sandbox, { filename: "app-logger.js" });
+  return { OBDAppLogger: sandbox.OBDAppLogger, listeners, sandbox };
+}
+
+test("OBDAppLogger enforces ring buffer, logOnce rate-limit, span timing, ingestExternal dedup, and safe sanitization", () => {
+  const { OBDAppLogger, listeners } = loadAppLogger();
+  assert.ok(OBDAppLogger, "window.OBDAppLogger should be defined");
+
+  // Ring buffer eviction
+  const ring = OBDAppLogger.createLogger(3);
+  for (let i = 1; i <= 5; i++) {
+    ring.info("test", `ev_${i}`, `msg ${i}`, { idx: i });
+  }
+  const items = ring.list();
+  assert.equal(items.length, 3);
+  assert.deepEqual(Array.from(items.map((x) => x.event)), ["ev_3", "ev_4", "ev_5"]);
+  for (const it of items) {
+    assert.ok(it.id);
+    assert.equal(typeof it.ts, "number");
+    assert.ok(/^\d{4}-\d{2}-\d{2}T/.test(it.iso_time));
+    assert.equal(it.level, "info");
+    assert.equal(it.layer, "js");
+    assert.equal(it.scope, "test");
+  }
+
+  // logOnce rate-limiting
+  const a1 = ring.logOnce("tight_key", "warn", "decode", "bad_bytes", "first", { pid: "0105" }, 60000);
+  const a2 = ring.logOnce("tight_key", "warn", "decode", "bad_bytes", "second", { pid: "0105" }, 60000);
+  const a3 = ring.logOnce("other_key", "warn", "decode", "bad_bytes", "third", { pid: "010C" }, 60000);
+  assert.ok(a1 !== null);
+  assert.equal(a2, null);
+  assert.ok(a3 !== null);
+
+  // Span end & fail (once-only guard)
+  const spOk = ring.span("connections", "connect_mode", "Connecting", { mode: "wifi" });
+  const endEntry = spOk.end("Connected", { host: "192.168.0.10" });
+  const dupEnd = spOk.end("Ignored");
+  assert.equal(endEntry.level, "info");
+  assert.equal(endEntry.event, "connect_mode");
+  assert.equal(typeof endEntry.duration_ms, "number");
+  assert.ok(endEntry.duration_ms >= 0);
+  assert.equal(endEntry.data.host, "192.168.0.10");
+  assert.equal(dupEnd, null);
+
+  const spFail = ring.span("connections", "connect_mode", "Connecting", { mode: "ble" });
+  const failEntry = spFail.fail(new Error("GATT timeout"), { address: "AA:BB" });
+  assert.equal(failEntry.level, "error");
+  assert.equal(failEntry.event, "connect_mode_error");
+  assert.equal(typeof failEntry.duration_ms, "number");
+  assert.match(failEntry.message, /GATT timeout/);
+
+  // Cyclic & large payload sanitization
+  const cyclic = { ok: true, big: "X".repeat(3500) };
+  cyclic.self = cyclic;
+  const sanEntry = ring.info("san", "payload", "Testing", cyclic);
+  assert.equal(sanEntry.data.self, "[Circular]");
+  assert.ok(sanEntry.data.big.length <= 2048);
+
+  // ingestExternal dedup + exportJsonl + list filter
+  const buf = OBDAppLogger.createLogger(50);
+  const ext1 = [
+    { id: "nat_1", iso_time: "2026-12-15T01:00:00.000Z", level: "info", scope: "ElmTcp", event: "tcp_connect", message: "Connected" },
+    { id: "nat_1", iso_time: "2026-12-15T01:00:00.000Z", level: "info", scope: "ElmTcp", event: "tcp_connect", message: "Connected" },
+    { iso_time: "2026-12-15T01:00:01.000Z", level: "error", scope: "ElmBluetooth", event: "gatt_err", message: "Disconnected" },
+  ];
+  const added1 = buf.ingestExternal(ext1, "android");
+  const added2 = buf.ingestExternal([
+    { id: "nat_1", iso_time: "2026-12-15T01:00:00.000Z", level: "info", scope: "ElmTcp", event: "tcp_connect", message: "Connected" },
+    { iso_time: "2026-12-15T01:00:01.000Z", level: "error", scope: "ElmBluetooth", event: "gatt_err", message: "Disconnected" },
+    { id: "nat_2", iso_time: "2026-12-15T01:00:02.000Z", level: "warn", scope: "KeepAlive", event: "tick", message: "Slow" },
+  ], "android");
+  assert.equal(added1, 2);
+  assert.equal(added2, 1);
+  assert.equal(buf.list({ layer: "android", level: "error" }).length, 1);
+
+  const jsonl = buf.exportJsonl();
+  const parsedLines = jsonl.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(parsedLines.length, 3);
+
+  // Global window error & unhandledrejection hooks installed without swallowing
+  assert.equal(listeners.get("error")?.length, 1);
+  assert.equal(listeners.get("unhandledrejection")?.length, 1);
+  let prevented = false;
+  listeners.get("error")[0]({
+    message: "ReferenceError: foo",
+    filename: "app.js",
+    lineno: 42,
+    colno: 7,
+    preventDefault() { prevented = true; },
+  });
+  listeners.get("unhandledrejection")[0]({
+    reason: new Error("Async boom"),
+    preventDefault() { prevented = true; },
+  });
+  assert.equal(prevented, false);
+  const runtimeErrors = OBDAppLogger.list({ scope: "runtime", level: "error" });
+  assert.equal(runtimeErrors.length, 2);
+  assert.equal(runtimeErrors[0].event, "window_error");
+  assert.equal(runtimeErrors[1].event, "unhandled_rejection");
+});
+
+test("OBDCore.setTraceHook receives parseElmFrames errors/NRCs/malformed chunks and decodeSignal failures", () => {
+  const core = loadOBDCore();
+  const events = [];
+  core.setTraceHook((ev) => events.push(ev));
+
+  core.parseElmFrames("7E8 03 7F 22 31\nNO DATA\n7E8 25 AA BB CC");
+  assert.ok(events.some((e) => e.event === "elm_error_marker"));
+  assert.ok(events.some((e) => e.event === "uds_negative_response"));
+  assert.ok(events.some((e) => e.event === "isotp_malformed"));
+
+  core.decodeSignal(null, ["01"]);
+  core.decodeSignal({ signal_key: "TEST_SHORT", min_bytes: 4, bix: 0, bit_len: 8 }, ["01"]);
+  assert.ok(events.some((e) => e.event === "decode_signal_missing_def"));
+  assert.ok(events.some((e) => e.event === "decode_signal_short_bytes" && e.data?.signal_key === "TEST_SHORT"));
+
+  core.setTraceHook(null);
+});
+
+test("Session recording attaches appLogs, drains native logs, logs poll errors, and uploads appLogs in batches", async () => {
+  const { OBDAppLogger } = loadAppLogger({ omitAddEventListener: true });
+  let nativeListener = null;
+  let pollShouldFail = false;
+  const requests = [];
+
+  const mockElmTcp = {
+    async connect(opts) {
+      return { ok: true, host: opts.host, port: opts.port };
+    },
+    async sendCommand(opts) {
+      if (opts.cmd === "ATI") return { ok: true, raw: "ELM327 v2.3" };
+      if (opts.cmd === "0105") return { ok: true, raw: "7E8 03 41 05 7B" };
+      return { ok: true, raw: "OK" };
+    },
+    async disconnect() {
+      return { ok: true };
+    },
+  };
+
+  const mockKeepAlive = {
+    async startSession() { return { ok: true }; },
+    async updateSession() { return { ok: true }; },
+    async stopSession() { return { ok: true }; },
+    async getNativeLogs() {
+      return {
+        ok: true,
+        logs: [
+          { id: "ka_1", iso_time: new Date().toISOString(), level: "info", scope: "ObdKeepAlive", event: "service_started", message: "Foreground active" },
+        ],
+      };
+    },
+    addListener(eventName, fn) {
+      if (eventName === "nativeLog") nativeListener = fn;
+      return { remove() {} };
+    },
+  };
+
+  const { sandbox, getState } = loadAppRuntimeSandbox({
+    OBDAppLogger,
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: {
+        ElmTcp: mockElmTcp,
+        ObdKeepAlive: mockKeepAlive,
+      },
+    },
+  });
+
+  try {
+    sandbox.OBDCore.setTraceHook((ev) => OBDAppLogger.log(ev.level, ev.scope, ev.event, ev.message, ev.data));
+    getState().AppSettings.load();
+
+    await sandbox.connectMode("wifi", { host: "192.168.0.10", port: 35000 });
+    assert.ok(OBDAppLogger.list({ layer: "android" }).some((e) => e.id === "ka_1"));
+    assert.ok(OBDAppLogger.list({ scope: "connections", event: "connect_mode" }).length >= 1);
+
+    if (nativeListener) {
+      nativeListener({ id: "ka_live_2", iso_time: new Date().toISOString(), level: "warn", scope: "ElmTcp", event: "socket_retry", message: "Retrying" });
+    }
+
+    await sandbox.startCsvLogging();
+    await sandbox.runPollTick();
+
+    const savedPollIds = sandbox.OBDTransports.CapacitorTcpTransport.prototype.pollIds;
+    sandbox.OBDTransports.CapacitorTcpTransport.prototype.pollIds = async () => {
+      if (pollShouldFail) throw new Error("Simulated poll failure");
+    };
+    pollShouldFail = true;
+    await sandbox.runPollTick();
+    sandbox.OBDTransports.CapacitorTcpTransport.prototype.pollIds = savedPollIds;
+    assert.ok(OBDAppLogger.list({ scope: "connections", event: "poll_tick_error", level: "error" }).length >= 1);
+
+    const savedRecs = new Map();
+    sandbox.OBDStorage.saveRecording = async (rec) => { savedRecs.set(rec.id, JSON.parse(JSON.stringify(rec))); };
+    sandbox.OBDStorage.getRecording = async (id) => savedRecs.get(id) || null;
+
+    await sandbox.stopCsvLogging();
+    const [savedRec] = Array.from(savedRecs.values());
+    assert.ok(savedRec);
+    assert.ok(Array.isArray(savedRec.appLogs) && savedRec.appLogs.length >= 3);
+    assert.ok(savedRec.appLogs.some((e) => e.id === "ka_1"));
+    assert.ok(savedRec.appLogs.some((e) => e.event === "recording_started"));
+    assert.ok(savedRec.appLogs.some((e) => e.event === "recording_stopped"));
+
+    const bigAppLogs = Array.from({ length: 620 }, (_, i) => ({
+      id: `app_${i}`,
+      ts: 1760000000 + i,
+      iso_time: "2026-12-15T01:00:00.000Z",
+      level: "info",
+      layer: "js",
+      scope: "test",
+      event: "tick",
+      message: `msg ${i}`,
+      duration_ms: null,
+      data: null,
+    }));
+    savedRecs.set("rec_logs_batch", {
+      id: "rec_logs_batch",
+      startedAt: "2026-12-15T01:00:00.000Z",
+      vin: "KPA2022MUSSOD2201",
+      rawRows: [{ ts: 1760000000, iso_time: "2026-12-15T01:00:00.000Z", cmd: "0105", raw: "7E8 03 41 05 7B" }],
+      appLogs: bigAppLogs,
+    });
+    sandbox.location = { protocol: "https:", hostname: "obd2.cognifycl.online", origin: "https://obd2.cognifycl.online" };
+    sandbox.updateBackendBadge = () => {};
+    sandbox.fetch = async (url, opts = {}) => {
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      requests.push({ url, method: opts.method || "GET", body });
+      if (url.endsWith("/api/sessions/import-jsonl")) {
+        return { ok: true, status: 201, json: async () => ({ ok: true, session_id: 99, imported_count: 1, total_imported_count: 1 }) };
+      }
+      if (url.endsWith("/api/sessions/99/app-logs")) {
+        return { ok: true, status: 201, json: async () => ({ ok: true, inserted: body?.logs?.length || 0 }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, sessions: [] }) };
+    };
+
+    await sandbox.uploadStoredRecordingToCloud("rec_logs_batch");
+    const appLogPosts = requests.filter((r) => r.url.endsWith("/api/sessions/99/app-logs"));
+    assert.equal(appLogPosts.length, 2);
+    assert.equal(appLogPosts[0].body.logs.length, 500);
+    assert.equal(appLogPosts[1].body.logs.length, 120);
+
+    // Older server returning 404 on /app-logs must not fail raw upload
+    const alerts404 = [];
+    sandbox.showConnAlert = (msg, type) => alerts404.push([msg, type]);
+    sandbox.fetch = async (url) => {
+      if (url.endsWith("/api/sessions/import-jsonl")) {
+        return { ok: true, status: 201, json: async () => ({ ok: true, session_id: 100, imported_count: 1, total_imported_count: 1 }) };
+      }
+      if (url.endsWith("/api/sessions/100/app-logs")) {
+        return { ok: false, status: 404, json: async () => ({ ok: false, error: "Not found" }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, sessions: [] }) };
+    };
+    await sandbox.uploadStoredRecordingToCloud("rec_logs_batch");
+    assert.ok(alerts404.some(([m, t]) => t === "success" && m.includes("Sesión #100")));
+
+    await sandbox.disconnectOBD(true);
+  } finally {
+    sandbox.stopPolling();
+  }
 });

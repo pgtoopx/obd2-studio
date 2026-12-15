@@ -2,6 +2,48 @@
  * OBD2 Studio — Connections Manager, Transports, Bridge, APK Updates & Polling Loop
  */
 
+const _nativeLogSubscriptions = new Set();
+let _pollTickCounter = 0;
+
+function _connLog(level, event, message, data = null, meta = {}) {
+  try {
+    if (typeof OBDAppLogger !== "undefined" && OBDAppLogger && typeof OBDAppLogger.log === "function") {
+      return OBDAppLogger.log(level, "connections", event, message, data, { layer: "js", ...meta });
+    }
+  } catch (_) {}
+  return null;
+}
+
+function _connSpan(event, message, data = null, meta = {}) {
+  try {
+    if (typeof OBDAppLogger !== "undefined" && OBDAppLogger && typeof OBDAppLogger.span === "function") {
+      return OBDAppLogger.span("connections", event, message, data, { layer: "js", ...meta });
+    }
+  } catch (_) {}
+  return null;
+}
+
+async function drainNativeLogsToAppLogger(reason = "manual") {
+  try {
+    const logger = typeof OBDAppLogger !== "undefined" ? OBDAppLogger : null;
+    const plugin = window.Capacitor?.Plugins?.ObdKeepAlive;
+    if (!logger || typeof logger.ingestExternal !== "function" || !plugin || typeof plugin.getNativeLogs !== "function") {
+      return 0;
+    }
+    const res = await plugin.getNativeLogs();
+    const list = Array.isArray(res) ? res : (Array.isArray(res?.logs) ? res.logs : []);
+    if (!list.length) return 0;
+    const added = logger.ingestExternal(list, "android");
+    if (added > 0) {
+      logger.debug("connections", "native_logs_drained", `Drained ${added} native log(s) (${reason})`, { reason, added, fetched: list.length });
+    }
+    return added;
+  } catch (err) {
+    _connLog("warn", "native_logs_drain_error", err?.message || String(err), { reason, error: err });
+    return 0;
+  }
+}
+
 async function loadSavedConnections() {
   if (OBDCore.ProfileStore.backendAvailable) {
     try {
@@ -742,6 +784,15 @@ async function connectMode(mode, savedConn = null) {
     }
   });
 
+  const span = _connSpan("connect_mode", `Connecting (${mode})`, {
+    mode,
+    savedConnId: savedConn?.id || null,
+  }, { logStart: true });
+  const failConn = (msg, type = "error") => {
+    span?.fail(msg, { mode });
+    return showConnAlert(msg, type);
+  };
+
   try {
     await disconnectOBD(true);
     showConnAlert(`Iniciando conexión (${mode.toUpperCase()})...`, "info");
@@ -759,7 +810,7 @@ async function connectMode(mode, savedConn = null) {
           targetDev = selectedNativeBtDevice || found[0] || null;
         }
         if (!targetDev) {
-          return showConnAlert("No se encontró ningún adaptador Bluetooth. Enciende el Bluetooth y verifica que el adaptador esté conectado.", "error");
+          return failConn("No se encontró ningún adaptador Bluetooth. Enciende el Bluetooth y verifica que el adaptador esté conectado.", "error");
         }
         const btConnectOpts = {
           address: targetDev.address,
@@ -771,14 +822,14 @@ async function connectMode(mode, savedConn = null) {
         };
         const t = new OBDTransports.CapacitorBluetoothTransport();
         const res = await t.connect(btConnectOpts);
-        if (!res.ok) return showConnAlert(res.message, "error");
+        if (!res.ok) return failConn(res.message, "error");
         activeTransport = t;
         transportType = "ble";
         reconnectSpec = { mode: "ble", driver: "capacitor_bt", options: btConnectOpts };
         showConnAlert(res.message, "success");
       } else {
         if (window.OBDTransports?.isCapacitorNative?.() && !navigator.bluetooth) {
-          return showConnAlert("El plugin Bluetooth nativo no está disponible en esta compilación del APK. Usa TCP Wi-Fi Nativo.", "info");
+          return failConn("El plugin Bluetooth nativo no está disponible en esta compilación del APK. Usa TCP Wi-Fi Nativo.", "info");
         }
         const t = new OBDTransports.WebBluetoothTransport();
         const res = await t.connect({
@@ -787,7 +838,7 @@ async function connectMode(mode, savedConn = null) {
           notifyUuid: document.getElementById("inpBleNotifyUuid")?.value?.trim() || "",
           writeUuid: document.getElementById("inpBleWriteUuid")?.value?.trim() || "",
         });
-        if (!res.ok) return showConnAlert(res.message, "error");
+        if (!res.ok) return failConn(res.message, "error");
         activeTransport = t;
         transportType = "ble";
         showConnAlert(res.message, "success");
@@ -796,7 +847,7 @@ async function connectMode(mode, savedConn = null) {
       const baud = document.getElementById("inpBaud")?.value || 38400;
       const t = new OBDTransports.WebSerialTransport();
       const res = await t.connect(baud);
-      if (!res.ok) return showConnAlert(res.message, "error");
+      if (!res.ok) return failConn(res.message, "error");
       activeTransport = t;
       transportType = "serial";
       showConnAlert(res.message, "success");
@@ -813,7 +864,7 @@ async function connectMode(mode, savedConn = null) {
         };
         const t = new OBDTransports.CapacitorTcpTransport();
         const res = await t.connect(tcpOpts);
-        if (!res.ok) return showConnAlert(res.message, "error");
+        if (!res.ok) return failConn(res.message, "error");
         activeTransport = t;
         transportType = "wifi";
         reconnectSpec = { mode: "wifi", driver: "capacitor_tcp", options: tcpOpts };
@@ -833,7 +884,7 @@ async function connectMode(mode, savedConn = null) {
         });
         if (!res.ok) {
           toggleBridgeHelp(true);
-          return showConnAlert(res.message, "error");
+          return failConn(res.message, "error");
         }
         toggleBridgeHelp(false);
         activeTransport = t;
@@ -853,6 +904,7 @@ async function connectMode(mode, savedConn = null) {
     isReconnecting = false;
     registerKeepAliveListeners();
     await syncNativeKeepAliveSession("start");
+    await drainNativeLogsToAppLogger("connect");
     resetMinMax();
     prevDpfState = null;
     updateConnectionHeader();
@@ -872,7 +924,17 @@ async function connectMode(mode, savedConn = null) {
     if (AppSettings.get("autoRecordOnConnect") && !isRecordingCsv && typeof startCsvLogging === "function") {
       await startCsvLogging();
     }
+    span?.end(`Connected via ${transportType}`, {
+      mode,
+      transportType,
+      adapterVersion: activeTransport?.adapterVersion || null,
+      protocol: activeTransport?.protocol || null,
+      vin: vehicleInfo?.vin || null,
+    });
     startPolling();
+  } catch (err) {
+    span?.fail(err, { mode });
+    throw err;
   } finally {
     savedBtnStates.forEach(({ btn, html, disabled }) => {
       btn.disabled = disabled;
@@ -884,6 +946,10 @@ async function connectMode(mode, savedConn = null) {
 }
 
 async function disconnectOBD(silent = false) {
+  const prevMode = transportType;
+  if (prevMode !== "disconnected") {
+    _connLog("info", "disconnect", `Disconnecting (${prevMode})`, { silent, prevMode });
+  }
   connectionEpoch += 1;
   stopPolling();
   lastConnectContext = null;
@@ -895,7 +961,14 @@ async function disconnectOBD(silent = false) {
   prevDpfState = null;
   await syncNativeKeepAliveSession("stop");
   if (transportToClose) {
-    await transportToClose.disconnect();
+    try {
+      await transportToClose.disconnect();
+    } catch (err) {
+      _connLog("warn", "disconnect_transport_error", err?.message || String(err), { prevMode, error: err });
+    }
+  }
+  if (prevMode !== "disconnected" && window.OBDTransports?.isCapacitorNative?.()) {
+    await drainNativeLogsToAppLogger("disconnect");
   }
   document.getElementById("vehicleInfoBar")?.classList.add("hidden");
   document.getElementById("replayStatusBanner")?.classList.add("hidden");
@@ -1021,7 +1094,29 @@ function _shouldKeepAliveSession(mode) {
   return mode === "wifi" || mode === "ble" || mode === "serial";
 }
 
+function _subscribeNativePluginLogs(pluginName) {
+  if (_nativeLogSubscriptions.has(pluginName)) return;
+  const plugin = window.Capacitor?.Plugins?.[pluginName];
+  if (!plugin || typeof plugin.addListener !== "function") return;
+  _nativeLogSubscriptions.add(pluginName);
+  try {
+    plugin.addListener("nativeLog", (payload) => {
+      try {
+        const logger = typeof OBDAppLogger !== "undefined" ? OBDAppLogger : null;
+        if (!logger || typeof logger.ingestExternal !== "function" || !payload) return;
+        const list = Array.isArray(payload) ? payload : (Array.isArray(payload.logs) ? payload.logs : [payload]);
+        logger.ingestExternal(list, payload?.layer || "android");
+      } catch (_) {}
+    });
+  } catch (err) {
+    _connLog("warn", "native_listener_error", `Failed subscribing nativeLog on ${pluginName}`, { pluginName, error: err });
+  }
+}
+
 function registerKeepAliveListeners() {
+  for (const pname of ["ObdKeepAlive", "ElmTcp", "ElmBluetooth"]) {
+    _subscribeNativePluginLogs(pname);
+  }
   if (keepAliveListenersRegistered) return;
   const plugin = typeof _getKeepAlivePlugin === "function" ? _getKeepAlivePlugin() : null;
   if (!plugin || typeof plugin.addListener !== "function") return;
@@ -1039,6 +1134,7 @@ function registerKeepAliveListeners() {
 
   plugin.addListener("appStateChange", (state) => {
     const active = Boolean(state?.isActive);
+    _connLog("info", "app_state_change", `App visibility state: ${active ? "active" : "background"}`, { isActive: active });
     if (!active) {
       if (isRecordingCsv && activeRecording) {
         OBDStorage.saveRecording(activeRecording);
@@ -1047,6 +1143,7 @@ function registerKeepAliveListeners() {
       return;
     }
     syncScreenWakeLock();
+    drainNativeLogsToAppLogger("resume");
     if (lastConnectContext && (!activeTransport || activeTransport.mode === "disconnected") && !isReconnecting) {
       attemptAutoReconnect();
     } else if (activeTransport && transportType !== "disconnected" && !isPolling) {
@@ -1113,10 +1210,13 @@ async function attemptAutoReconnect(maxAttempts = 4) {
   if (isReconnecting || !lastConnectContext) return false;
   const ctx = lastConnectContext;
   isReconnecting = true;
+  _connLog("warn", "reconnect_start", `Starting auto-reconnect (${ctx.driver})`, { driver: ctx.driver, mode: ctx.mode, maxAttempts });
   if (isRecordingCsv && activeRecording) {
     try {
       await OBDStorage.saveRecording(activeRecording);
-    } catch (_) {}
+    } catch (err) {
+      _connLog("error", "reconnect_save_recording_error", err?.message || String(err), { error: err });
+    }
   }
 
   const txt = document.getElementById("connText");
@@ -1126,7 +1226,9 @@ async function attemptAutoReconnect(maxAttempts = 4) {
     if (activeTransport) {
       try {
         await activeTransport.disconnect();
-      } catch (_) {}
+      } catch (err) {
+        _connLog("debug", "reconnect_prev_disconnect_error", err?.message || String(err), { error: err });
+      }
     }
 
     const delays = [120, 600, 1500, 3000];
@@ -1148,11 +1250,16 @@ async function attemptAutoReconnect(maxAttempts = 4) {
           transportType = ctx.mode;
           updateConnectionHeader();
           await syncNativeKeepAliveSession("update");
+          _connLog("info", "reconnect_ok", `Auto-reconnect succeeded on attempt ${i + 1}`, { attempt: i + 1, driver: ctx.driver });
           showConnAlert("Conexión OBD-II restablecida automáticamente.", "success");
           return true;
         }
-      } catch (_) {}
+        _connLog("warn", "reconnect_attempt_failed", `Auto-reconnect attempt ${i + 1}/${maxAttempts} failed`, { attempt: i + 1, driver: ctx.driver });
+      } catch (err) {
+        _connLog("warn", "reconnect_attempt_error", err?.message || String(err), { attempt: i + 1, driver: ctx.driver, error: err });
+      }
     }
+    _connLog("error", "reconnect_exhausted", `Auto-reconnect failed after ${maxAttempts} attempts`, { driver: ctx.driver, maxAttempts });
     return false;
   } finally {
     isReconnecting = false;
@@ -1167,10 +1274,12 @@ async function runPollTick() {
   if (!watchIds.length) return;
   isPolling = true;
   lastPollStartedAt = Date.now();
+  const t0 = performance.now();
   try {
     await transport.pollIds(watchIds, OBDCore.ProfileStore.getSignals());
     if (transport !== activeTransport || epoch !== connectionEpoch) return;
     if (transport.mode === "disconnected") {
+      _connLog("warn", "poll_transport_disconnected", "Transport reported disconnected during poll tick", { transportType });
       isPolling = false;
       const recovered = await attemptAutoReconnect();
       if (recovered || transport !== activeTransport || epoch !== connectionEpoch) return;
@@ -1180,6 +1289,26 @@ async function runPollTick() {
       await disconnectOBD(true);
       showConnAlert("Se perdió la conexión con el adaptador.", "error");
       return;
+    }
+
+    _pollTickCounter += 1;
+    const durationMs = Math.round(performance.now() - t0);
+    if (durationMs > 1500) {
+      _connLog("warn", "poll_tick_slow", `Slow poll tick (${durationMs} ms)`, {
+        tick: _pollTickCounter,
+        duration_ms: durationMs,
+        watchCount: watchIds.length,
+        transportType,
+      }, { duration_ms: durationMs });
+    } else if (_pollTickCounter % 20 === 0) {
+      _connLog("info", "poll_tick_summary", `Poll summary (tick #${_pollTickCounter})`, {
+        tick: _pollTickCounter,
+        duration_ms: durationMs,
+        transport_last_poll_ms: transport.lastPollMs || null,
+        battery_v: transport.batteryVoltage ?? null,
+        recording: Boolean(isRecordingCsv),
+        transportType,
+      }, { duration_ms: durationMs });
     }
 
     updateMinMaxStats(transport.latest || {});
@@ -1215,7 +1344,12 @@ async function runPollTick() {
         updateCustomViewValues();
       }
     }
-  } catch (_) {
+  } catch (err) {
+    _connLog("error", "poll_tick_error", err?.message || String(err), {
+      error: err,
+      transportType,
+      tick: _pollTickCounter,
+    }, { duration_ms: Math.round(performance.now() - t0) });
   } finally {
     if (epoch === connectionEpoch) {
       isPolling = false;

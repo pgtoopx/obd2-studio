@@ -10,6 +10,24 @@
 (function (global) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  function _tlog(level, scope, event, message, data = null, meta = {}) {
+    try {
+      const logger = global.OBDAppLogger || (typeof globalThis !== "undefined" ? globalThis.OBDAppLogger : null);
+      if (logger && typeof logger.log === "function") {
+        logger.log(level, scope, event, message, data, { layer: "js", ...meta });
+      }
+    } catch (_) {}
+  }
+
+  function _tlogOnce(key, level, scope, event, message, data = null, minIntervalMs = 30000) {
+    try {
+      const logger = global.OBDAppLogger || (typeof globalThis !== "undefined" ? globalThis.OBDAppLogger : null);
+      if (logger && typeof logger.logOnce === "function") {
+        logger.logOnce(key, level, scope, event, message, data, minIntervalMs, { layer: "js" });
+      }
+    } catch (_) {}
+  }
+
   // UUIDs conocidos de adaptadores ELM327 BLE (Vgate iCar Pro BLE, Veepeak, OBDLink CX, HM-10, Nordic)
   const BLE_PROFILES = [
     { service: "0000fff0-0000-1000-8000-00805f9b34fb", notify: "0000fff1-0000-1000-8000-00805f9b34fb", write: "0000fff2-0000-1000-8000-00805f9b34fb" },
@@ -439,6 +457,24 @@
         }
         if (parsed.negative_responses.length) {
           nrc = parsed.negative_responses[0];
+          _tlogOnce(
+            `nrc:${ctx.module_code || this.activeModuleCode || "ECM"}:${cmd}:${nrc.nrc}`,
+            "warn",
+            "transports",
+            "uds_nrc_response",
+            `UDS NRC 0x${nrc.nrc} on ${cmd}: ${nrc.description || ""}`,
+            { cmd, module_code: ctx.module_code || this.activeModuleCode || "ECM", rx_id: rxId, nrc }
+          );
+        }
+        if (parsed.errors.length) {
+          _tlogOnce(
+            `elm_err:${cmd}:${parsed.errors[0]}`,
+            "warn",
+            "transports",
+            "elm_error_response",
+            `ELM error on ${cmd}: ${parsed.errors[0]}`,
+            { cmd, module_code: ctx.module_code || this.activeModuleCode || "ECM", errors: parsed.errors }
+          );
         }
       }
       this.rawBusBuffer.push({
@@ -461,17 +497,29 @@
     }
 
     async initELM() {
-      const atz = await this._sendTracked("ATZ", 600);
-      await this._sendTracked("ATE0", 150);
-      await this._sendTracked("ATL0", 150);
-      await this._sendTracked("ATSP0", 200);
-      await this._sendTracked("ATST32", 150);
-      const atrv = await this._sendTracked("ATRV", 200);
-      const parsedV = parseFloat(String(atrv).replace(/[^0-9.]/g, ""));
-      if (!Number.isNaN(parsedV)) this.batteryVoltage = parsedV;
-      this.adapterVersion = (atz || "ELM327").replace(/ATZ/gi, "").trim() || "ELM327 Browser";
-      this.protocol = "CAN / Auto (Directo Navegador)";
-      await this.discoverPids();
+      _tlog("info", "transports", "elm_init_start", "Initializing ELM327 adapter");
+      try {
+        const atz = await this._sendTracked("ATZ", 600);
+        if (!atz) _tlog("warn", "transports", "elm_init_empty_atz", "ATZ returned empty response");
+        await this._sendTracked("ATE0", 150);
+        await this._sendTracked("ATL0", 150);
+        await this._sendTracked("ATSP0", 200);
+        await this._sendTracked("ATST32", 150);
+        const atrv = await this._sendTracked("ATRV", 200);
+        const parsedV = parseFloat(String(atrv).replace(/[^0-9.]/g, ""));
+        if (!Number.isNaN(parsedV)) this.batteryVoltage = parsedV;
+        this.adapterVersion = (atz || "ELM327").replace(/ATZ/gi, "").trim() || "ELM327 Browser";
+        this.protocol = "CAN / Auto (Directo Navegador)";
+        await this.discoverPids();
+        _tlog("info", "transports", "elm_init_complete", "ELM327 initialized", {
+          adapterVersion: this.adapterVersion,
+          batteryVoltage: this.batteryVoltage,
+          supportedCount: this.supportedIds.length,
+        });
+      } catch (err) {
+        _tlog("error", "transports", "elm_init_error", err?.message || String(err), { error: err });
+        throw err;
+      }
     }
 
     async discoverPids() {
@@ -1003,7 +1051,15 @@
                 } else if (catMeta && payload.length >= (catMeta.min_bytes || 1) && typeof catMeta.decoder === "function") {
                   val = catMeta.decoder(payload);
                 }
-              } catch (_) {
+              } catch (decErr) {
+                _tlogOnce(
+                  `ff_decode:${sid}`,
+                  "warn",
+                  "transports",
+                  "freeze_frame_decode_error",
+                  decErr?.message || `Failed decoding freeze frame ${sid}`,
+                  { signal_id: sid, error: decErr }
+                );
                 val = null;
               }
               if (val !== null && val !== undefined) {
@@ -1175,6 +1231,9 @@
         this.device.addEventListener("gattserverdisconnected", () => {
           this.mode = "disconnected";
           this.lastError = "Adaptador Bluetooth BLE desconectado.";
+          _tlog("warn", "transports", "ble_gatt_disconnected", "Web Bluetooth GATT server disconnected", {
+            deviceName: this.device?.name || null,
+          });
         });
 
         const server = await this.device.gatt.connect();
@@ -1187,7 +1246,12 @@
             this.writeChar = (prof.write ? chars.find((c) => c.uuid.toLowerCase() === prof.write) : null)
               || chars.find((c) => c.properties.write || c.properties.writeWithoutResponse);
             if (this.notifyChar && this.writeChar) break;
-          } catch (_) {}
+          } catch (profErr) {
+            _tlog("debug", "transports", "ble_profile_probe_skip", `BLE profile ${prof.service} unavailable`, {
+              service: prof.service,
+              error: profErr?.message || String(profErr),
+            });
+          }
         }
 
         if (!this.notifyChar || !this.writeChar) {
@@ -1209,9 +1273,11 @@
 
         this.mode = "ble";
         await this.initELM();
+        _tlog("info", "transports", "ble_connected", `Connected Web Bluetooth to ${this.device.name || "ELM327"}`);
         return { ok: true, message: `Conectado por Bluetooth BLE a ${this.device.name || "ELM327"}` };
       } catch (e) {
         this.mode = "disconnected";
+        _tlog("error", "transports", "ble_connect_error", e?.message || String(e), { error: e });
         return { ok: false, message: `Error Web Bluetooth: ${e.message}` };
       }
     }
@@ -1225,6 +1291,11 @@
           const out = this._rxBuffer.replace(/>/g, "").trim();
           this._rxBuffer = "";
           this._rxResolver = null;
+          _tlogOnce(`ble_timeout:${cmd}`, "warn", "transports", "ble_at_timeout", `BLE AT timeout for ${cmd}`, {
+            cmd,
+            timeoutMs,
+            partialLen: out.length,
+          });
           resolve(out);
         }, timeoutMs);
 
@@ -1239,9 +1310,10 @@
           } else {
             await this.writeChar.writeValue(payload);
           }
-        } catch (_) {
+        } catch (err) {
           clearTimeout(timer);
           this._rxResolver = null;
+          _tlog("error", "transports", "ble_write_error", err?.message || String(err), { cmd, error: err });
           resolve("");
         }
       });
@@ -1280,9 +1352,11 @@
         this._readLoop();
         this.mode = "serial";
         await this.initELM();
+        _tlog("info", "transports", "serial_connected", `Connected Web Serial (${baudRate} baud)`);
         return { ok: true, message: `Conectado por Web Serial (${baudRate} baud)` };
       } catch (e) {
         this.mode = "disconnected";
+        _tlog("error", "transports", "serial_connect_error", e?.message || String(e), { baudRate, error: e });
         return { ok: false, message: `Error Web Serial: ${e.message}` };
       }
     }
@@ -1311,11 +1385,15 @@
           if (this._reading) {
             this.lastError = err?.message || String(err);
             unexpectedDisconnect = true;
+            _tlog("error", "transports", "serial_read_error", this.lastError, { error: err });
           }
           break;
         }
       }
       if (unexpectedDisconnect || this._reading) {
+        if (unexpectedDisconnect) {
+          _tlog("warn", "transports", "serial_unexpected_disconnect", "Web Serial stream closed unexpectedly", { lastError: this.lastError });
+        }
         this._reading = false;
         this.mode = "disconnected";
         if (this._rxResolver) {
@@ -1341,6 +1419,11 @@
           const out = this._rxBuffer.replace(/>/g, "").trim();
           this._rxBuffer = "";
           this._rxResolver = null;
+          _tlogOnce(`serial_timeout:${cmd}`, "warn", "transports", "serial_at_timeout", `Web Serial AT timeout for ${cmd}`, {
+            cmd,
+            timeoutMs,
+            partialLen: out.length,
+          });
           resolve(out);
         }, timeoutMs);
 
@@ -1357,6 +1440,7 @@
           this.lastError = err?.message || String(err);
           this._reading = false;
           this.mode = "disconnected";
+          _tlog("error", "transports", "serial_write_error", this.lastError, { cmd, error: err });
           resolve("");
         }
       });
@@ -1425,6 +1509,10 @@
       } else {
         this.demoSootMass = 78.5;
       }
+      _tlog("info", "transports", "demo_dpf_regen_toggled", `Demo DPF regen ${this.demoDpfRegen ? "started" : "stopped"}`, {
+        demoDpfRegen: this.demoDpfRegen,
+        vehicleSlug: this.vehicleSlug,
+      });
       return this.demoDpfRegen;
     }
 
@@ -1974,6 +2062,13 @@
       const isNotFoundMsg = /not found|endpoint no encontrado|unsupported/i.test(errMsg);
       if (!res.ok) {
         const isUnsupportedStatus = res.status === 404 || res.status === 405 || res.status === 501 || res.status === undefined;
+        _tlog(
+          isUnsupportedStatus ? "debug" : "warn",
+          "transports",
+          "bridge_http_error",
+          `Bridge HTTP ${res.status || "error"} on ${path}: ${errMsg || "request failed"}`,
+          { path, status: res.status, unsupported: isUnsupportedStatus }
+        );
         if (isUnsupportedStatus || res.status >= 500 || !data || isNotFoundMsg) {
           const err = new Error(errMsg || `HTTP ${res.status || "error"}`);
           err.status = res.status;
@@ -2011,9 +2106,17 @@
           this.protocol = res.obd?.protocol || "ISO 15765-4 CAN (Wi-Fi Bridge)";
           this.batteryVoltage = res.obd?.battery_voltage;
           await this.discoverPids();
+          _tlog("info", "transports", "wifi_bridge_connected", `Connected Wi-Fi Bridge (${ip}:${port})`, {
+            ip,
+            port,
+            adapterVersion: this.adapterVersion,
+          });
+        } else {
+          _tlog("warn", "transports", "wifi_bridge_connect_rejected", res.message || res.error || "Bridge connect rejected", { ip, port });
         }
         return res;
       } catch (e) {
+        _tlog("error", "transports", "wifi_bridge_connect_error", e?.message || String(e), { ip, port, error: e });
         return {
           ok: false,
           message: "No se detectó el Bridge local en 127.0.0.1:8080. Descargue y ejecute obd2-wifi-bridge.py.",
@@ -2030,9 +2133,11 @@
         });
         if (!res.ok && res.error && /no conectado|not connected/i.test(res.error)) {
           this.mode = "disconnected";
+          _tlog("warn", "transports", "wifi_bridge_disconnected", res.error, { cmd });
         }
         return res.raw || "";
-      } catch (_) {
+      } catch (err) {
+        _tlogOnce(`bridge_at_err:${cmd}`, "warn", "transports", "wifi_bridge_at_error", err?.message || String(err), { cmd, error: err });
         return "";
       }
     }
@@ -2059,6 +2164,7 @@
         }
         return res;
       } catch (e) {
+        _tlog("warn", "transports", "bridge_fallback_super", `discoverEcus falling back to DirectELMEngine: ${e?.message || e}`);
         return super.discoverEcus(effMode, busProtocol, effTimeout);
       }
     }
@@ -2089,7 +2195,8 @@
           }
         }
         return res;
-      } catch (_) {
+      } catch (err) {
+        _tlog("warn", "transports", "bridge_fallback_super", `execScannerCommand falling back to DirectELMEngine: ${err?.message || err}`);
         return super.execScannerCommand(moduleDef, cmd, opts);
       }
     }
@@ -2105,7 +2212,9 @@
           }),
         });
         if (res && !this._isUnsupportedResponse(res)) return res;
-      } catch (_) {}
+      } catch (err) {
+        _tlog("warn", "transports", "bridge_fallback_super", `readReadiness falling back to DirectELMEngine: ${err?.message || err}`);
+      }
       return super.readReadiness(opts);
     }
 
@@ -2220,7 +2329,8 @@
         }
         this._logBridgeRawLogs(res, ctx);
         return res;
-      } catch (_) {
+      } catch (err) {
+        _tlog("warn", "transports", "bridge_fallback_super", `sweepUdsDids falling back to DirectELMEngine: ${err?.message || err}`);
         return super.sweepUdsDids(moduleDef, opts);
       }
     }
@@ -2281,8 +2391,10 @@
             }
           }
           this.lastPollMs = Math.round(performance.now() - t0);
-        } catch (_) {
+        } catch (err) {
           this.mode = "disconnected";
+          this.lastError = err?.message || String(err);
+          _tlog("error", "transports", "wifi_bridge_poll_error", this.lastError, { error: err });
         }
       });
     }
@@ -2406,15 +2518,24 @@
 
     async _sendPluginCommand(cmd, timeoutMs = 1500, delayMs = 0) {
       const plugin = this._plugin || this._getPlugin();
-      if (!plugin) return "";
+      if (!plugin) {
+        _tlogOnce(`cap_missing:${this._pluginName}`, "error", "transports", "capacitor_plugin_missing", `Capacitor plugin ${this._pluginName} unavailable`, { plugin: this._pluginName, cmd });
+        return "";
+      }
       try {
         const res = await plugin.sendCommand({
           cmd: String(cmd || ""),
           timeoutMs: Number(timeoutMs) || 1500,
           delayMs: Number(delayMs) || 0,
         });
-        if (res && typeof res === "object" && res.ok === false && /no conectado|not connected|closed|broken|cerrado/i.test(res.error || res.message || "")) {
-          this.mode = "disconnected";
+        if (res && typeof res === "object" && res.ok === false) {
+          const errMsg = res.error || res.message || "Plugin command returned ok=false";
+          if (/no conectado|not connected|closed|broken|cerrado/i.test(errMsg)) {
+            this.mode = "disconnected";
+            _tlog("warn", "transports", "capacitor_plugin_disconnected", errMsg, { plugin: this._pluginName, cmd });
+          } else {
+            _tlogOnce(`cap_cmd_fail:${this._pluginName}:${cmd}`, "warn", "transports", "capacitor_cmd_failed", errMsg, { plugin: this._pluginName, cmd });
+          }
         }
         const raw = typeof res === "string" ? res : (res?.raw ?? res?.response ?? res?.data ?? "");
         return String(raw || "").replace(/>/g, "").trim();
@@ -2423,6 +2544,7 @@
         if (/no conectado|not connected|closed|broken|socket|cerrado|desconexi/i.test(this.lastError)) {
           this.mode = "disconnected";
         }
+        _tlog("error", "transports", "capacitor_cmd_exception", this.lastError, { plugin: this._pluginName, cmd, error: e });
         return "";
       }
     }
@@ -2483,10 +2605,9 @@
         });
         if (res && (res.ok === false || res.connected === false)) {
           this.mode = "disconnected";
-          return {
-            ok: false,
-            message: res.message || res.error || `No se pudo conectar a ${targetHost}:${targetPort} por TCP nativo.`,
-          };
+          const msg = res.message || res.error || `No se pudo conectar a ${targetHost}:${targetPort} por TCP nativo.`;
+          _tlog("warn", "transports", "capacitor_tcp_connect_failed", msg, { host: targetHost, port: targetPort });
+          return { ok: false, message: msg };
         }
 
         this._plugin = plugin;
@@ -2498,6 +2619,10 @@
 
         await this._enqueue(() => this.initELM());
         this.protocol = res?.protocol || `TCP Wi-Fi Nativo (${targetHost}:${targetPort})`;
+        _tlog("info", "transports", "capacitor_tcp_connected", `Connected Capacitor TCP (${targetHost}:${targetPort})`, {
+          host: targetHost,
+          port: targetPort,
+        });
         return {
           ok: true,
           host: targetHost,
@@ -2508,6 +2633,7 @@
         this.mode = "disconnected";
         this._plugin = null;
         this.lastError = e?.message || String(e);
+        _tlog("error", "transports", "capacitor_tcp_connect_error", this.lastError, { host: targetHost, port: targetPort, error: e });
         return { ok: false, message: `Error TCP Wi-Fi Nativo: ${this.lastError}` };
       }
     }
@@ -2537,9 +2663,12 @@
           namePrefix: String(opts.namePrefix || "").trim(),
         });
         const devices = Array.isArray(res?.devices) ? res.devices : [];
+        _tlog("info", "transports", "capacitor_bt_scan_done", `Found ${devices.length} Bluetooth device(s)`, { count: devices.length });
         return { ok: true, devices };
       } catch (e) {
-        return { ok: false, devices: [], message: e?.message || String(e) };
+        const msg = e?.message || String(e);
+        _tlog("error", "transports", "capacitor_bt_scan_error", msg, { error: e });
+        return { ok: false, devices: [], message: msg };
       }
     }
 
@@ -2566,10 +2695,9 @@
         });
         if (res && res.ok === false) {
           this.mode = "disconnected";
-          return {
-            ok: false,
-            message: res.message || res.error || `No se pudo conectar por Bluetooth a ${address}.`,
-          };
+          const msg = res.message || res.error || `No se pudo conectar por Bluetooth a ${address}.`;
+          _tlog("warn", "transports", "capacitor_bt_connect_failed", msg, { address });
+          return { ok: false, message: msg };
         }
 
         this._plugin = plugin;
@@ -2581,6 +2709,10 @@
 
         await this._enqueue(() => this.initELM());
         this.protocol = this.protocol || `Bluetooth Nativo (${this.btMode.toUpperCase()})`;
+        _tlog("info", "transports", "capacitor_bt_connected", `Connected Capacitor BT (${this.btMode}) to ${this.deviceName}`, {
+          address: this.address,
+          btMode: this.btMode,
+        });
         return {
           ok: true,
           address: this.address,
@@ -2592,6 +2724,7 @@
         this.mode = "disconnected";
         this._plugin = null;
         this.lastError = e?.message || String(e);
+        _tlog("error", "transports", "capacitor_bt_connect_error", this.lastError, { address, error: e });
         return { ok: false, message: `Error Bluetooth Nativo: ${this.lastError}` };
       }
     }
@@ -2691,7 +2824,9 @@
         try {
           const parsed = JSON.parse(ln);
           if (parsed && typeof parsed === "object") logs.push(parsed);
-        } catch (_) {}
+        } catch (err) {
+          _tlogOnce("replay_bad_jsonl_line", "warn", "transports", "replay_jsonl_parse_error", "Malformed JSONL line skipped during replay", { error: err?.message || String(err) });
+        }
       }
       return { logs, samples: [], session: null };
     }
@@ -2791,6 +2926,13 @@
       await this.discoverPids();
       await this.pollIds(this.supportedIds.slice(0, 24), OBDCore.ProfileStore?.getSignals() || []);
 
+      _tlog("info", "transports", "replay_connected", `${this.replayBadge} loaded`, {
+        sourceType: this.replaySourceType,
+        rawCount: this._logs.length,
+        sampleCount: this._samples.length,
+        sessionId: this.replaySessionId,
+      });
+
       return {
         ok: true,
         message: `${this.replayBadge} cargado (${this._logs.length} tramas, ${this._samples.length} muestras).`,
@@ -2812,7 +2954,9 @@
             headers: { "Content-Type": "application/json" },
             body: "{}",
           });
-        } catch (_) {}
+        } catch (err) {
+          _tlog("warn", "transports", "replay_backend_reset_error", err?.message || String(err), { error: err });
+        }
       }
     }
 

@@ -132,6 +132,7 @@ async function runEcuDiscovery() {
   const modeLabel = SCAN_MODE_LABELS[scanMode] || scanMode;
   const btn = document.getElementById("btnDiscoverEcus");
   if (btn) { btn.disabled = true; btn.innerText = `⏳ Escaneando (${modeLabel})...`; }
+  const span = typeof OBDAppLogger !== "undefined" ? OBDAppLogger.span("ecu_scanner", "ecu_discovery", `ECU discovery (${scanMode})`, { scanMode }) : null;
   try {
     const res = await activeTransport.discoverEcus(scanMode, null, 400);
     if (typeof updateClientRawCount === "function") updateClientRawCount();
@@ -185,7 +186,16 @@ async function runEcuDiscovery() {
       await OBDCore.ProfileStore.refreshVehicle(OBDCore.ProfileStore.getActiveVehicleSlug());
       applyActiveVehicleToUI();
     }
+    span?.end(`ECU discovery finished (${ecus.length} found)`, {
+      scanMode,
+      bus_protocol: res?.bus_protocol || null,
+      ecus_count: ecus.length,
+      vin: res?.vin || null,
+    });
     showConnAlert(`Detección finalizada (${modeLabel}): ${ecus.length} módulo(s) encontrados.`, "success");
+  } catch (err) {
+    span?.fail(err, { scanMode });
+    throw err;
   } finally {
     if (btn) { btn.disabled = false; btn.innerText = "📡 Escanear Módulos (Detección)"; }
   }
@@ -432,21 +442,29 @@ async function readModuleIdentSheet(moduleCode) {
   if (subEl) subEl.innerText = `${mod?.tx_id || "7DF"} → ${mod?.rx_id || "*"} • Consultando 18 identificadores...`;
   if (contentEl) contentEl.innerHTML = `<div class="text-xs text-sky-300 p-3">Leyendo DIDs estándar F180..F19E...</div>`;
 
-  const res = await activeTransport.readEcuIdentSheet(mod, {
-    vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
-  });
-  if (typeof updateClientRawCount === "function") updateClientRawCount();
-  if (!res || !res.ok) {
-    if (contentEl) contentEl.innerHTML = `<div class="text-xs text-red-300 p-3 rounded-xl bg-red-950/30 border border-red-500/30">${escapeHtml(res?.error || "No se pudo leer la ficha ECU.")}</div>`;
-    return;
-  }
+  const span = typeof OBDAppLogger !== "undefined" ? OBDAppLogger.span("ecu_scanner", "ident_sheet", `Read ECU ident sheet (${moduleCode})`, { moduleCode }) : null;
+  try {
+    const res = await activeTransport.readEcuIdentSheet(mod, {
+      vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+    });
+    if (typeof updateClientRawCount === "function") updateClientRawCount();
+    if (!res || !res.ok) {
+      span?.fail(res?.error || "Failed reading ECU ident sheet", { moduleCode });
+      if (contentEl) contentEl.innerHTML = `<div class="text-xs text-red-300 p-3 rounded-xl bg-red-950/30 border border-red-500/30">${escapeHtml(res?.error || "No se pudo leer la ficha ECU.")}</div>`;
+      return;
+    }
 
-  const dids = res.dids || [];
-  if (subEl) {
-    subEl.innerText = `${mod?.tx_id || "7DF"} → ${mod?.rx_id || "*"} • Soportados: ${res.supported_count || 0}/${dids.length}`;
-  }
-  if (contentEl) {
-    contentEl.innerHTML = `
+    const dids = res.dids || [];
+    span?.end(`Ident sheet ${moduleCode}: ${res.supported_count || 0}/${dids.length}`, {
+      moduleCode,
+      supported_count: res.supported_count || 0,
+      total: dids.length,
+    });
+    if (subEl) {
+      subEl.innerText = `${mod?.tx_id || "7DF"} → ${mod?.rx_id || "*"} • Soportados: ${res.supported_count || 0}/${dids.length}`;
+    }
+    if (contentEl) {
+      contentEl.innerHTML = `
       <div class="overflow-x-auto rounded-xl border border-slate-800">
         <table class="w-full text-left text-xs">
           <thead class="bg-slate-900 text-slate-400 font-mono text-[11px]">
@@ -474,8 +492,12 @@ async function readModuleIdentSheet(moduleCode) {
           </tbody>
         </table>
       </div>`;
+    }
+    panel?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (err) {
+    span?.fail(err, { moduleCode });
+    throw err;
   }
-  panel?.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 function _renderSnapshotHtml(snap) {
@@ -536,20 +558,28 @@ async function readModuleDtcsDetailed(moduleCode) {
   if (subEl) subEl.innerText = `${mod?.tx_id || "7DF"} → ${mod?.rx_id || "*"} • Consultando memoria de fallas...`;
   if (contentEl) contentEl.innerHTML = `<div class="text-xs text-sky-300 p-3">Leyendo DTCs, instantánea y datos extendidos...</div>`;
 
-  const res = await activeTransport.readModuleDtcsDetailed(mod, {
-    includeDetails: true,
-    vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
-    signals: OBDCore.ProfileStore.getSignals(),
-  });
-  if (typeof updateClientRawCount === "function") updateClientRawCount();
+  const span = typeof OBDAppLogger !== "undefined" ? OBDAppLogger.span("ecu_scanner", "module_dtcs", `Read UDS DTCs (${moduleCode})`, { moduleCode }) : null;
+  try {
+    const res = await activeTransport.readModuleDtcsDetailed(mod, {
+      includeDetails: true,
+      vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+      signals: OBDCore.ProfileStore.getSignals(),
+    });
+    if (typeof updateClientRawCount === "function") updateClientRawCount();
 
-  if (!res || !res.ok) {
-    if (contentEl) contentEl.innerHTML = `<div class="text-xs text-red-300 p-3 rounded-xl bg-red-950/30 border border-red-500/30">${escapeHtml(res?.error || "Error leyendo DTCs del módulo.")}</div>`;
-    return;
-  }
+    if (!res || !res.ok) {
+      span?.fail(res?.error || "Failed reading module DTCs", { moduleCode, nrc: res?.nrc || null });
+      if (contentEl) contentEl.innerHTML = `<div class="text-xs text-red-300 p-3 rounded-xl bg-red-950/30 border border-red-500/30">${escapeHtml(res?.error || "Error leyendo DTCs del módulo.")}</div>`;
+      return;
+    }
 
-  const dtcs = res.dtcs || [];
-  if (subEl) {
+    const dtcs = res.dtcs || [];
+    span?.end(`Module ${moduleCode} DTCs: ${dtcs.length}`, {
+      moduleCode,
+      dtcs_count: dtcs.length,
+      availability_mask: res.availability_mask || null,
+    });
+    if (subEl) {
     subEl.innerText = `${mod?.tx_id || "7DF"} → ${mod?.rx_id || "*"} • ${dtcs.length} falla(s)${res.availability_mask ? ` • Máscara 0x${res.availability_mask}` : ""}`;
   }
   if (contentEl) {
@@ -572,6 +602,10 @@ async function readModuleDtcsDetailed(moduleCode) {
     }
   }
   panel?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (err) {
+    span?.fail(err, { moduleCode });
+    throw err;
+  }
 }
 
 async function clearModuleDtcs(moduleCode) {
@@ -611,9 +645,15 @@ async function clearModuleDtcs(moduleCode) {
   }
 
   if (res && res.ok) {
+    if (typeof OBDAppLogger !== "undefined") {
+      OBDAppLogger.info("ecu_scanner", "clear_module_dtcs", `Cleared DTCs on ${moduleCode}`, { moduleCode, rpm: res.rpm ?? null });
+    }
     showConnAlert(res.message || `DTCs borrados en ${moduleCode}.`, "success");
     await readModuleDtcsDetailed(moduleCode);
   } else {
+    if (typeof OBDAppLogger !== "undefined") {
+      OBDAppLogger.warn("ecu_scanner", "clear_module_dtcs_failed", res?.error || `Failed clearing DTCs on ${moduleCode}`, { moduleCode, nrc: res?.nrc || null });
+    }
     showConnAlert(res?.error || `No se pudieron borrar los DTCs de ${moduleCode}.`, "error");
   }
 }
@@ -703,6 +743,9 @@ async function runDidSweep() {
     outEl.innerHTML = `<div class="text-xs text-indigo-300 py-3">Ejecutando barrido de solo lectura <code>22 ${escapeHtml(startDid)}..${escapeHtml(endDid)}</code> en ${escapeHtml(modCode)}...</div>`;
   }
 
+  const span = typeof OBDAppLogger !== "undefined"
+    ? OBDAppLogger.span("ecu_scanner", "did_sweep", `UDS DID sweep ${startDid}..${endDid} (${modCode})`, { moduleCode: modCode, startDid, endDid, sessionCmd })
+    : null;
   try {
     const res = await activeTransport.sweepUdsDids(mod, {
       startDid,
@@ -716,9 +759,16 @@ async function runDidSweep() {
     if (typeof updateClientRawCount === "function") updateClientRawCount();
 
     if (!res || !res.ok) {
+      span?.fail(res?.error || "DID sweep failed", { moduleCode: modCode });
       if (outEl) outEl.innerHTML = `<div class="text-xs text-red-300 text-left">${escapeHtml(res?.error || "Error ejecutando barrido DIDs.")}</div>`;
       return;
     }
+
+    span?.end(`DID sweep ${modCode}: ${(res.hits || []).length} hits`, {
+      moduleCode: modCode,
+      hits_count: (res.hits || []).length,
+      nrc_count: res.nrc_count ?? (res.nrc_responses || []).length,
+    });
 
     let savedSummary = res.saved_catalog || null;
     if (saveToCatalog && (res.hits || []).length) {
@@ -788,6 +838,9 @@ async function runDidSweep() {
         </div>`;
     }
     showConnAlert(`Barrido DIDs completado en ${modCode}: ${hits.length} DID(s) positivos.`, "success");
+  } catch (err) {
+    span?.fail(err, { moduleCode: modCode });
+    throw err;
   } finally {
     if (btn) { btn.disabled = false; btn.innerText = "🚀 Iniciar Barrido DIDs"; }
   }
@@ -989,6 +1042,7 @@ async function runReadinessScan() {
   if (bodyEl) {
     bodyEl.innerHTML = `<div class="text-xs text-sky-300 p-4 text-center">Ejecutando secuencia SAE J1979 (Readiness, historial, Modo 06 y Modo 09 CVN/IPT)...</div>`;
   }
+  const span = typeof OBDAppLogger !== "undefined" ? OBDAppLogger.span("ecu_scanner", "readiness_scan", "Running Readiness & Mode 06/09 scan") : null;
   try {
     const res = await activeTransport.readReadiness({
       vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
@@ -996,12 +1050,21 @@ async function runReadinessScan() {
     });
     if (typeof updateClientRawCount === "function") updateClientRawCount();
     if (!res || !res.ok) {
+      span?.fail(res?.error || "Readiness scan failed");
       if (bodyEl) {
         bodyEl.innerHTML = `<div class="text-xs text-red-300 bg-red-950/40 border border-red-500/30 rounded-xl p-4">${escapeHtml(res?.error || "Error consultando Readiness.")}</div>`;
       }
       return;
     }
+    span?.end("Readiness scan complete", {
+      ignition_type: res.ignition_type || null,
+      fuel_type_code: res.fuel_type_code ?? null,
+      mil_on: Boolean(res.readiness?.since_clear?.mil_on),
+    });
     renderReadinessResult(res);
+  } catch (err) {
+    span?.fail(err);
+    throw err;
   } finally {
     if (btn) {
       btn.disabled = false;

@@ -6,7 +6,7 @@
 const MAIN_TABS = ["monitor", "diagnostics", "terminal", "sessions", "explore"];
 const SUB_TAB_MAP = {
   diagnostics: ["modules", "readiness", "dids"],
-  sessions: ["recordings", "cloud", "rawbus"],
+  sessions: ["recordings", "cloud", "rawbus", "applogs"],
   explore: ["signals", "views"],
 };
 
@@ -130,6 +130,10 @@ function switchSubTab(mainTab, subTab, opts = {}) {
         currentRawBusSource = { type: "client", sessionId: null };
         currentRawBusRows = OBDTransports.rawBusBuffer.list();
         renderRawBusInspector("Buffer local del navegador", `${currentRawBusRows.length} transacciones en memoria`);
+      }
+    } else if (target === "applogs") {
+      if (typeof renderAppLogInspector === "function") {
+        renderAppLogInspector();
       }
     }
   } else if (mainTab === "explore") {
@@ -300,6 +304,7 @@ async function autoMatchVehicleByVin(opts = {}) {
     btn.disabled = true;
     btn.innerText = "⏳ Detectando...";
   }
+  const span = typeof OBDAppLogger !== "undefined" ? OBDAppLogger.span("app", "auto_match_vin", "Detecting vehicle by VIN/signature", { fromConnect: Boolean(opts.fromConnect) }) : null;
   try {
     let res = null;
     if (typeof activeTransport.detectVehicleSignature === "function") {
@@ -321,6 +326,7 @@ async function autoMatchVehicleByVin(opts = {}) {
     }
 
     if (!res || !res.ok) {
+      span?.fail(res?.error || "Vehicle VIN auto-detection failed");
       showConnAlert(res?.error || "No se pudo completar la auto-detección.", "error");
       return res;
     }
@@ -359,7 +365,18 @@ async function autoMatchVehicleByVin(opts = {}) {
     } else {
       showConnAlert(`Auto-detección completada (${res.confidence}): ${res.reason || matchedSlug}`, "info");
     }
+    span?.end(`Vehicle match: ${matchedSlug || "none"} (${res.confidence})`, {
+      vin: res.vin || null,
+      matched_slug: matchedSlug || null,
+      confidence: res.confidence || null,
+      fuel_type_code: res.fuel_type_code ?? null,
+      ignition_type: res.ignition_type || null,
+      applied: Boolean(res.applied),
+    });
     return res;
+  } catch (err) {
+    span?.fail(err);
+    throw err;
   } finally {
     if (btn) {
       btn.disabled = false;
@@ -667,6 +684,22 @@ window.addEventListener("hashchange", () => {
 // APPLICATION STARTUP
 // =========================================================
 async function initApp() {
+  if (typeof OBDCore.setTraceHook === "function" && typeof OBDAppLogger !== "undefined") {
+    OBDCore.setTraceHook((ev) => {
+      if (!ev) return;
+      if (String(ev.event || "").startsWith("decode_signal_")) {
+        const key = `${ev.event}:${ev.data?.signal_key || "unknown"}`;
+        OBDAppLogger.logOnce(key, ev.level || "debug", ev.scope || "obd_core", ev.event, ev.message, ev.data, 60000);
+      } else {
+        OBDAppLogger.log(ev.level || "info", ev.scope || "obd_core", ev.event, ev.message, ev.data);
+      }
+    });
+  }
+  if (typeof OBDAppLogger !== "undefined" && typeof OBDAppLogger.subscribe === "function") {
+    OBDAppLogger.subscribe(() => {
+      if (typeof updateClientAppLogCount === "function") updateClientAppLogCount();
+    });
+  }
   await loadAppMeta();
   AppSettings.load();
   initTheme();
@@ -693,10 +726,18 @@ async function initApp() {
   checkApkUpdatesAndSetLinks().catch(() => {});
   await refreshStoredRecordingsList();
   await refreshSqliteSessions();
+  if (typeof updateClientAppLogCount === "function") updateClientAppLogCount();
   initTerminalSuggestions();
   if (typeof setupModalFocusManagement === "function") setupModalFocusManagement();
   if (typeof registerKeepAliveListeners === "function") registerKeepAliveListeners();
   _applyHashRoute(window.location.hash);
+  if (typeof OBDAppLogger !== "undefined") {
+    OBDAppLogger.info("app", "init_complete", "OBD2 Studio initialized", {
+      backendAvailable: Boolean(OBDCore.ProfileStore.backendAvailable),
+      vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+      capacitorNative: Boolean(window.OBDTransports?.isCapacitorNative?.()),
+    });
+  }
 
   const bindSettingInput = (elId, key, transform = (v) => v) => {
     const el = document.getElementById(elId);

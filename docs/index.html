@@ -463,6 +463,71 @@
           </div>
         </div>
       </div>
+
+      <!-- Sub-tab 4: App Logs Inspector -->
+      <div id="sessionsSub_applogs" class="hidden space-y-4">
+        <div class="glass-card rounded-2xl p-3.5 sm:p-5 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base sm:text-lg font-bold text-white">📋 Logs de Ejecución (App Logs)</h2>
+            <p class="text-xs text-slate-400">Traza estructurada de JS, transporte, Python y plugins Android nativos para diagnóstico.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" onclick="loadClientAppLogs()" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30">
+              🔄 Cargar Buffer Local
+            </button>
+            <button type="button" onclick="clearClientAppLogs()" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30">
+              🗑️ Limpiar Buffer
+            </button>
+          </div>
+        </div>
+
+        <div id="appLogInspectorPanel" class="glass-card rounded-2xl p-4 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 id="appLogSourceTitle" class="text-sm font-bold text-white">Inspector de App Logs</h3>
+              <p id="appLogSourceMeta" class="text-xs text-slate-400 font-mono">Buffer local en memoria o sesión guardada.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" onclick="exportAppLogsJsonl()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">⬇ Descargar App Log (.jsonl)</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <select id="appLogFilterLevel" aria-label="Filtrar por nivel" onchange="renderAppLogInspector()" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white">
+              <option value="all">Nivel: Todos</option>
+              <option value="error">Error</option>
+              <option value="warn">Warn</option>
+              <option value="info">Info</option>
+              <option value="debug">Debug</option>
+            </select>
+            <select id="appLogFilterLayer" aria-label="Filtrar por capa" onchange="renderAppLogInspector()" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white">
+              <option value="all">Capa: Todas</option>
+              <option value="js">JS (Frontend)</option>
+              <option value="android">Android (Nativo)</option>
+              <option value="python">Python (Bridge)</option>
+            </select>
+            <input id="appLogFilterSearch" aria-label="Filtrar por scope, evento o mensaje" type="search" oninput="renderAppLogInspector()" placeholder="Buscar scope, evento o mensaje..." class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
+          </div>
+
+          <div class="overflow-x-auto max-h-96 overflow-y-auto">
+            <table class="w-full text-left text-xs sm:text-[11px] font-mono border-collapse">
+              <thead class="sticky top-0 bg-slate-900 text-slate-300 border-b border-slate-800">
+                <tr>
+                  <th class="py-2 px-2">Hora</th>
+                  <th class="py-2 px-2">Nivel</th>
+                  <th class="py-2 px-2">Capa</th>
+                  <th class="py-2 px-2">Scope / Evento</th>
+                  <th class="py-2 px-2">Mensaje</th>
+                  <th class="py-2 px-2 text-right">Duración</th>
+                </tr>
+              </thead>
+              <tbody id="appLogTableBody" class="divide-y divide-slate-800/60">
+                <tr><td colspan="6" class="py-6 text-center text-slate-400">Sin logs cargados. Presiona "Cargar Buffer Local" o inspecciona una grabación / sesión SQLite.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- TAB 2: DIAGNÓSTICO (Sub-tabs: Módulos y Funciones | Readiness y Modo 06 | Barrido DIDs) -->
@@ -621,6 +686,71 @@
           </div>
         </div>
       </div>
+
+      <!-- Sub-tab 4: App Logs Inspector -->
+      <div id="sessionsSub_applogs" class="hidden space-y-4">
+        <div class="glass-card rounded-2xl p-3.5 sm:p-5 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base sm:text-lg font-bold text-white">📋 Logs de Ejecución (App Logs)</h2>
+            <p class="text-xs text-slate-400">Traza estructurada de JS, transporte, Python y plugins Android nativos para diagnóstico.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" onclick="loadClientAppLogs()" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30">
+              🔄 Cargar Buffer Local
+            </button>
+            <button type="button" onclick="clearClientAppLogs()" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30">
+              🗑️ Limpiar Buffer
+            </button>
+          </div>
+        </div>
+
+        <div id="appLogInspectorPanel" class="glass-card rounded-2xl p-4 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 id="appLogSourceTitle" class="text-sm font-bold text-white">Inspector de App Logs</h3>
+              <p id="appLogSourceMeta" class="text-xs text-slate-400 font-mono">Buffer local en memoria o sesión guardada.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" onclick="exportAppLogsJsonl()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">⬇ Descargar App Log (.jsonl)</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <select id="appLogFilterLevel" aria-label="Filtrar por nivel" onchange="renderAppLogInspector()" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white">
+              <option value="all">Nivel: Todos</option>
+              <option value="error">Error</option>
+              <option value="warn">Warn</option>
+              <option value="info">Info</option>
+              <option value="debug">Debug</option>
+            </select>
+            <select id="appLogFilterLayer" aria-label="Filtrar por capa" onchange="renderAppLogInspector()" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white">
+              <option value="all">Capa: Todas</option>
+              <option value="js">JS (Frontend)</option>
+              <option value="android">Android (Nativo)</option>
+              <option value="python">Python (Bridge)</option>
+            </select>
+            <input id="appLogFilterSearch" aria-label="Filtrar por scope, evento o mensaje" type="search" oninput="renderAppLogInspector()" placeholder="Buscar scope, evento o mensaje..." class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
+          </div>
+
+          <div class="overflow-x-auto max-h-96 overflow-y-auto">
+            <table class="w-full text-left text-xs sm:text-[11px] font-mono border-collapse">
+              <thead class="sticky top-0 bg-slate-900 text-slate-300 border-b border-slate-800">
+                <tr>
+                  <th class="py-2 px-2">Hora</th>
+                  <th class="py-2 px-2">Nivel</th>
+                  <th class="py-2 px-2">Capa</th>
+                  <th class="py-2 px-2">Scope / Evento</th>
+                  <th class="py-2 px-2">Mensaje</th>
+                  <th class="py-2 px-2 text-right">Duración</th>
+                </tr>
+              </thead>
+              <tbody id="appLogTableBody" class="divide-y divide-slate-800/60">
+                <tr><td colspan="6" class="py-6 text-center text-slate-400">Sin logs cargados. Presiona "Cargar Buffer Local" o inspecciona una grabación / sesión SQLite.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- TAB 3: TERMINAL RAW AT / OBD / UDS -->
@@ -678,6 +808,9 @@
           </button>
           <button type="button" onclick="switchSubTab('sessions', 'cloud')" id="subnav_sessions_cloud" role="tab" aria-selected="false" aria-controls="sessionsSub_cloud" class="px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition text-slate-300 hover:text-white hover:bg-slate-800/80">
             Replay y Nube
+          </button>
+          <button type="button" onclick="switchSubTab('sessions', 'applogs')" id="subnav_sessions_applogs" role="tab" aria-selected="false" aria-controls="sessionsSub_applogs" class="px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition text-slate-300 hover:text-white hover:bg-slate-800/80">
+            Logs App
           </button>
         </div>
       </div>
@@ -753,6 +886,9 @@
                 <button onclick="loadClientRawBus()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">
                   📡 Bus Local (<span id="clientRawCount">0</span>)
                 </button>
+                <button onclick="loadClientAppLogs()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30">
+                  📋 App Logs (<span id="clientAppLogCount">0</span>)
+                </button>
                 <button onclick="startClientBufferReplay()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30">
                   ▶ Replay Bus Local
                 </button>
@@ -797,9 +933,14 @@
               <h2 class="text-base sm:text-lg font-bold text-white">📡 Raw (Inspector de Bus Crudo)</h2>
             <p class="text-xs text-slate-400">Analiza tramas CAN, respuestas negativas UDS y latencias de cada transacción.</p>
           </div>
-          <button type="button" onclick="loadClientRawBus()" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">
-            📡 Cargar Buffer Local
-          </button>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" onclick="loadClientRawBus()" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">
+              📡 Cargar Buffer Local
+            </button>
+            <button type="button" onclick="loadClientAppLogs()" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30">
+              📋 App Logs (<span id="clientAppLogCountRaw">0</span>)
+            </button>
+          </div>
         </div>
 
         <div id="rawBusInspectorPanel" class="glass-card rounded-2xl p-4 space-y-3">
@@ -829,6 +970,71 @@
               </thead>
               <tbody id="rawBusTableBody" class="divide-y divide-slate-800/60">
                 <tr><td colspan="7" class="py-6 text-center text-slate-400">Sin tramas cargadas. Presiona "Cargar Buffer Local" o inspecciona una sesión SQLite.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sub-tab 4: App Logs Inspector -->
+      <div id="sessionsSub_applogs" class="hidden space-y-4">
+        <div class="glass-card rounded-2xl p-3.5 sm:p-5 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base sm:text-lg font-bold text-white">📋 Logs de Ejecución (App Logs)</h2>
+            <p class="text-xs text-slate-400">Traza estructurada de JS, transporte, Python y plugins Android nativos para diagnóstico.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" onclick="loadClientAppLogs()" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30">
+              🔄 Cargar Buffer Local
+            </button>
+            <button type="button" onclick="clearClientAppLogs()" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30">
+              🗑️ Limpiar Buffer
+            </button>
+          </div>
+        </div>
+
+        <div id="appLogInspectorPanel" class="glass-card rounded-2xl p-4 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 id="appLogSourceTitle" class="text-sm font-bold text-white">Inspector de App Logs</h3>
+              <p id="appLogSourceMeta" class="text-xs text-slate-400 font-mono">Buffer local en memoria o sesión guardada.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" onclick="exportAppLogsJsonl()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">⬇ Descargar App Log (.jsonl)</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <select id="appLogFilterLevel" aria-label="Filtrar por nivel" onchange="renderAppLogInspector()" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white">
+              <option value="all">Nivel: Todos</option>
+              <option value="error">Error</option>
+              <option value="warn">Warn</option>
+              <option value="info">Info</option>
+              <option value="debug">Debug</option>
+            </select>
+            <select id="appLogFilterLayer" aria-label="Filtrar por capa" onchange="renderAppLogInspector()" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white">
+              <option value="all">Capa: Todas</option>
+              <option value="js">JS (Frontend)</option>
+              <option value="android">Android (Nativo)</option>
+              <option value="python">Python (Bridge)</option>
+            </select>
+            <input id="appLogFilterSearch" aria-label="Filtrar por scope, evento o mensaje" type="search" oninput="renderAppLogInspector()" placeholder="Buscar scope, evento o mensaje..." class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
+          </div>
+
+          <div class="overflow-x-auto max-h-96 overflow-y-auto">
+            <table class="w-full text-left text-xs sm:text-[11px] font-mono border-collapse">
+              <thead class="sticky top-0 bg-slate-900 text-slate-300 border-b border-slate-800">
+                <tr>
+                  <th class="py-2 px-2">Hora</th>
+                  <th class="py-2 px-2">Nivel</th>
+                  <th class="py-2 px-2">Capa</th>
+                  <th class="py-2 px-2">Scope / Evento</th>
+                  <th class="py-2 px-2">Mensaje</th>
+                  <th class="py-2 px-2 text-right">Duración</th>
+                </tr>
+              </thead>
+              <tbody id="appLogTableBody" class="divide-y divide-slate-800/60">
+                <tr><td colspan="6" class="py-6 text-center text-slate-400">Sin logs cargados. Presiona "Cargar Buffer Local" o inspecciona una grabación / sesión SQLite.</td></tr>
               </tbody>
             </table>
           </div>
@@ -1812,6 +2018,7 @@
 
   <!-- Scripts ordenados sin requerir bundler -->
   <script src="./js/obd-core.js"></script>
+  <script src="./js/app-logger.js"></script>
   <script src="./js/storage.js"></script>
   <script src="./js/transports.js"></script>
   <script src="./js/state.js"></script>

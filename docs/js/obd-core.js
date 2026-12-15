@@ -4,6 +4,37 @@
  */
 
 (function (global) {
+  let _traceHook = null;
+  const _traceRateMap = new Map();
+
+  function setTraceHook(fn) {
+    _traceHook = typeof fn === "function" ? fn : null;
+    _traceRateMap.clear();
+  }
+
+  function _emitTrace(level, scope, event, message, data = null, rateKey = null, minIntervalMs = 30000) {
+    try {
+      if (rateKey) {
+        const now = Date.now();
+        const prev = _traceRateMap.get(rateKey);
+        if (prev !== undefined && now - prev < minIntervalMs) return;
+        if (_traceRateMap.size >= 500 && !_traceRateMap.has(rateKey)) {
+          const first = _traceRateMap.keys().next().value;
+          if (first !== undefined) _traceRateMap.delete(first);
+        }
+        _traceRateMap.set(rateKey, now);
+      }
+      if (typeof _traceHook === "function") {
+        _traceHook({ level, scope, event, message, data });
+        return;
+      }
+      const logger = global.OBDAppLogger || (typeof globalThis !== "undefined" ? globalThis.OBDAppLogger : null);
+      if (logger && typeof logger.log === "function") {
+        logger.log(level, scope, event, message, data, { layer: "js" });
+      }
+    } catch (_) {}
+  }
+
   const u8 = (b) => parseInt(b, 16);
   const u16 = (b1, b2) => (parseInt(b1, 16) << 8) + parseInt(b2, 16);
 
@@ -384,14 +415,35 @@
       for (const chunk of indexedChunks) flat = flat.concat(chunk);
       let valid = true;
       if (indexedExpectedLen !== null) {
-        if (flat.length < indexedExpectedLen) valid = false;
-        else flat = flat.slice(0, indexedExpectedLen);
+        if (flat.length < indexedExpectedLen) {
+          valid = false;
+          _emitTrace(
+            "warn",
+            "obd_core",
+            "indexed_frame_malformed",
+            `Truncated indexed ELM frame (${flat.length}/${indexedExpectedLen} bytes)`,
+            { expected_len: indexedExpectedLen, actual_len: flat.length },
+            "indexed_frame_malformed",
+            30000
+          );
+        } else {
+          flat = flat.slice(0, indexedExpectedLen);
+        }
       }
       const frameObj = _finalizePayload("DEFAULT", flat, valid, indexedChunks.length, []);
       result.frames.push(frameObj);
       result.by_rx_id["DEFAULT"] = frameObj;
       if (frameObj.is_negative) {
         result.negative_responses.push({ rx_id: "DEFAULT", ...frameObj.nrc });
+        _emitTrace(
+          "debug",
+          "obd_core",
+          "uds_negative_response",
+          `UDS NRC 0x${frameObj.nrc?.nrc || "??"} (${frameObj.nrc?.description || ""})`,
+          { rx_id: "DEFAULT", ...frameObj.nrc },
+          `nrc:DEFAULT:${frameObj.nrc?.sid}:${frameObj.nrc?.nrc}`,
+          30000
+        );
       }
       indexedChunks = [];
       indexedExpectedLen = null;
@@ -401,12 +453,32 @@
       const payload = state.buffer;
       const expected = state.expected_len;
       const valid = state.valid && payload.length >= expected;
+      if (!valid) {
+        _emitTrace(
+          "warn",
+          "obd_core",
+          "isotp_malformed",
+          `Incomplete/invalid ISO-TP frame from ${rxId} (${payload.length}/${expected} bytes)`,
+          { rx_id: rxId, expected_len: expected, actual_len: payload.length, state_valid: state.valid },
+          `isotp_malformed:${rxId}`,
+          30000
+        );
+      }
       const finalBytes = expected !== null && expected !== undefined ? payload.slice(0, expected) : payload;
       const frameObj = _finalizePayload(rxId, finalBytes, valid, state.frame_count, state.raw_frames);
       result.frames.push(frameObj);
       result.by_rx_id[rxId] = frameObj;
       if (frameObj.is_negative) {
         result.negative_responses.push({ rx_id: rxId, ...frameObj.nrc });
+        _emitTrace(
+          "debug",
+          "obd_core",
+          "uds_negative_response",
+          `UDS NRC 0x${frameObj.nrc?.nrc || "??"} (${frameObj.nrc?.description || ""})`,
+          { rx_id: rxId, ...frameObj.nrc },
+          `nrc:${rxId}:${frameObj.nrc?.sid}:${frameObj.nrc?.nrc}`,
+          30000
+        );
       }
     }
 
@@ -417,6 +489,15 @@
       const matchedErr = _ELM_ERROR_MARKERS.find((m) => upper === m || upper.startsWith(m));
       if (matchedErr) {
         result.errors.push(upper);
+        _emitTrace(
+          "warn",
+          "obd_core",
+          "elm_error_marker",
+          `ELM error response: ${upper}`,
+          { marker: matchedErr, line: upper },
+          `elm_err:${matchedErr}`,
+          30000
+        );
         continue;
       }
 
@@ -459,9 +540,21 @@
           result.by_rx_id[rxId] = frameObj;
           if (frameObj.is_negative) {
             result.negative_responses.push({ rx_id: rxId, ...frameObj.nrc });
+            _emitTrace(
+              "debug",
+              "obd_core",
+              "uds_negative_response",
+              `UDS NRC 0x${frameObj.nrc?.nrc || "??"} (${frameObj.nrc?.description || ""})`,
+              { rx_id: rxId, ...frameObj.nrc },
+              `nrc:${rxId}:${frameObj.nrc?.sid}:${frameObj.nrc?.nrc}`,
+              30000
+            );
           }
         } else if (pciType === 1) {
-          if (frameBytes.length < 2) continue;
+          if (frameBytes.length < 2) {
+            _emitTrace("warn", "obd_core", "isotp_malformed", `Short ISO-TP FF from ${rxId}`, { rx_id: rxId, line: upper }, `isotp_ff:${rxId}`, 30000);
+            continue;
+          }
           const totalLen = ((pci & 0x0f) << 8) | parseInt(frameBytes[1], 16);
           if (isotpState[rxId]) {
             commitIsotp(rxId, isotpState[rxId]);
@@ -484,12 +577,32 @@
           const seq = pci & 0x0f;
           const state = isotpState[rxId];
           if (!state) {
+            _emitTrace(
+              "warn",
+              "obd_core",
+              "isotp_malformed",
+              `Unexpected ISO-TP CF without FF from ${rxId}`,
+              { rx_id: rxId, seq, line: upper },
+              `isotp_cf_orphan:${rxId}`,
+              30000
+            );
             const frameObj = _finalizePayload(rxId, frameBytes.slice(1), false, 1, [ln]);
             result.frames.push(frameObj);
             result.by_rx_id[rxId] = frameObj;
             continue;
           }
-          if (seq !== state.next_seq) state.valid = false;
+          if (seq !== state.next_seq) {
+            state.valid = false;
+            _emitTrace(
+              "warn",
+              "obd_core",
+              "isotp_malformed",
+              `ISO-TP sequence mismatch on ${rxId} (expected ${state.next_seq}, got ${seq})`,
+              { rx_id: rxId, expected_seq: state.next_seq, actual_seq: seq },
+              `isotp_seq:${rxId}`,
+              30000
+            );
+          }
           state.next_seq = (seq + 1) & 0x0f;
           state.buffer.push(...frameBytes.slice(1));
           state.frame_count += 1;
@@ -501,6 +614,15 @@
         } else if (pciType === 3) {
           continue;
         } else {
+          _emitTrace(
+            "warn",
+            "obd_core",
+            "isotp_malformed",
+            `Unknown ISO-TP PCI type ${pciType} from ${rxId}`,
+            { rx_id: rxId, pci_type: pciType, line: upper },
+            `isotp_pci:${rxId}:${pciType}`,
+            30000
+          );
           const frameObj = _finalizePayload(rxId, frameBytes, false, 1, [ln]);
           result.frames.push(frameObj);
           result.by_rx_id[rxId] = frameObj;
@@ -703,17 +825,43 @@
    * `signed`, `mul`, `div`, `add_offset`, `round_digits`, `enum_map`, `special_decoder`).
    */
   function decodeSignal(signalDef, dataBytes, rawText = null) {
-    if (!signalDef) return null;
+    if (!signalDef) {
+      _emitTrace("warn", "obd_core", "decode_signal_missing_def", "decodeSignal called without signalDef", null, "decode_missing_def", 30000);
+      return null;
+    }
+    const sigKey = signalDef.signal_key || signalDef.id || signalDef.command || "unknown";
     const { ints, hexs } = _normalizeDataBytes(dataBytes);
     const minBytes = Number(signalDef.min_bytes || 0);
     const special = signalDef.special_decoder;
 
     if (special) {
-      if (minBytes && ints.length < minBytes) return null;
+      if (minBytes && ints.length < minBytes) {
+        _emitTrace(
+          "debug",
+          "obd_core",
+          "decode_signal_short_bytes",
+          `Insufficient bytes for ${sigKey} (${ints.length}/${minBytes})`,
+          { signal_key: sigKey, min_bytes: minBytes, actual_bytes: ints.length, special_decoder: special },
+          `short_bytes:${sigKey}`,
+          60000
+        );
+        return null;
+      }
       return _runSpecialDecoder(special, ints, hexs, rawText);
     }
 
-    if (minBytes && ints.length < minBytes) return null;
+    if (minBytes && ints.length < minBytes) {
+      _emitTrace(
+        "debug",
+        "obd_core",
+        "decode_signal_short_bytes",
+        `Insufficient bytes for ${sigKey} (${ints.length}/${minBytes})`,
+        { signal_key: sigKey, min_bytes: minBytes, actual_bytes: ints.length },
+        `short_bytes:${sigKey}`,
+        60000
+      );
+      return null;
+    }
 
     const bix = Number(signalDef.bix ?? 0);
     const bitLen = Number(signalDef.bit_len ?? 8);
@@ -721,14 +869,34 @@
     const signed = Boolean(signalDef.signed);
 
     const rawVal = _extractBits(ints, bix, bitLen, endian, signed);
-    if (rawVal === null || Number.isNaN(rawVal)) return null;
+    if (rawVal === null || Number.isNaN(rawVal)) {
+      _emitTrace(
+        "debug",
+        "obd_core",
+        "decode_signal_extract_failed",
+        `Failed bit extraction for ${sigKey}`,
+        { signal_key: sigKey, bix, bit_len: bitLen, actual_bytes: ints.length },
+        `extract_fail:${sigKey}`,
+        60000
+      );
+      return null;
+    }
 
     let enumMap = signalDef.enum_map;
     if (enumMap) {
       if (typeof enumMap === "string") {
         try {
           enumMap = JSON.parse(enumMap);
-        } catch (_) {
+        } catch (err) {
+          _emitTrace(
+            "warn",
+            "obd_core",
+            "decode_signal_enum_parse_error",
+            `Invalid enum_map JSON for ${sigKey}`,
+            { signal_key: sigKey, error: err?.message || String(err) },
+            `enum_err:${sigKey}`,
+            60000
+          );
           enumMap = null;
         }
       }
@@ -3454,6 +3622,7 @@
     decodeMode09Ipt,
     lookupWmiOffline,
     matchVehicleProfile,
+    setTraceHook,
     ProfileStore,
   };
 })(window);
