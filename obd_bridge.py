@@ -1397,6 +1397,7 @@ class OBDBridge:
                         )
 
                     with self.lock:
+                        has_raw = bool(str(raw or "").strip())
                         for sid, sig_def, cat_meta in items:
                             val, unit, raw_hex = self._decode_polled_signal(sid, pid, raw, sig_def, cat_meta)
                             if val is not None:
@@ -1407,6 +1408,8 @@ class OBDBridge:
                                     "unit": unit,
                                     "raw_hex": raw_hex,
                                 })
+                            elif has_raw:
+                                self.latest.pop(sid, None)
         finally:
             if switched_mod is not None:
                 with self._bus_lock:

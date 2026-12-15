@@ -1025,7 +1025,7 @@
         const permanent = await parseMode("0A", "4A");
 
         let ff = null;
-        const rawFf = await this._sendTracked("020200", 200);
+        const rawFf = await this._sendTracked("020200", 600);
         const ffBytes = OBDCore.extractDataBytes(rawFf, "42", "02");
         if (ffBytes.length >= 3) {
           const ffCode = OBDCore.decodeDtcPair(ffBytes[1], ffBytes[2]);
@@ -2409,11 +2409,14 @@
             const results = res.results || {};
             for (const [cmd, items] of cmdMap.entries()) {
               const raw = results[cmd] || "";
+              const hasRaw = Boolean(String(raw).trim());
               for (const it of items) {
                 const decoded = _decodePolledSignal(cmd, raw, it.catMeta, it.profMeta);
                 if (decoded) {
                   if (decoded.isBattery) this.batteryVoltage = decoded.value;
                   this._record(it.id, decoded.value, decoded.rawHex);
+                } else if (hasRaw) {
+                  this._clearLatest(it.id);
                 }
               }
             }
