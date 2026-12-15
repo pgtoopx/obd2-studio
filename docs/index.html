@@ -562,7 +562,11 @@
                 <option value="standard_can_11bit">CAN 11-bit Ampliado</option>
                 <option value="full_11bit_700_7ff">Barrido 700..7FF</option>
                 <option value="can_29bit">CAN 29-bit (18DAxxF1)</option>
-                <option value="kwp2000_legacy">KWP2000 Legacy (ATSP5)</option>
+                <option value="ms_can">MS-CAN 11-bit 125k (STN)</option>
+                <option value="sw_can">SW-CAN GMLAN 33.3k (STN)</option>
+                <option value="j1939">SAE J1939 29-bit 250k</option>
+                <option value="kwp2000_legacy">KWP2000 / ISO 9141-2 Legacy</option>
+                <option value="j1850_legacy">SAE J1850 PWM / VPW Legacy</option>
               </select>
               <button onclick="runEcuDiscovery()" id="btnDiscoverEcus" class="min-h-[36px] sm:min-h-0 px-3.5 py-2 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition shadow">
                 📡 Escanear Módulos (Detección)
@@ -1232,8 +1236,11 @@
             <select id="inpBaud" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono text-slate-200 focus:border-sky-500 focus:outline-none">
               <option value="38400">38400 baud (ELM327 estándar)</option>
               <option value="115200">115200 baud (Alta velocidad / STN)</option>
-              <option value="9600">9600 baud (Interfaces antiguas)</option>
               <option value="230400">230400 baud (OBDLink / vLinker)</option>
+              <option value="500000">500000 baud (STN / vLinker rápido)</option>
+              <option value="1000000">1000000 baud (1 Mbps STN / vLinker)</option>
+              <option value="2000000">2000000 baud (2 Mbps vLinker FS)</option>
+              <option value="9600">9600 baud (Interfaces antiguas)</option>
             </select>
           </div>
 
@@ -1391,6 +1398,9 @@
           <select id="vpProtocol" aria-label="Protocolo predeterminado" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white">
             <option value="obd2_j1979">obd2_j1979</option>
             <option value="uds_iso14229">uds_iso14229</option>
+            <option value="kwp2000_iso14230">kwp2000_iso14230</option>
+            <option value="j1850">j1850</option>
+            <option value="j1939">j1939</option>
           </select>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1425,6 +1435,11 @@
           <option value="uds_iso14229">uds_iso14229</option>
           <option value="obd2_j1979">obd2_j1979</option>
           <option value="kwp2000_iso14230">kwp2000_iso14230</option>
+          <option value="ms_can">ms_can</option>
+          <option value="sw_can">sw_can</option>
+          <option value="j1850_vpw">j1850_vpw</option>
+          <option value="j1850_pwm">j1850_pwm</option>
+          <option value="j1939">j1939</option>
         </select>
       </div>
       <div class="grid grid-cols-2 gap-2">
@@ -1434,9 +1449,18 @@
           <option value="ATSP8">ATSP8 (CAN 11b 250k)</option>
           <option value="ATSP7">ATSP7 (CAN 29b 500k)</option>
           <option value="ATSP9">ATSP9 (CAN 29b 250k)</option>
+          <option value="STP53">STP53 (MS-CAN 11b 125k STN)</option>
+          <option value="STP54">STP54 (MS-CAN 29b 125k STN)</option>
+          <option value="STP63">STP63 (SW-CAN 11b 33.3k STN)</option>
+          <option value="STP64">STP64 (SW-CAN 29b 33.3k STN)</option>
+          <option value="ATSPA">ATSPA (J1939 29b 250k)</option>
+          <option value="ATSPB">ATSPB (CAN User1 125k)</option>
+          <option value="ATSPC">ATSPC (CAN User2 50k)</option>
           <option value="ATSP5">ATSP5 (KWP2000 Fast)</option>
           <option value="ATSP4">ATSP4 (KWP2000 5-baud)</option>
           <option value="ATSP3">ATSP3 (ISO 9141-2)</option>
+          <option value="ATSP2">ATSP2 (J1850 VPW)</option>
+          <option value="ATSP1">ATSP1 (J1850 PWM)</option>
           <option value="ATSP0">ATSP0 (Auto)</option>
         </select>
       </div>

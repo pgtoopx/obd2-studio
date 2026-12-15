@@ -57,6 +57,8 @@
         assembled_hex: entry.assembled_hex || "",
         nrc: entry.nrc || null,
         latency_ms: entry.latency_ms !== undefined ? entry.latency_ms : 0,
+        bus_protocol: entry.bus_protocol || null,
+        dialect: entry.dialect || "elm",
       };
       this.entries.push(item);
       if (this.entries.length > this.maxEntries) {
@@ -82,7 +84,7 @@
         const s = String(v === null || v === undefined ? "" : v);
         return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
       };
-      const headers = ["iso_time", "module_code", "tx_id", "rx_id", "cmd", "raw", "assembled_hex", "nrc", "latency_ms"];
+      const headers = ["iso_time", "module_code", "tx_id", "rx_id", "bus_protocol", "dialect", "cmd", "raw", "assembled_hex", "nrc", "latency_ms"];
       const lines = [headers.join(",")];
       for (const e of entries || []) {
         const nrcStr = e.nrc ? (typeof e.nrc === "string" ? e.nrc : `${e.nrc.nrc || ""}:${e.nrc.description || ""}`) : "";
@@ -91,6 +93,8 @@
           esc(e.module_code),
           esc(e.tx_id),
           esc(e.rx_id),
+          esc(e.bus_protocol || ""),
+          esc(e.dialect || "elm"),
           esc(e.cmd),
           esc(e.raw),
           esc(e.assembled_hex),
@@ -112,8 +116,47 @@
     return { ...moduleDef, tx_id: txId, rx_id: rxId };
   }
 
-  function buildModuleSwitchCmds(moduleDef) {
-    return OBDCore.buildModuleSwitchCmds(_normalizeModuleDef(moduleDef));
+  function buildModuleSwitchCmds(moduleDef, adapterCaps = null) {
+    return OBDCore.buildModuleSwitchCmds(_normalizeModuleDef(moduleDef), adapterCaps);
+  }
+
+  function detectAdapterCapabilities(atzText = "", stiText = "", atdpnText = "", fallbackBp = "ATSP6") {
+    const atzUp = String(atzText || "").toUpperCase();
+    const stiUp = String(stiText || "").toUpperCase();
+    const stiOk = Boolean(stiUp) && !stiUp.includes("?") && !stiUp.includes("ERROR");
+    const isVlinker = stiUp.includes("VLINKER") || atzUp.includes("VLINKER");
+    const isStn = stiOk && (stiUp.includes("STN") || isVlinker);
+    const adapterFamily = isVlinker ? "vlinker" : (isStn ? "stn" : "elm327");
+    const dialect = (isStn || isVlinker) ? "stn" : "elm";
+
+    const atdpnClean = String(atdpnText || "").replace(/ATDPN/gi, "").replace(/\s+/g, "").toUpperCase();
+    let protoNum = "";
+    if (atdpnClean && !["OK", "?", "ERROR", "NODATA"].includes(atdpnClean)) {
+      protoNum = (atdpnClean.startsWith("A") && atdpnClean.length >= 2) ? atdpnClean.slice(1) : atdpnClean;
+    }
+
+    const normFallback = OBDCore.normalizeBusProtocol ? OBDCore.normalizeBusProtocol(fallbackBp) : String(fallbackBp || "ATSP6").toUpperCase();
+    let resolvedBp = normFallback || "ATSP6";
+    if (protoNum) {
+      const candAtsp = `ATSP${protoNum}`;
+      const candStp = `STP${protoNum}`;
+      if (OBDCore.BUS_PROTOCOLS?.[candAtsp]) resolvedBp = candAtsp;
+      else if (OBDCore.BUS_PROTOCOLS?.[candStp]) resolvedBp = candStp;
+    }
+
+    return {
+      bus_protocol: resolvedBp,
+      dialect,
+      capabilities: {
+        adapter_family: adapterFamily,
+        sti: stiOk ? String(stiText || "").trim() : null,
+        protocol_number: protoNum || null,
+        supports_stn: Boolean(isStn || isVlinker),
+        supports_ms_can: Boolean(isStn || isVlinker),
+        supports_sw_can: Boolean(isStn && (stiUp.includes("STN21") || stiUp.includes("STN22") || isVlinker)),
+        supports_j1850: Boolean(isStn || isVlinker || atzUp.includes("ELM327")),
+      },
+    };
   }
 
   function _hasExplicitProfileDecoder(profMeta) {
@@ -431,6 +474,9 @@
       this.mode = "disconnected";
       this.adapterVersion = null;
       this.protocol = null;
+      this.busProtocol = "ATSP6";
+      this.dialect = "elm";
+      this.adapterCapabilities = {};
       this.batteryVoltage = null;
       this.supportedIds = OBDCore.SENSOR_CATALOG.map((s) => s.id);
       this.latest = {};
@@ -493,12 +539,18 @@
         assembled_hex: assembledHex,
         nrc,
         latency_ms: Math.round(latencyMs),
+        bus_protocol: ctx.bus_protocol || this.busProtocol || "ATSP6",
+        dialect: ctx.dialect || this.dialect || "elm",
       });
     }
 
     async _sendTracked(cmd, timeoutMs = 1500, ctx = {}) {
       const t0 = performance.now();
       const raw = await this.sendAT(cmd, timeoutMs);
+      const normCmd = OBDCore.normalizeBusProtocol ? OBDCore.normalizeBusProtocol(cmd) : String(cmd || "").trim().toUpperCase();
+      if (normCmd && OBDCore.BUS_PROTOCOLS?.[normCmd] && !/(\?|ERROR|UNABLE)/i.test(raw || "")) {
+        this.busProtocol = normCmd;
+      }
       this._logBus(cmd, raw, performance.now() - t0, ctx);
       return raw;
     }
@@ -510,17 +562,36 @@
         if (!atz) _tlog("warn", "transports", "elm_init_empty_atz", "ATZ returned empty response");
         await this._sendTracked("ATE0", 150);
         await this._sendTracked("ATL0", 150);
+        await this._sendTracked("ATH1", 150);
         await this._sendTracked("ATSP0", 200);
         await this._sendTracked("ATST32", 150);
+        const ati = await this._sendTracked("ATI", 150);
+        const sti = await this._sendTracked("STI", 150);
+        const atdp = await this._sendTracked("ATDP", 150);
+        const atdpn = await this._sendTracked("ATDPN", 150);
+        const fp = detectAdapterCapabilities(atz || ati, sti, atdpn, "ATSP0");
+        this.busProtocol = fp.bus_protocol;
+        this.dialect = fp.dialect;
+        this.adapterCapabilities = fp.capabilities;
+
+        const atdpClean = String(atdp || "").replace(/ATDP/gi, "").trim();
+        const atdpUp = atdpClean.toUpperCase();
+        const detectedProto = (atdpClean && !["OK", "?", "ERROR", "NO DATA"].includes(atdpUp))
+          ? atdpClean
+          : (OBDCore.BUS_PROTOCOLS?.[fp.bus_protocol]?.name || "CAN / Auto (Directo Navegador)");
+
         const atrv = await this._sendTracked("ATRV", 200);
         const parsedV = OBDCore.parseAtrvVoltage(atrv);
         if (parsedV !== null) this.batteryVoltage = parsedV;
-        this.adapterVersion = (atz || "ELM327").replace(/ATZ/gi, "").trim() || "ELM327 Browser";
-        this.protocol = "CAN / Auto (Directo Navegador)";
+        this.adapterVersion = (atz || ati || "ELM327").replace(/ATZ|ATI/gi, "").trim() || "ELM327 Browser";
+        this.protocol = detectedProto;
         await this.discoverPids();
         _tlog("info", "transports", "elm_init_complete", "ELM327 initialized", {
           adapterVersion: this.adapterVersion,
           batteryVoltage: this.batteryVoltage,
+          busProtocol: this.busProtocol,
+          dialect: this.dialect,
+          adapterCapabilities: this.adapterCapabilities,
           supportedCount: this.supportedIds.length,
         });
       } catch (err) {
@@ -570,7 +641,7 @@
     }
 
     async _switchModuleDirect(moduleDef) {
-      const cmds = buildModuleSwitchCmds(moduleDef);
+      const cmds = buildModuleSwitchCmds(moduleDef, this.adapterCapabilities);
       const ctx = {
         module_code: moduleDef?.code || "ECM",
         tx_id: moduleDef?.tx_id || "7DF",
@@ -601,7 +672,9 @@
           effTimeout
         );
         this.activeModuleCode = "ECM";
-        this.activeTxId = res.bus_protocol === "ATSP7" || res.bus_protocol === "ATSP9" ? "18DB33F1" : "7DF";
+        const is29 = ["ATSP7", "ATSP9", "ATSPA", "STP54", "STP64"].includes(res.bus_protocol);
+        const isJ1850 = ["ATSP1", "ATSP2"].includes(res.bus_protocol);
+        this.activeTxId = is29 ? "18DB33F1" : (isJ1850 ? (res.bus_protocol === "ATSP1" ? "616AF1" : "686AF1") : "7DF");
         this.activeRxId = "";
         return res;
       });
@@ -1362,26 +1435,72 @@
       this._reading = false;
     }
 
-    async connect(baudRate = 38400) {
-      if (!navigator.serial) {
+    async connect(baudRate = 38400, opts = {}) {
+      const nav = global.navigator || (typeof navigator !== "undefined" ? navigator : null);
+      if (!nav?.serial) {
         return { ok: false, message: "Su navegador no soporta Web Serial. Use Chrome o Edge en Windows, Linux o macOS." };
       }
+      const initialBaud = Number(baudRate) || 38400;
       try {
-        this.port = await navigator.serial.requestPort();
-        await this.port.open({ baudRate: Number(baudRate) || 38400 });
+        this.port = await nav.serial.requestPort();
+        await this.port.open({ baudRate: initialBaud });
         this.writer = this.port.writable.getWriter();
         this.reader = this.port.readable.getReader();
         this._reading = true;
         this._readLoop();
         this.mode = "serial";
+        this.baudRate = initialBaud;
         await this.initELM();
-        _tlog("info", "transports", "serial_connected", `Connected Web Serial (${baudRate} baud)`);
-        return { ok: true, message: `Conectado por Web Serial (${baudRate} baud)` };
+        if (opts.targetStnBaud && this.adapterCapabilities?.supports_stn && Number(opts.targetStnBaud) !== initialBaud) {
+          await this.negotiateStnBaud(Number(opts.targetStnBaud));
+        }
+        _tlog("info", "transports", "serial_connected", `Connected Web Serial (${this.baudRate} baud)`);
+        return { ok: true, message: `Conectado por Web Serial (${this.baudRate} baud)` };
       } catch (e) {
         this.mode = "disconnected";
-        _tlog("error", "transports", "serial_connect_error", e?.message || String(e), { baudRate, error: e });
+        _tlog("error", "transports", "serial_connect_error", e?.message || String(e), { baudRate: initialBaud, error: e });
         return { ok: false, message: `Error Web Serial: ${e.message}` };
       }
+    }
+
+    async negotiateStnBaud(targetBaud = 500000) {
+      const target = Number(targetBaud);
+      if (!this.port || !target || target === this.baudRate) return { ok: false, baudRate: this.baudRate };
+      const ack = await this._sendTracked(`STBR ${target}`, 300);
+      if (!/OK/i.test(ack || "")) {
+        return { ok: false, baudRate: this.baudRate, message: ack || "STBR rejected" };
+      }
+      const prevBaud = this.baudRate || 38400;
+      this._reading = false;
+      try { if (this.reader) { await this.reader.cancel(); this.reader.releaseLock(); } } catch (_) {}
+      try { if (this.writer) this.writer.releaseLock(); } catch (_) {}
+      try { await this.port.close(); } catch (_) {}
+      try {
+        await this.port.open({ baudRate: target });
+        this.writer = this.port.writable.getWriter();
+        this.reader = this.port.readable.getReader();
+        this._reading = true;
+        this._readLoop();
+        const stiCheck = await this.sendAT("STI", 300);
+        if (stiCheck && /STN|VLINKER/i.test(stiCheck)) {
+          this.baudRate = target;
+          return { ok: true, baudRate: target, sti: stiCheck };
+        }
+      } catch (_) {}
+      // Safe fallback to previous baud
+      try {
+        this._reading = false;
+        try { if (this.reader) { await this.reader.cancel(); this.reader.releaseLock(); } } catch (_) {}
+        try { if (this.writer) this.writer.releaseLock(); } catch (_) {}
+        try { await this.port.close(); } catch (_) {}
+        await this.port.open({ baudRate: prevBaud });
+        this.writer = this.port.writable.getWriter();
+        this.reader = this.port.readable.getReader();
+        this._reading = true;
+        this._readLoop();
+        this.baudRate = prevBaud;
+      } catch (_) {}
+      return { ok: false, baudRate: this.baudRate };
     }
 
     async _readLoop() {
@@ -1603,10 +1722,12 @@
         return "ELM327 v2.1 (Simulador OBD2 Studio)";
       }
       if (["ATE0", "ATL0", "ATCAF1", "ATAL"].includes(cCompact) || cCompact.startsWith("ATST") || cCompact.startsWith("ATSW")) return "OK";
-      if (["ATSP0", "ATSP3", "ATSP4", "ATSP5", "ATSP6", "ATSP7", "ATSP8", "ATSP9"].includes(cCompact)) {
+      if (OBDCore.BUS_PROTOCOLS?.[cCompact]) {
         this._demoBusProtocol = cCompact;
         return "OK";
       }
+      if (cCompact === "ATI") return "ELM327 v2.1";
+      if (cCompact === "STI") return "?";
       if (cCompact === "ATFI" || cCompact === "ATSI") return "BUS INIT: ...OK";
       if (cCompact === "ATH1") { this._demoAth1 = true; return "OK"; }
       if (cCompact === "ATH0") { this._demoAth1 = false; return "OK"; }
@@ -1617,7 +1738,11 @@
       if (cCompact.startsWith("ATCRA")) { this._demoRx = cCompact.slice(5); return "OK"; }
       if (cCompact === "ATRV") return `${this.batteryVoltage || 14.2}V`;
       if (cCompact === "ATDP") return "AUTO, ISO 15765-4 (CAN 11/500)";
-      if (cCompact === "ATDPN") return "6";
+      if (cCompact === "ATDPN") {
+        const bp = this._demoBusProtocol || "ATSP6";
+        const num = bp.startsWith("ATSP") ? bp.slice(4) : bp.slice(3);
+        return `A${num || "6"}`;
+      }
 
       const isMusso = this._isMusso();
       const isDiesel = this._isMusso() || (OBDCore.ProfileStore?.getVehicle(this.vehicleSlug)?.fuel_type === "diesel");
@@ -2132,6 +2257,9 @@
           this.mode = "wifi";
           this.adapterVersion = res.obd?.adapter_version || "ELM327 Wi-Fi";
           this.protocol = res.obd?.protocol || "ISO 15765-4 CAN (Wi-Fi Bridge)";
+          this.busProtocol = res.obd?.bus_protocol || "ATSP6";
+          this.dialect = res.obd?.dialect || "elm";
+          this.adapterCapabilities = res.obd?.adapter_capabilities || {};
           this.batteryVoltage = res.obd?.battery_voltage;
           await this.discoverPids();
           _tlog("info", "transports", "wifi_bridge_connected", `Connected Wi-Fi Bridge (${ip}:${port})`, {
@@ -2583,6 +2711,10 @@
     async _sendTracked(cmd, timeoutMs = 1500, ctx = {}) {
       const t0 = performance.now();
       const raw = await this._sendPluginCommand(cmd, timeoutMs, ctx.delayMs || 0);
+      const normCmd = OBDCore.normalizeBusProtocol ? OBDCore.normalizeBusProtocol(cmd) : String(cmd || "").trim().toUpperCase();
+      if (normCmd && OBDCore.BUS_PROTOCOLS?.[normCmd] && !/(\?|ERROR|UNABLE)/i.test(raw || "")) {
+        this.busProtocol = normCmd;
+      }
       this._logBus(cmd, raw, performance.now() - t0, ctx);
       return raw;
     }
@@ -2649,7 +2781,7 @@
         this.lastError = null;
 
         await this._enqueue(() => this.initELM());
-        this.protocol = res?.protocol || `TCP Wi-Fi Nativo (${targetHost}:${targetPort})`;
+        this.protocol = res?.protocol || this.protocol || `TCP Wi-Fi Nativo (${targetHost}:${targetPort})`;
         _tlog("info", "transports", "capacitor_tcp_connected", `Connected Capacitor TCP (${targetHost}:${targetPort})`, {
           host: targetHost,
           port: targetPort,

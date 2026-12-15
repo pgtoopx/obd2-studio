@@ -11,7 +11,11 @@ const SCAN_MODE_LABELS = {
   standard_can_11bit: "CAN 11-bit Ampliado",
   full_11bit_700_7ff: "Barrido 700..7FF",
   can_29bit: "CAN 29-bit",
-  kwp2000_legacy: "KWP2000 Legacy",
+  ms_can: "MS-CAN 11-bit 125k (STN)",
+  sw_can: "SW-CAN GMLAN 33.3k (STN)",
+  j1939: "SAE J1939 29-bit",
+  kwp2000_legacy: "KWP2000 / ISO 9141-2 Legacy",
+  j1850_legacy: "SAE J1850 PWM / VPW Legacy",
 };
 
 function _discoveryStatusLabel(status) {

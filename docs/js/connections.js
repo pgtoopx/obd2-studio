@@ -1061,7 +1061,10 @@ function updateConnectionHeader() {
     }
     if (dot) dot.className = `w-2 h-2 rounded-full ${dotCls} pulse-dot`;
     if (txt) txt.innerText = label;
-    if (sub) sub.innerText = `${activeTransport?.adapterVersion || "ELM327"} • ${activeTransport?.protocol || ""}`;
+    if (sub) {
+      const stnTag = activeTransport?.adapterCapabilities?.supports_stn ? " [STN]" : "";
+      sub.innerText = `${activeTransport?.adapterVersion || "ELM327"}${stnTag} • ${activeTransport?.protocol || ""}`;
+    }
     discBtn?.classList.remove("hidden");
     discBtnTop?.classList.remove("hidden");
     modalDiscSec?.classList.remove("hidden");
