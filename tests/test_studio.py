@@ -3160,6 +3160,10 @@ class TestAiMcpAndRawAnalysisHttp(unittest.TestCase):
                 with mock.patch.dict(os.environ, {"OBD_API_TOKEN": "top-secret-token", "OBD_API_AUTH_ALL": "1"}):
                     st, api_denied = _http_json(f"{base}/api/status")
                     self.assertEqual(st, 401)
+                    # Percent-encoded path bypass attempt must also be rejected
+                    st, enc_denied = _http_json(f"{base}/%61pi/vehicles/generic_obd2")
+                    self.assertEqual(enc_denied["ok"], False)
+                    self.assertEqual(st, 401)
                     st, api_ok = _http_json(f"{base}/api/status", headers={"Authorization": "Bearer top-secret-token"})
                     self.assertEqual(st, 200)
                     # Static UI stays accessible

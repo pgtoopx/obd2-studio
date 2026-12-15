@@ -937,6 +937,8 @@ def analyze_raw(
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
 
+    if vin is not None and not isinstance(vin, str):
+        vin = str(vin)
     if vin and not session_meta.get("vin"):
         session_meta["vin"] = vin
 

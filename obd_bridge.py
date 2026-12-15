@@ -185,6 +185,8 @@ def validate_connect_target(host, port):
     host_str = str(host or "").strip()
     if not host_str or len(host_str) > 253:
         raise ValueError("Host/IP de adaptador inválido")
+    if isinstance(port, bool):
+        raise ValueError("port inválido: debe ser un entero")
     try:
         port_int = int(35000 if (port is None or port == "") else port)
     except (TypeError, ValueError) as exc:

@@ -221,13 +221,34 @@ class StudioHandler(SimpleHTTPRequestHandler):
             reference_catalog=getattr(self.server, "reference_catalog", None),
         )
 
-    def _check_auth(self, path):
+    def _drain_request_body(self, max_drain=65536):
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            return True
+        try:
+            length = int(raw_len)
+        except (TypeError, ValueError):
+            return False
+        if length <= 0:
+            return True
+        if length > max_drain:
+            return False
+        remaining = length
+        while remaining > 0:
+            chunk = self.rfile.read(min(remaining, 8192))
+            if not chunk:
+                return False
+            remaining -= len(chunk)
+        return True
+
+    def _check_auth(self, parts):
         token = os.environ.get("OBD_API_TOKEN", "").strip()
         if not token:
             return True
-        is_mcp = path == "/mcp"
+        is_mcp = parts == ["mcp"]
+        is_api = len(parts) >= 1 and parts[0] == "api"
         auth_all = os.environ.get("OBD_API_AUTH_ALL", "").strip() == "1"
-        if not is_mcp and not (auth_all and path.startswith("/api/")):
+        if not is_mcp and not (auth_all and is_api):
             return True
         auth_header = (self.headers.get("Authorization") or "").strip()
         supplied = ""
@@ -235,13 +256,19 @@ class StudioHandler(SimpleHTTPRequestHandler):
             supplied = auth_header[7:].strip()
         if not supplied:
             supplied = (self.headers.get("X-API-Key") or "").strip()
-        if supplied and hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8")):
+        if supplied and hmac.compare_digest(
+            supplied.encode("utf-8", errors="surrogateescape"),
+            token.encode("utf-8", errors="surrogateescape"),
+        ):
             return True
-        self.close_connection = True
+        drained = self._drain_request_body()
+        if not drained:
+            self.close_connection = True
         try:
             body = json.dumps({"ok": False, "error": "Unauthorized"}).encode("utf-8")
             self.send_response(401)
-            self.send_header("Connection", "close")
+            if not drained:
+                self.send_header("Connection", "close")
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("WWW-Authenticate", "Bearer")
             self.send_header("Cache-Control", "no-store")
@@ -364,10 +391,10 @@ class StudioHandler(SimpleHTTPRequestHandler):
         qs = parse_qs(parsed_url.query)
         parts = [unquote(p) for p in path.strip("/").split("/") if p]
 
-        if not self._check_auth(path):
+        if not self._check_auth(parts):
             return
 
-        if path == "/mcp":
+        if parts == ["mcp"]:
             return self._send_json({
                 **SERVER_INFO,
                 "transport": "streamable-http",
@@ -653,9 +680,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
     def _handle_post(self):
         path = urlparse(self.path).path
         parts = [unquote(p) for p in path.strip("/").split("/") if p]
-        if not self._check_auth(path):
+        if not self._check_auth(parts):
             return
-        if path == "/mcp":
+        if parts == ["mcp"]:
             try:
                 body = self._read_json(allow_list=True)
             except _PayloadTooLargeError as exc:
@@ -1163,7 +1190,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
     def _handle_put(self):
         path = urlparse(self.path).path
         parts = [unquote(p) for p in path.strip("/").split("/") if p]
-        if not self._check_auth(path):
+        if not self._check_auth(parts):
             return
         try:
             body = self._read_json()
@@ -1254,7 +1281,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
     def _handle_delete(self):
         path = urlparse(self.path).path
         parts = [unquote(p) for p in path.strip("/").split("/") if p]
-        if not self._check_auth(path):
+        if not self._check_auth(parts):
             return
 
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "vehicles":
