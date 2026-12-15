@@ -96,11 +96,12 @@ async function scanDTCs() {
 
   let monitorsHtml = "";
   if (res.monitors && Object.keys(res.monitors).length) {
+    const monLabels = res.readiness?.since_clear?.monitors || {};
     monitorsHtml = `
       <div class="mt-3 flex flex-wrap gap-2">
         ${Object.entries(res.monitors).map(([k, v]) => `
           <span class="px-2.5 py-1 rounded-lg text-[11px] font-mono border ${v === "OK" ? "bg-emerald-950/40 border-emerald-500/30 text-emerald-300" : "bg-amber-950/40 border-amber-500/30 text-amber-300"}">
-            ${escapeHtml(k.toUpperCase())}: ${escapeHtml(v)}
+            ${escapeHtml(monLabels[k]?.label || k.toUpperCase())}: ${escapeHtml(v)}
           </span>`).join("")}
       </div>`;
   }

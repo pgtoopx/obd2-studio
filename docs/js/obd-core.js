@@ -850,6 +850,18 @@
     return `Desconocido (0x${byteVal.toString(16).toUpperCase().padStart(2, "0")})`;
   }
 
+  function parseAtrvVoltage(rawText) {
+    if (rawText === null || rawText === undefined) return null;
+    const lines = String(rawText).replace(/>/g, "").replace(/\r/g, "\n").split("\n");
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.toUpperCase() === "ATRV") continue;
+      const m = line.match(/^(\d+(?:\.\d+)?)V$/i);
+      if (m) return Math.round(parseFloat(m[1]) * 100) / 100;
+    }
+    return null;
+  }
+
   function _runSpecialDecoder(name, ints, hexs, rawText = null) {
     if (name === "fuel_system_03") {
       if (!ints.length) return null;
@@ -884,11 +896,7 @@
     if (name === "dpf_regen_avgt") return decDpfRegenAvgT(hexs);
     if (name === "dpf_regen_avgd") return decDpfRegenAvgD(hexs);
     if (name === "atrv") {
-      if (rawText !== null && rawText !== undefined) {
-        const m = String(rawText).match(/(\d+(?:\.\d+)?)/);
-        if (m) return Math.round(parseFloat(m[1]) * 100) / 100;
-      }
-      return null;
+      return parseAtrvVoltage(rawText);
     }
     if (name === "ascii") {
       if (!ints.length) return null;
@@ -3699,6 +3707,7 @@
     decodeUdsSnapshot,
     decodeUdsExtendedData,
     decodeImReadiness,
+    parseAtrvVoltage,
     decodeMode06Results,
     decodeMode09Cvn,
     decodeMode09Ipt,

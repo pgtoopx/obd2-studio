@@ -428,6 +428,56 @@ test("lookupWmiOffline resolves exact 3-char and 2-char WMI prefixes offline", (
   assert.equal(obdCore.lookupWmiOffline("ZZ"), null);
 });
 
+test("issue #1: strict ATRV parsing and readiness support-bit / diesel monitors", async () => {
+  const sandbox = loadTransportsSandbox();
+  const obdCore = sandbox.OBDCore;
+  const { DirectELMEngine } = sandbox.OBDTransports;
+
+  // Bug 4: strict ATRV
+  assert.equal(obdCore.decodeSignal({ special_decoder: "atrv" }, [], "14.2V"), 14.2);
+  assert.equal(obdCore.decodeSignal({ special_decoder: "atrv" }, [], "ATRV\n12.8V\r>"), 12.8);
+  assert.equal(obdCore.decodeSignal({ special_decoder: "atrv" }, [], "41 0C 0F A0"), null);
+  assert.equal(obdCore.decodeSignal({ special_decoder: "atrv" }, [], "ELM327 v2.1"), null);
+
+  const engine = new DirectELMEngine();
+  engine.mode = "tcp";
+  let nextAtrv = "41 0C 0F A0";
+  let next0101 = "7E8 06 41 01 81 0E EB 41";
+  engine.sendAT = async (cmd) => {
+    if (cmd === "ATRV") return nextAtrv;
+    if (cmd === "0101") return next0101;
+    if (cmd === "03") return "7E8 04 43 01 02 99";
+    return "NO DATA";
+  };
+
+  await engine.pollIds(["ATRV"]);
+  assert.equal(engine.latest["ATRV"], undefined);
+  assert.equal(engine.batteryVoltage, null);
+
+  nextAtrv = "13.9V";
+  await engine.pollIds(["ATRV"]);
+  assert.equal(engine.latest["ATRV"].value, 13.9);
+  assert.equal(engine.batteryVoltage, 13.9);
+
+  // Bug 8: readiness support bits & diesel monitors (Musso 81 0E EB 41)
+  const dieselDtcs = await engine.readDTCs();
+  assert.equal(dieselDtcs.mil_on, true);
+  assert.equal(dieselDtcs.dtc_count, 1);
+  assert.equal(dieselDtcs.monitors.boost_pressure, "OK");
+  assert.equal(dieselDtcs.monitors.nox_scr_monitor, "OK");
+  assert.equal(dieselDtcs.monitors.exhaust_gas_sensor, "OK");
+  assert.equal(dieselDtcs.monitors.egr_vvt, "OK");
+  assert.equal(dieselDtcs.monitors.pm_filter, "Pendiente");
+  assert.equal(dieselDtcs.monitors.nmhc_catalyst, "Pendiente");
+
+  // Spark readiness must respect support bits and not emit diesel dpf_pm
+  next0101 = "7E8 06 41 01 00 07 61 00";
+  const sparkDtcs = await engine.readDTCs();
+  assert.equal(sparkDtcs.monitors.catalyst, "OK");
+  assert.equal(sparkDtcs.monitors.o2_sensor, "OK");
+  assert.equal(sparkDtcs.monitors.dpf_pm, undefined);
+});
+
 function loadTransportsSandbox(extraGlobals = {}) {
   const obdCore = loadOBDCore();
   const code = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "transports.js"), "utf8");

@@ -45,6 +45,7 @@ from protocol_engine import (
     discover_ecus as engine_discover_ecus,
     extract_response_payload,
     match_vehicle_profile,
+    parse_atrv_voltage,
     parse_elm_frames,
     read_ecu_ident_sheet as engine_read_ecu_ident_sheet,
     sweep_uds_dids as engine_sweep_uds_dids,
@@ -1116,11 +1117,9 @@ class OBDBridge:
                     detected_proto = atdp
 
                 atrv = self._raw_cmd("ATRV", delay=0.15)
-                try:
-                    self.battery_voltage = float(atrv.replace("V", "").strip())
-                except Exception as exc:
-                    self.battery_voltage = None
-                    self.app_logger.warn("bridge", "atrv_parse_error", f"No se pudo parsear ATRV '{atrv}': {exc}")
+                self.battery_voltage = parse_atrv_voltage(atrv)
+                if self.battery_voltage is None and atrv:
+                    self.app_logger.warn("bridge", "atrv_parse_error", f"No se pudo parsear ATRV '{atrv}'")
 
                 self.adapter_version = atz.replace("ATZ", "").strip() or "ELM327 Wi-Fi"
                 self.protocol = detected_proto
@@ -1293,21 +1292,20 @@ class OBDBridge:
         """Decodifica una respuesta OBD/UDS dando precedencia a la definición del perfil."""
         c_up = "".join(str(cmd or "").split()).upper()
         if c_up == "ATRV":
-            try:
-                val = round(float(str(raw).replace("V", "").strip()), 2)
+            val = parse_atrv_voltage(raw)
+            if val is not None:
                 self.battery_voltage = val
                 unit = (sig_def or cat_meta or {}).get("unit", "V")
                 return val, unit, str(raw)
-            except Exception as exc:
-                self.app_logger.log_once(
-                    "decode_atrv_err",
-                    level="warn",
-                    scope="decoder",
-                    event="atrv_decode_error",
-                    message=f"Error decodificando ATRV '{raw}': {exc}",
-                    cooldown_s=30.0,
-                )
-                return None, "", ""
+            self.app_logger.log_once(
+                "decode_atrv_err",
+                level="warn",
+                scope="decoder",
+                event="atrv_decode_error",
+                message=f"ATRV inválido descartado '{raw}'",
+                cooldown_s=30.0,
+            )
+            return None, "", ""
 
         expected_prefix = (sig_def or {}).get("response_prefix")
         if not expected_prefix:

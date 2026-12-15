@@ -132,6 +132,24 @@ def _decode_fuel_system_byte(byte_val):
     return f"Unknown (0x{byte_val:02X})"
 
 
+_ATRV_LINE_RE = re.compile(r"^(\d+(?:\.\d+)?)V$", re.IGNORECASE)
+
+
+def parse_atrv_voltage(raw_text):
+    """Parse ELM327 ATRV responses strictly matching ^\\d+(\\.\\d+)?V$ per line."""
+    if raw_text is None:
+        return None
+    cleaned = str(raw_text).replace(">", "").replace("\r", "\n")
+    for line in cleaned.split("\n"):
+        line = line.strip()
+        if not line or line.upper() == "ATRV":
+            continue
+        m = _ATRV_LINE_RE.match(line)
+        if m:
+            return round(float(m.group(1)), 2)
+    return None
+
+
 def _run_special_decoder(name, ints, hexs, raw_text=None):
     if name == "fuel_system_03":
         if not ints:
@@ -190,11 +208,7 @@ def _run_special_decoder(name, ints, hexs, raw_text=None):
     if name == "dpf_regen_avgd":
         return dec_dpf_regen_avgd(hexs)
     if name == "atrv":
-        if raw_text is not None:
-            m = re.search(r"(\d+(?:\.\d+)?)", str(raw_text))
-            if m:
-                return round(float(m.group(1)), 2)
-        return None
+        return parse_atrv_voltage(raw_text)
     if name == "ascii":
         if not ints:
             return None

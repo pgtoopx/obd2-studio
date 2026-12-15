@@ -139,8 +139,8 @@
   function _decodePolledSignal(cmd, raw, catMeta, profMeta) {
     const cUp = String(cmd || "").replace(/\s+/g, "").toUpperCase();
     if (cUp === "ATRV") {
-      const v = parseFloat(String(raw).replace(/[^0-9.]/g, ""));
-      return Number.isNaN(v) ? null : { value: v, rawHex: raw, isBattery: true };
+      const v = OBDCore.parseAtrvVoltage(raw);
+      return v === null ? null : { value: v, rawHex: raw, isBattery: true };
     }
 
     if (_hasExplicitProfileDecoder(profMeta)) {
@@ -506,8 +506,8 @@
         await this._sendTracked("ATSP0", 200);
         await this._sendTracked("ATST32", 150);
         const atrv = await this._sendTracked("ATRV", 200);
-        const parsedV = parseFloat(String(atrv).replace(/[^0-9.]/g, ""));
-        if (!Number.isNaN(parsedV)) this.batteryVoltage = parsedV;
+        const parsedV = OBDCore.parseAtrvVoltage(atrv);
+        if (parsedV !== null) this.batteryVoltage = parsedV;
         this.adapterVersion = (atz || "ELM327").replace(/ATZ/gi, "").trim() || "ELM327 Browser";
         this.protocol = "CAN / Auto (Directo Navegador)";
         await this.discoverPids();
@@ -962,17 +962,19 @@
         let milOn = false;
         let dtcCount = 0;
         const monitors = {};
+        let readiness = null;
         if (b0101.length >= 4) {
-          const ba = parseInt(b0101[0], 16);
-          const bb = parseInt(b0101[1], 16);
-          const bd = parseInt(b0101[3], 16);
-          milOn = Boolean(ba & 0x80);
-          dtcCount = ba & 0x7f;
-          monitors.misfire = !(bb & 0x10) ? "OK" : "Pendiente";
-          monitors.fuel_system = !(bb & 0x20) ? "OK" : "Pendiente";
-          monitors.components = !(bb & 0x40) ? "OK" : "Pendiente";
-          monitors.egr_vvt = !(bd & 0x80) ? "OK" : "Pendiente";
-          monitors.dpf_pm = !(bd & 0x40) ? "OK" : "Pendiente";
+          readiness = OBDCore.decodeImReadiness(b0101);
+          if (readiness?.ok) {
+            milOn = Boolean(readiness.mil_on);
+            dtcCount = Number(readiness.dtc_count || 0);
+            const scMons = readiness.since_clear?.monitors || {};
+            for (const [k, m] of Object.entries(scMons)) {
+              if (m && m.supported) {
+                monitors[k] = m.status === "ready" ? "OK" : "Pendiente";
+              }
+            }
+          }
         }
 
         const parseMode = async (cmdHex, respMode) => {
@@ -1082,7 +1084,7 @@
           }
         }
 
-        return { ok: true, mil_on: milOn, dtc_count: dtcCount, confirmed, pending, permanent, monitors, freeze_frame: ff };
+        return { ok: true, mil_on: milOn, dtc_count: dtcCount, confirmed, pending, permanent, monitors, readiness, freeze_frame: ff };
       });
     }
 
@@ -2919,8 +2921,8 @@
       if (atrvStream?.length && atrvStream[0].value_num !== null && atrvStream[0].value_num !== undefined) {
         this.batteryVoltage = Number(atrvStream[0].value_num);
       } else if (this._byCmd.has("ATRV")) {
-        const v = parseFloat(String(this._byCmd.get("ATRV")[0].raw).replace(/[^0-9.]/g, ""));
-        if (!Number.isNaN(v)) this.batteryVoltage = v;
+        const v = OBDCore.parseAtrvVoltage(this._byCmd.get("ATRV")[0].raw);
+        if (v !== null) this.batteryVoltage = v;
       }
 
       await this.discoverPids();

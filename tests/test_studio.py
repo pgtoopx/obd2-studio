@@ -2721,6 +2721,16 @@ class TestUniversalizationBaseline(unittest.TestCase):
         self.assertEqual(dtcs["monitors"]["catalyst"], "OK")
         self.assertNotIn("dpf_pm", dtcs["monitors"])
 
+        # Bug 4: strict ATRV parsing rejects non-voltage PID responses
+        self.assertEqual(decode_signal({"special_decoder": "atrv"}, [], raw_text="14.2V"), 14.2)
+        self.assertEqual(decode_signal({"special_decoder": "atrv"}, [], raw_text="ATRV\n12.8V\r>"), 12.8)
+        self.assertIsNone(decode_signal({"special_decoder": "atrv"}, [], raw_text="41 0C 0F A0"))
+        self.assertIsNone(decode_signal({"special_decoder": "atrv"}, [], raw_text="ELM327 v2.1"))
+        val_bad, _, _ = bridge._decode_polled_signal("ATRV", "ATRV", "7E8 04 41 0C 0F A0", {}, {})
+        self.assertIsNone(val_bad)
+        val_ok, _, _ = bridge._decode_polled_signal("ATRV", "ATRV", "13.9V", {}, {})
+        self.assertEqual(val_ok, 13.9)
+
         def tx_accept_44(cmd, delay=0.1):
             c = cmd.strip().upper()
             if c == "010C":
