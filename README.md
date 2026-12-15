@@ -5,6 +5,7 @@ A universal, installable **PWA (Progressive Web App)** and cross-platform Python
 - **Live Static App (GitHub Pages):** [https://pgtoopx.github.io/obd2-studio/](https://pgtoopx.github.io/obd2-studio/)
 - **Cloud SQLite Server (Cloudflare):** `https://obd2.cognifycl.online`
 - **Android APK (`mobile/`):** [mobile/dist/obd2-studio-debug.apk](mobile/dist/obd2-studio-debug.apk) (see [mobile/README.md](mobile/README.md) and [AGENTS.md](AGENTS.md))
+- **AI / MCP & REST API Guide:** [API_USAGE.md](API_USAGE.md) (`python mcp_server.py`, `/mcp`, `/api/analyze/raw`, `/api/openapi.json`)
 
 ## Transport Compatibility Matrix
 
