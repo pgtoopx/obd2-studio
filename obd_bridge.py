@@ -4,6 +4,7 @@ Thread-safe para backend web en tiempo real.
 """
 
 import csv
+import ipaddress
 import math
 import os
 import platform
@@ -177,6 +178,33 @@ def connect_wifi_ssid(ssid="V-LINK"):
         return False, e.output.strip() if e.output else str(e)
     except Exception as e:
         return False, str(e)
+
+
+def validate_connect_target(host, port):
+    """Validates adapter TCP host/port and blocks public IPs unless OBD_ALLOW_PUBLIC_TARGET=1."""
+    host_str = str(host or "").strip()
+    if not host_str or len(host_str) > 253:
+        raise ValueError("Host/IP de adaptador inválido")
+    try:
+        port_int = int(35000 if (port is None or port == "") else port)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("port inválido: debe ser un entero") from exc
+    if port_int < 1 or port_int > 65535:
+        raise ValueError("port inválido: rango permitido 1..65535")
+    if os.environ.get("OBD_ALLOW_PUBLIC_TARGET") == "1":
+        return host_str, port_int
+    low = host_str.lower()
+    if low == "localhost" or low.endswith(".local"):
+        return host_str, port_int
+    try:
+        addr = ipaddress.ip_address(host_str)
+    except ValueError as exc:
+        raise ValueError(
+            f"Destino '{host_str}' no permitido: use IP privada/loopback o hostname .local"
+        ) from exc
+    if not (addr.is_private or addr.is_loopback or addr.is_link_local):
+        raise ValueError(f"IP pública '{host_str}' no permitida para conexión directa")
+    return host_str, port_int
 
 
 class OBDBridge:
