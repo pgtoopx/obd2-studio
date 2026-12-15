@@ -99,6 +99,7 @@ public class ElmBluetoothPlugin extends Plugin {
     private BluetoothSocket rfcommSocket;
     private InputStream rfcommIn;
     private OutputStream rfcommOut;
+    private volatile boolean rfcommPendingLatePrompt = false;
 
     // BLE GATT state
     private BluetoothGatt bluetoothGatt;
@@ -116,6 +117,7 @@ public class ElmBluetoothPlugin extends Plugin {
     private volatile CountDownLatch bleDescriptorLatch;
     private volatile boolean bleConnected = false;
     private volatile String bleConnectError = null;
+    private volatile boolean blePendingLatePrompt = false;
 
     // Shared connection state
     private String activeMode = "disconnected"; // "ble" | "classic" | "disconnected"
@@ -1014,6 +1016,32 @@ public class ElmBluetoothPlugin extends Plugin {
 
     private JSObject executeRfcommCommand(String cmd, int timeoutMs, int delayMs) throws IOException {
         long startNs = System.nanoTime();
+        if (rfcommPendingLatePrompt) {
+            long drainDeadline = System.currentTimeMillis() + 120;
+            byte[] dump = new byte[256];
+            while (System.currentTimeMillis() < drainDeadline) {
+                if (rfcommIn.available() > 0) {
+                    int n = rfcommIn.read(dump, 0, Math.min(dump.length, rfcommIn.available()));
+                    if (n <= 0) break;
+                    boolean sawPrompt = false;
+                    for (int i = 0; i < n; i++) {
+                        if (dump[i] == '>') {
+                            sawPrompt = true;
+                            break;
+                        }
+                    }
+                    if (sawPrompt) break;
+                } else {
+                    try {
+                        Thread.sleep(10);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+            rfcommPendingLatePrompt = false;
+        }
         drainRfcommInput();
 
         String cleanCmd = cmd == null ? "" : cmd.trim();
@@ -1067,6 +1095,7 @@ public class ElmBluetoothPlugin extends Plugin {
 
         long latencyMs = Math.round((System.nanoTime() - startNs) / 1_000_000.0);
         if (!foundPrompt) {
+            rfcommPendingLatePrompt = true;
             JSObject toutData = new JSObject();
             toutData.put("cmd", cleanCmd);
             toutData.put("timeoutMs", timeoutMs);
@@ -1089,6 +1118,24 @@ public class ElmBluetoothPlugin extends Plugin {
         long startNs = System.nanoTime();
         String cleanCmd = cmd == null ? "" : cmd.trim();
         byte[] payload = (cleanCmd + "\r").getBytes(StandardCharsets.US_ASCII);
+
+        if (blePendingLatePrompt) {
+            CountDownLatch drainLatch = null;
+            synchronized (bleLock) {
+                if (bleRxBuffer.indexOf(">") < 0) {
+                    drainLatch = new CountDownLatch(1);
+                    blePromptLatch = drainLatch;
+                }
+            }
+            if (drainLatch != null) {
+                try {
+                    drainLatch.await(100, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            blePendingLatePrompt = false;
+        }
 
         synchronized (bleLock) {
             bleRxBuffer.setLength(0);
@@ -1177,6 +1224,7 @@ public class ElmBluetoothPlugin extends Plugin {
 
         long latencyMs = Math.round((System.nanoTime() - startNs) / 1_000_000.0);
         if (!foundPrompt) {
+            blePendingLatePrompt = true;
             JSObject toutData = new JSObject();
             toutData.put("cmd", cleanCmd);
             toutData.put("timeoutMs", timeoutMs);

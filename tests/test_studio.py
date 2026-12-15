@@ -321,6 +321,8 @@ class TestDecoderParity(unittest.TestCase):
             extract_data_bytes("7E8 10 0B 41 70 01 41 03 04\n7E8 21 05 06 07 08 09 00 00", "41", "70"),
             ["01", "41", "03", "04", "05", "06", "07", "08", "09"],
         )
+        # No debe capturar falsamente 41 0C dentro del payload de otro PID (ej. 0105)
+        self.assertEqual(extract_data_bytes("7E8 05 41 05 41 0C 00", "41", "0C"), [])
 
 
 class TestProtocolEngine(unittest.TestCase):

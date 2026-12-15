@@ -1732,13 +1732,34 @@
     return { ok: true, nodi, counters };
   }
 
+  function responseMatchesCommandEcho(cmd, rawStr) {
+    if (!cmd || !rawStr || typeof rawStr !== "string") return true;
+    const normCmd = String(cmd).replace(/\s+/g, "").toUpperCase();
+    const lines = rawStr.replace(/>/g, "").replace(/\r/g, "\n").split("\n");
+    for (const ln of lines) {
+      const trimmed = ln.trim();
+      if (!trimmed) continue;
+      const compact = trimmed.replace(/\s+/g, "").toUpperCase();
+      if (/^(?:AT[A-Z0-9]+|0[1-9A-F][0-9A-F]{2}|[123][0-9A-F]{3,5})$/.test(compact) && !trimmed.includes(":")) {
+        if (compact.length <= 6 && compact !== normCmd) {
+          return false;
+        }
+      }
+      break;
+    }
+    return true;
+  }
+
   function extractDataBytes(rawStr, expectedMode, expectedPidHex) {
     if (!rawStr || typeof rawStr !== "string") return [];
     const m = String(expectedMode || "").toUpperCase();
     const p = String(expectedPidHex || "").toUpperCase();
 
-    const { dataBytes } = extractResponsePayload(rawStr, `${m}${p}`);
+    const { dataBytes, parsed } = extractResponsePayload(rawStr, `${m}${p}`);
     if (dataBytes && dataBytes.length) return dataBytes;
+    if ((parsed?.frames?.length || 0) > 0 || (parsed?.negative_responses?.length || 0) > 0) {
+      return [];
+    }
 
     if (/NO DATA|ERROR|UNABLE|STOPPED/i.test(rawStr)) return [];
     const tokens = rawStr.replace(/[\r\n:]/g, " ").trim().split(/\s+/);
@@ -3694,6 +3715,7 @@
     describeNrc,
     decodeDtcPair,
     extractDataBytes,
+    responseMatchesCommandEcho,
     parseBitmaskPids,
     parseMode09Ascii,
     parseElmFrames,

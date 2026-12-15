@@ -137,6 +137,13 @@
   }
 
   function _decodePolledSignal(cmd, raw, catMeta, profMeta) {
+    if (OBDCore.responseMatchesCommandEcho && !OBDCore.responseMatchesCommandEcho(cmd, raw)) {
+      _tlogOnce(`echo_mismatch:${cmd}`, "warn", "transports", "echo_pid_mismatch", `Discarded mismatched response for ${cmd}`, {
+        cmd,
+        rawPreview: String(raw || "").slice(0, 80),
+      });
+      return null;
+    }
     const cUp = String(cmd || "").replace(/\s+/g, "").toUpperCase();
     if (cUp === "ATRV") {
       const v = OBDCore.parseAtrvVoltage(raw);
@@ -522,11 +529,17 @@
       }
     }
 
+    _clearLatest(id) {
+      if (this.latest && Object.prototype.hasOwnProperty.call(this.latest, id)) {
+        delete this.latest[id];
+      }
+    }
+
     async discoverPids() {
       const found = new Set();
       const ranges = [["0100", 0x00], ["0120", 0x20], ["0140", 0x40], ["0160", 0x60], ["0180", 0x80]];
       for (const [cmd, base] of ranges) {
-        const raw = await this._sendTracked(cmd, 250);
+        const raw = await this._sendTracked(cmd, 500);
         const bytes = OBDCore.extractDataBytes(raw, "41", cmd.slice(2));
         if (bytes.length >= 4) {
           OBDCore.parseBitmaskPids(base, bytes).forEach((p) => found.add(p));
@@ -936,12 +949,15 @@
 
             for (const [cmd, items] of cmdMap.entries()) {
               if (this.mode === "disconnected") break;
-              const raw = await this._sendTracked(cmd, cmd === "ATRV" ? 120 : 180, ctx);
+              const raw = await this._sendTracked(cmd, cmd === "ATRV" ? 250 : 600, ctx);
+              const hasRaw = Boolean(String(raw || "").trim());
               for (const it of items) {
                 const decoded = _decodePolledSignal(cmd, raw, it.catMeta, it.profMeta);
                 if (decoded) {
                   if (decoded.isBattery) this.batteryVoltage = decoded.value;
                   this._record(it.id, decoded.value, decoded.rawHex);
+                } else if (hasRaw) {
+                  this._clearLatest(it.id);
                 }
               }
             }
@@ -957,7 +973,7 @@
 
     async readDTCs() {
       return this._enqueue(async () => {
-        const raw0101 = await this._sendTracked("0101", 200);
+        const raw0101 = await this._sendTracked("0101", 600);
         const b0101 = OBDCore.extractDataBytes(raw0101, "41", "01");
         let milOn = false;
         let dtcCount = 0;
@@ -978,7 +994,7 @@
         }
 
         const parseMode = async (cmdHex, respMode) => {
-          const raw = await this._sendTracked(cmdHex, 250);
+          const raw = await this._sendTracked(cmdHex, 600);
           if (!raw) return [];
           const parsed = OBDCore.parseElmFrames(raw);
           const list = [];
@@ -1286,6 +1302,10 @@
 
     async sendAT(cmd, timeoutMs = 1500) {
       if (!this.writeChar) return "";
+      if (this._pendingLatePrompt) {
+        await new Promise((r) => setTimeout(r, 60));
+        this._pendingLatePrompt = false;
+      }
       this._rxBuffer = "";
       const payload = new TextEncoder().encode(cmd + "\r");
       return new Promise(async (resolve) => {
@@ -1293,6 +1313,7 @@
           const out = this._rxBuffer.replace(/>/g, "").trim();
           this._rxBuffer = "";
           this._rxResolver = null;
+          this._pendingLatePrompt = true;
           _tlogOnce(`ble_timeout:${cmd}`, "warn", "transports", "ble_at_timeout", `BLE AT timeout for ${cmd}`, {
             cmd,
             timeoutMs,
@@ -1414,6 +1435,10 @@
 
     async sendAT(cmd, timeoutMs = 1500) {
       if (this.mode === "disconnected" || !this.writer) return "";
+      if (this._pendingLatePrompt) {
+        await new Promise((r) => setTimeout(r, 60));
+        this._pendingLatePrompt = false;
+      }
       this._rxBuffer = "";
       const payload = new TextEncoder().encode(cmd + "\r");
       return new Promise(async (resolve) => {
@@ -1421,6 +1446,7 @@
           const out = this._rxBuffer.replace(/>/g, "").trim();
           this._rxBuffer = "";
           this._rxResolver = null;
+          this._pendingLatePrompt = true;
           _tlogOnce(`serial_timeout:${cmd}`, "warn", "transports", "serial_at_timeout", `Web Serial AT timeout for ${cmd}`, {
             cmd,
             timeoutMs,

@@ -382,9 +382,13 @@ function updateAllSensorsValues() {
   const latest = activeTransport?.latest || {};
   getFilteredCatalog().forEach((s) => {
     const entry = latest[s.id];
-    if (!entry) return;
     const valEl = document.getElementById(`all_val_${s.id}`);
     const rawEl = document.getElementById(`all_raw_${s.id}`);
+    if (!entry || entry.value === null || entry.value === undefined) {
+      if (valEl) valEl.innerText = "--";
+      if (rawEl) rawEl.innerText = `CMD ${s.pid}`;
+      return;
+    }
     if (valEl) valEl.innerText = entry.value;
     if (rawEl && entry.raw) rawEl.innerText = `HEX: ${entry.raw}`;
   });

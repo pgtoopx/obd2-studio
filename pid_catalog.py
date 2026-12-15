@@ -1389,9 +1389,11 @@ def extract_data_bytes(raw_str, expected_mode, expected_pid_hex):
     # Intentar primero parseo ISO-TP / ATH1 / ATH0 indexado para eliminar headers CAN, PCI (2N) y padding
     from protocol_frames import extract_response_payload
 
-    data_bytes, _, _ = extract_response_payload(raw_str, f"{m}{p}")
+    data_bytes, _, parsed = extract_response_payload(raw_str, f"{m}{p}")
     if data_bytes:
         return data_bytes
+    if parsed.get("frames") or parsed.get("negative_responses"):
+        return []
 
     upper_raw = raw_str.upper()
     if any(err in upper_raw for err in ("NO DATA", "ERROR", "UNABLE", "STOPPED")):

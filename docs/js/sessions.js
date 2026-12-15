@@ -789,12 +789,14 @@ function captureCsvRow() {
     const id = s.id || s.signal_key;
     if (!id || seen.has(id)) return;
     seen.add(id);
-    row[id] = latest[id] ? latest[id].value : "";
+    const v = latest[id]?.value;
+    row[id] = (v !== null && v !== undefined) ? v : "";
   });
   Object.keys(latest).forEach((id) => {
     if (!seen.has(id)) {
       seen.add(id);
-      row[id] = latest[id] ? latest[id].value : "";
+      const v = latest[id]?.value;
+      row[id] = (v !== null && v !== undefined) ? v : "";
     }
   });
   activeRecording.rows.push(row);

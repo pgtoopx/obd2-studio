@@ -478,6 +478,42 @@ test("issue #1: strict ATRV parsing and readiness support-bit / diesel monitors"
   assert.equal(sparkDtcs.monitors.dpf_pm, undefined);
 });
 
+test("issue #1: pollIds timeout >= 500ms, echo/PID mismatch filtering, and clearing stale latest on null", async () => {
+  const sandbox = loadTransportsSandbox();
+  const obdCore = sandbox.OBDCore;
+  const { DirectELMEngine } = sandbox.OBDTransports;
+
+  // Fallback token scan must not falsely match 41 0C inside a valid 41 05 frame payload
+  assert.deepEqual([...obdCore.extractDataBytes("7E8 05 41 05 41 0C 00", "41", "0C")], []);
+
+  const engine = new DirectELMEngine();
+  engine.mode = "tcp";
+  const seenTimeouts = [];
+  let resp010c = "0105\n41 05 41 0C 0F A0";
+  let resp016b = "7E8 04 41 6B 01 80";
+  engine.sendAT = async (cmd, timeoutMs) => {
+    seenTimeouts.push([cmd, timeoutMs]);
+    if (cmd === "010C") return resp010c;
+    if (cmd === "016B") return resp016b;
+    return "NO DATA";
+  };
+
+  await engine.pollIds(["010C", "016B"]);
+  const rpmTimeout = seenTimeouts.find(([c]) => c === "010C")?.[1];
+  assert.ok(rpmTimeout >= 500, `Expected 010C poll timeout >= 500ms, got ${rpmTimeout}`);
+  // Mismatched echo/PID response must be discarded
+  assert.equal(engine.latest["010C"], undefined);
+  // Valid 016B recorded initially
+  assert.equal(engine.latest["016B"].value, 88);
+
+  // Subsequent 016B response with Byte A = 00 (unsupported) must clear stale latest["016B"]
+  resp016b = "7E8 04 41 6B 00 28";
+  resp010c = "010C\n7E8 04 41 0C 0C 80";
+  await engine.pollIds(["010C", "016B"]);
+  assert.equal(engine.latest["010C"].value, 800);
+  assert.equal(engine.latest["016B"], undefined);
+});
+
 function loadTransportsSandbox(extraGlobals = {}) {
   const obdCore = loadOBDCore();
   const code = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "transports.js"), "utf8");

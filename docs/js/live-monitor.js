@@ -326,10 +326,16 @@ function updatePostAssemblyUI() {
     const mmEl = document.getElementById(`mm_${id}`);
     const entry = latest[id];
     if (!valEl || !cardEl) return;
-    if (entry) valEl.innerText = entry.value;
+    if (entry && entry.value !== null && entry.value !== undefined) {
+      valEl.innerText = entry.value;
+    } else {
+      valEl.innerText = "--";
+      cardEl.className = "bg-slate-950/70 border border-slate-800 rounded-xl p-3";
+      valEl.className = "text-xl font-black font-mono text-white";
+    }
     const mm = sessionMinMax[id];
     if (mmEl) mmEl.innerText = mm ? `Mín ${mm.min} / Máx ${mm.max}` : "Mín -- / Máx --";
-    if (!entry) return;
+    if (!entry || entry.value === null || entry.value === undefined) return;
     const status = evaluateAlert(getSignalMeta(id), entry.value);
     if (status === "crit") {
       cardEl.className = "bg-red-950/30 border border-red-500/60 rounded-xl p-3";
