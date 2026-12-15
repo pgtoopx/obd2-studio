@@ -50,8 +50,48 @@ from protocol_engine import (
     read_ecu_ident_sheet as engine_read_ecu_ident_sheet,
     sweep_uds_dids as engine_sweep_uds_dids,
 )
+from protocol_frames import format_bus_protocol_cmd, normalize_bus_protocol
 
 LOGS_DIR = os.environ.get("OBD_LOGS_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+
+
+def detect_adapter_capabilities(atz_text="", sti_text="", atdpn_text="", fallback_bp="ATSP6"):
+    """Detecta capacidades reales del adaptador (ELM327 vs STN / vLinker) y protocolo activo."""
+    atz_up = str(atz_text or "").upper()
+    sti_up = str(sti_text or "").upper()
+    sti_ok = bool(sti_up) and ("?" not in sti_up) and ("ERROR" not in sti_up)
+    is_vlinker = ("VLINKER" in sti_up) or ("VLINKER" in atz_up)
+    is_stn = sti_ok and (("STN" in sti_up) or is_vlinker)
+    adapter_family = "vlinker" if is_vlinker else ("stn" if is_stn else "elm327")
+    dialect = "stn" if (is_stn or is_vlinker) else "elm"
+
+    atdpn_clean = re.sub(r"\s+", "", str(atdpn_text or "").replace("ATDPN", "").upper())
+    proto_num = ""
+    if atdpn_clean and atdpn_clean not in ("OK", "?", "ERROR", "NODATA"):
+        proto_num = atdpn_clean[1:] if (atdpn_clean.startswith("A") and len(atdpn_clean) >= 2) else atdpn_clean
+
+    resolved_bp = normalize_bus_protocol(fallback_bp) or "ATSP6"
+    if proto_num:
+        cand_atsp = f"ATSP{proto_num}"
+        cand_stp = f"STP{proto_num}"
+        if cand_atsp in BUS_PROTOCOLS:
+            resolved_bp = cand_atsp
+        elif cand_stp in BUS_PROTOCOLS:
+            resolved_bp = cand_stp
+
+    return {
+        "bus_protocol": resolved_bp,
+        "dialect": dialect,
+        "capabilities": {
+            "adapter_family": adapter_family,
+            "sti": sti_text.strip() if sti_ok else None,
+            "protocol_number": proto_num or None,
+            "supports_stn": bool(is_stn or is_vlinker),
+            "supports_ms_can": bool(is_stn or is_vlinker),
+            "supports_sw_can": bool(is_stn and ("STN21" in sti_up or "STN22" in sti_up or is_vlinker)),
+            "supports_j1850": bool(is_stn or is_vlinker or ("ELM327" in atz_up)),
+        },
+    }
 
 
 def get_wifi_status():
@@ -226,6 +266,9 @@ class OBDBridge:
 
         self.adapter_version = None
         self.protocol = None
+        self.bus_protocol = None
+        self.dialect = "elm"
+        self.adapter_capabilities = {}
         self.battery_voltage = None
         self.last_error = None
         self.connected_at = None
@@ -443,9 +486,15 @@ class OBDBridge:
             return "ELM327 v2.1 (Simulador OBD2 Studio)"
         if c_compact in ("ATE0", "ATL0", "ATCAF1", "ATAL") or c_compact.startswith(("ATST", "ATSW")):
             return "OK"
-        if c_compact in ("ATSP0", "ATSP3", "ATSP4", "ATSP5", "ATSP6", "ATSP7", "ATSP8", "ATSP9"):
+        if c_compact in BUS_PROTOCOLS:
             self._demo_bus_protocol = c_compact
             return "OK"
+        if c_compact == "ATDPN":
+            bp = self._demo_bus_protocol or "ATSP6"
+            num = bp[4:] if bp.startswith("ATSP") else bp[3:]
+            return f"A{num or '6'}"
+        if c_compact == "STI":
+            return "?"
         if c_compact in ("ATFI", "ATSI"):
             return "BUS INIT: ...OK"
         if c_compact == "ATH1":
@@ -900,6 +949,10 @@ class OBDBridge:
                 cooldown_s=15.0,
             )
 
+        norm_cmd = normalize_bus_protocol(clean_cmd)
+        if norm_cmd in BUS_PROTOCOLS and not parsed["errors"]:
+            self.bus_protocol = norm_cmd
+
         if self.active_session_id and not (self.mode == "replay" and self._replay_readonly):
             try:
                 self.db.log_raw_bus(
@@ -922,6 +975,8 @@ class OBDBridge:
                         "errors": parsed["errors"],
                     },
                     status=status,
+                    bus_protocol=self.bus_protocol,
+                    dialect=self.dialect,
                 )
             except Exception as exc:
                 self.app_logger.log_once(
@@ -1060,6 +1115,17 @@ class OBDBridge:
                 self.mode = "demo"
                 self.adapter_version = f"ELM327 v2.1 (Simulador {profile_name})"
                 self.protocol = "ISO 15765-4 CAN (11 bit, 500 kbaud)"
+                self.bus_protocol = self._demo_bus_protocol or "ATSP6"
+                self.dialect = "elm"
+                self.adapter_capabilities = {
+                    "adapter_family": "elm327_demo",
+                    "sti": None,
+                    "protocol_number": "6",
+                    "supports_stn": False,
+                    "supports_ms_can": False,
+                    "supports_sw_can": False,
+                    "supports_j1850": False,
+                }
                 self.battery_voltage = 14.2
                 self._demo_ath1 = True
                 self._demo_tx = "7DF"
@@ -1102,17 +1168,26 @@ class OBDBridge:
                 self.sock = s
 
                 init_bp = self._resolve_initial_bus_protocol()
+                init_bp_cmd = format_bus_protocol_cmd(init_bp)
                 atz = self._raw_cmd("ATZ", delay=0.4)
                 self._raw_cmd("ATE0", delay=0.1)
                 self._raw_cmd("ATL0", delay=0.1)
                 self._raw_cmd("ATH1", delay=0.1)
-                self._raw_cmd(init_bp, delay=0.15)
+                self._raw_cmd(init_bp_cmd, delay=0.15)
                 self._raw_cmd("ATST32", delay=0.1)  # Timeout adaptativo 200ms para respuestas rápidas
 
                 atdp = self._raw_cmd("ATDP", delay=0.1).replace("ATDP", "").strip()
+                atdpn = self._raw_cmd("ATDPN", delay=0.08)
+                sti = self._raw_cmd("STI", delay=0.08)
+                fp = detect_adapter_capabilities(
+                    atz_text=atz,
+                    sti_text=sti,
+                    atdpn_text=atdpn,
+                    fallback_bp=init_bp,
+                )
                 atdp_up = atdp.upper()
                 if not atdp or atdp_up in ("OK", "?", "ERROR", "NO DATA"):
-                    detected_proto = BUS_PROTOCOLS.get(init_bp, {}).get("name", "OBD-II Auto (ATSP0)")
+                    detected_proto = BUS_PROTOCOLS.get(fp["bus_protocol"], {}).get("name", "OBD-II Auto (ATSP0)")
                 else:
                     detected_proto = atdp
 
@@ -1123,6 +1198,9 @@ class OBDBridge:
 
                 self.adapter_version = atz.replace("ATZ", "").strip() or "ELM327 Wi-Fi"
                 self.protocol = detected_proto
+                self.bus_protocol = fp["bus_protocol"]
+                self.dialect = fp["dialect"]
+                self.adapter_capabilities = fp["capabilities"]
                 self.mode = mode if mode in ("live", "relay") else "live"
                 self.connected_at = time.time()
                 self.active_session_id = self.db.create_session(
@@ -1241,6 +1319,9 @@ class OBDBridge:
             self._replay_sample_cursors = {}
             self.mode = "disconnected"
             self.connected_at = None
+            self.bus_protocol = None
+            self.dialect = "elm"
+            self.adapter_capabilities = {}
 
     def _start_poller(self):
         self._stop_event.clear()
@@ -1372,7 +1453,7 @@ class OBDBridge:
                         with self._bus_lock:
                             if self._stop_event.is_set() or not self.sock:
                                 break
-                            for sc in build_module_switch_cmds(mod_def):
+                            for sc in build_module_switch_cmds(mod_def, adapter_caps=self.adapter_capabilities):
                                 self._transact_logged(
                                     sc, delay=0.03, module_code=mod_code, tx_id=tx_id, rx_id=rx_id
                                 )
@@ -2173,6 +2254,9 @@ class OBDBridge:
                 "port": self.port,
                 "adapter_version": self.adapter_version,
                 "protocol": self.protocol,
+                "bus_protocol": self.bus_protocol,
+                "dialect": self.dialect,
+                "adapter_capabilities": dict(self.adapter_capabilities),
                 "battery_voltage": self.battery_voltage,
                 "last_error": self.last_error,
                 "last_poll_ms": self.last_poll_ms,
@@ -2462,7 +2546,7 @@ class OBDBridge:
             if not cmd_list:
                 return {"ok": False, "error": "No se especificaron comandos a ejecutar"}
 
-            switch_cmds = build_module_switch_cmds(mod_def)
+            switch_cmds = build_module_switch_cmds(mod_def, adapter_caps=self.adapter_capabilities)
             tx_id = mod_def["tx_id"] if mod_def else None
             rx_id = mod_def["rx_id"] if mod_def else None
 
@@ -2778,7 +2862,7 @@ class OBDBridge:
             switch_logs = []
             raw_logs = []
             try:
-                for sc in build_module_switch_cmds(mod_def):
+                for sc in build_module_switch_cmds(mod_def, adapter_caps=self.adapter_capabilities):
                     raw_s, _ = self._transact_logged(
                         sc, delay=0.04, module_code=target_code, tx_id=tx_id, rx_id=rx_id
                     )
@@ -2956,7 +3040,7 @@ class OBDBridge:
 
             switch_logs = []
             try:
-                for sc in build_module_switch_cmds(mod_def):
+                for sc in build_module_switch_cmds(mod_def, adapter_caps=self.adapter_capabilities):
                     raw_s, _ = self._transact_logged(
                         sc, delay=0.04, module_code=target_code, tx_id=tx_id, rx_id=rx_id
                     )

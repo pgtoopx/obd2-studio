@@ -168,7 +168,9 @@ CREATE TABLE IF NOT EXISTS raw_bus_logs (
     command TEXT NOT NULL,
     raw_response TEXT,
     parsed_json TEXT,
-    status TEXT NOT NULL DEFAULT 'ok'
+    status TEXT NOT NULL DEFAULT 'ok',
+    bus_protocol TEXT,
+    dialect TEXT NOT NULL DEFAULT 'elm'
 );
 
 CREATE TABLE IF NOT EXISTS telemetry_samples (
@@ -288,6 +290,18 @@ class StudioDB:
                 if "vin" not in s_cols:
                     conn.execute(
                         "ALTER TABLE diagnostic_sessions ADD COLUMN vin TEXT"
+                    )
+                r_cols = {
+                    row["name"]
+                    for row in conn.execute("PRAGMA table_info(raw_bus_logs)").fetchall()
+                }
+                if "bus_protocol" not in r_cols:
+                    conn.execute(
+                        "ALTER TABLE raw_bus_logs ADD COLUMN bus_protocol TEXT"
+                    )
+                if "dialect" not in r_cols:
+                    conn.execute(
+                        "ALTER TABLE raw_bus_logs ADD COLUMN dialect TEXT NOT NULL DEFAULT 'elm'"
                     )
 
     def seed_defaults(self, custom_views_path=None):
@@ -2146,18 +2160,22 @@ class StudioDB:
         parsed=None,
         status="ok",
         direction="tx_rx",
+        bus_protocol=None,
+        dialect="elm",
     ):
         now_ts = datetime.now(timezone.utc).timestamp()
         iso_time = _utc_now()
         parsed_json = json.dumps(parsed, ensure_ascii=False, default=str) if parsed is not None else None
+        eff_dialect = str(dialect or "elm").strip() or "elm"
+        eff_bp = str(bus_protocol).strip().upper() if bus_protocol else None
         with self._lock:
             with self._connect() as conn:
                 cur = conn.execute(
                     """
                     INSERT INTO raw_bus_logs
                     (session_id, ts, iso_time, direction, module_code, tx_id, rx_id,
-                     command, raw_response, parsed_json, status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     command, raw_response, parsed_json, status, bus_protocol, dialect)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         session_id,
@@ -2171,6 +2189,8 @@ class StudioDB:
                         raw_response,
                         parsed_json,
                         status,
+                        eff_bp,
+                        eff_dialect,
                     ),
                 )
                 return cur.lastrowid
@@ -2510,6 +2530,10 @@ class StudioDB:
                 if parsed_meta:
                     parsed_json_val = json.dumps(parsed_meta, ensure_ascii=False, default=str)
 
+            bp_raw = obj.get("bus_protocol")
+            bus_protocol_val = str(bp_raw).strip().upper() if bp_raw is not None and str(bp_raw).strip() else None
+            dialect_val = str(obj.get("dialect") or "elm").strip() or "elm"
+
             rows_to_insert.append((
                 ts_val,
                 iso_val,
@@ -2521,6 +2545,8 @@ class StudioDB:
                 raw_response,
                 parsed_json_val,
                 status_val,
+                bus_protocol_val,
+                dialect_val,
             ))
 
         app_rows_to_insert = []
@@ -2573,8 +2599,8 @@ class StudioDB:
                         """
                         INSERT INTO raw_bus_logs
                         (session_id, ts, iso_time, direction, module_code, tx_id, rx_id,
-                         command, raw_response, parsed_json, status)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         command, raw_response, parsed_json, status, bus_protocol, dialect)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         [(sid, *r) for r in rows_to_insert],
                     )
