@@ -812,16 +812,44 @@ function captureCsvRow() {
   }
 }
 
+function captureCsvGap(gapMs, reason = "reconnect_gap", meta = {}) {
+  if (!activeRecording) return;
+  const row = {
+    Timestamp: new Date().toISOString(),
+    _event: String(reason || "reconnect_gap"),
+    _gap_ms: Math.max(0, Math.round(Number(gapMs) || 0)),
+  };
+  if (meta && meta.attempt !== undefined) row._reconnect_attempt = meta.attempt;
+  activeRecording.rows.push(row);
+  _syncActiveRecordingBuffers();
+  const n = activeRecording.rows.length;
+  const cnt = document.getElementById("recLiveCount");
+  if (cnt) cnt.innerText = String(n);
+  Promise.resolve(OBDStorage.saveRecording(activeRecording)).catch((err) => {
+    _sessLog("error", "storage_save_error", err?.message || String(err), { recordingId: activeRecording?.id, phase: "gap", error: err });
+  });
+}
+
 function rowsToCsv(rows) {
   if (!rows || !rows.length) return "";
   const esc = (v) => {
     const s = String(v === null || v === undefined ? "" : v);
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const headers = Object.keys(rows[0]);
+  const headers = [];
+  const seen = new Set();
+  for (const r of rows) {
+    if (!r || typeof r !== "object") continue;
+    for (const k of Object.keys(r)) {
+      if (!seen.has(k)) {
+        seen.add(k);
+        headers.push(k);
+      }
+    }
+  }
   const lines = [headers.map(esc).join(",")];
   for (const r of rows) {
-    lines.push(headers.map((h) => esc(r[h])).join(","));
+    lines.push(headers.map((h) => esc(r ? r[h] : "")).join(","));
   }
   return lines.join("\n");
 }

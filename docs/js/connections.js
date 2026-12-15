@@ -1206,9 +1206,12 @@ async function _reconnectFromContext(ctx) {
   return null;
 }
 
-async function attemptAutoReconnect(maxAttempts = 4) {
+var AUTO_RECONNECT_DELAYS = [250, 750, 1500, 3000, 5000, 10000, 15000, 25000];
+
+async function attemptAutoReconnect(maxAttempts = AUTO_RECONNECT_DELAYS.length) {
   if (isReconnecting || !lastConnectContext) return false;
   const ctx = lastConnectContext;
+  const dropStartedAt = Date.now();
   isReconnecting = true;
   _connLog("warn", "reconnect_start", `Starting auto-reconnect (${ctx.driver})`, { driver: ctx.driver, mode: ctx.mode, maxAttempts });
   if (isRecordingCsv && activeRecording) {
@@ -1231,10 +1234,14 @@ async function attemptAutoReconnect(maxAttempts = 4) {
       }
     }
 
-    const delays = [120, 600, 1500, 3000];
-    for (let i = 0; i < maxAttempts; i++) {
+    const delays = Array.isArray(AUTO_RECONNECT_DELAYS) && AUTO_RECONNECT_DELAYS.length
+      ? AUTO_RECONNECT_DELAYS
+      : [250, 750, 1500, 3000, 5000, 10000, 15000, 25000];
+    const totalAttempts = Math.max(1, Number(maxAttempts) || delays.length);
+    for (let i = 0; i < totalAttempts; i++) {
       if (!lastConnectContext) return false;
       const delayMs = delays[Math.min(i, delays.length - 1)];
+      if (txt) txt.innerText = `Reconectando (${i + 1}/${totalAttempts})...`;
       if (delayMs > 0) {
         await new Promise((r) => setTimeout(r, delayMs));
       }
@@ -1250,16 +1257,24 @@ async function attemptAutoReconnect(maxAttempts = 4) {
           transportType = ctx.mode;
           updateConnectionHeader();
           await syncNativeKeepAliveSession("update");
-          _connLog("info", "reconnect_ok", `Auto-reconnect succeeded on attempt ${i + 1}`, { attempt: i + 1, driver: ctx.driver });
-          showConnAlert("Conexión OBD-II restablecida automáticamente.", "success");
+          const gapMs = Date.now() - dropStartedAt;
+          if (isRecordingCsv && activeRecording && typeof captureCsvGap === "function") {
+            captureCsvGap(gapMs, "reconnect_ok", { attempt: i + 1 });
+          }
+          _connLog("info", "reconnect_ok", `Auto-reconnect succeeded on attempt ${i + 1}`, { attempt: i + 1, gapMs, driver: ctx.driver });
+          showConnAlert(`Conexión OBD-II restablecida automáticamente (${Math.round(gapMs / 1000)} s de corte).`, "success");
           return true;
         }
-        _connLog("warn", "reconnect_attempt_failed", `Auto-reconnect attempt ${i + 1}/${maxAttempts} failed`, { attempt: i + 1, driver: ctx.driver });
+        _connLog("warn", "reconnect_attempt_failed", `Auto-reconnect attempt ${i + 1}/${totalAttempts} failed`, { attempt: i + 1, driver: ctx.driver });
       } catch (err) {
         _connLog("warn", "reconnect_attempt_error", err?.message || String(err), { attempt: i + 1, driver: ctx.driver, error: err });
       }
     }
-    _connLog("error", "reconnect_exhausted", `Auto-reconnect failed after ${maxAttempts} attempts`, { driver: ctx.driver, maxAttempts });
+    const totalGapMs = Date.now() - dropStartedAt;
+    if (isRecordingCsv && activeRecording && typeof captureCsvGap === "function") {
+      captureCsvGap(totalGapMs, "reconnect_exhausted", { attempts: totalAttempts });
+    }
+    _connLog("error", "reconnect_exhausted", `Auto-reconnect failed after ${totalAttempts} attempts`, { driver: ctx.driver, maxAttempts: totalAttempts, gapMs: totalGapMs });
     return false;
   } finally {
     isReconnecting = false;

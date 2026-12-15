@@ -1344,3 +1344,84 @@ test("Session recording attaches appLogs, drains native logs, logs poll errors, 
     sandbox.stopPolling();
   }
 });
+
+test("issue #1: extended reconnect backoff, CSV gap marker, and rowsToCsv header union", async () => {
+  let connectAttempt = 0;
+  let failConnectCount = 5;
+  let dropPoll = true;
+
+  const mockElmTcp = {
+    async connect(opts) {
+      connectAttempt += 1;
+      // Initial connect succeeds; reconnect attempts 1..4 fail, attempt 5 succeeds (>4 old max!)
+      if (connectAttempt >= 2 && failConnectCount > 0) {
+        failConnectCount -= 1;
+        throw new Error("Adapter still rebooting");
+      }
+      return { ok: true, host: opts.host, port: opts.port };
+    },
+    async sendCommand(opts) {
+      if (opts.cmd === "ATI") return { ok: true, raw: "ELM327 v2.3" };
+      if (opts.cmd === "0105") {
+        if (dropPoll) {
+          dropPoll = false;
+          throw new Error("Socket cerrado por el adaptador");
+        }
+        return { ok: true, raw: "7E8 03 41 05 7B" };
+      }
+      return { ok: true, raw: "OK" };
+    },
+    async disconnect() {
+      return { ok: true };
+    },
+  };
+
+  const { sandbox, getState } = loadAppRuntimeSandbox({
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: { ElmTcp: mockElmTcp },
+    },
+  });
+
+  try {
+    // Default schedule must exceed old ~5.2s limit
+    assert.ok(Array.isArray(sandbox.AUTO_RECONNECT_DELAYS));
+    const totalMs = sandbox.AUTO_RECONNECT_DELAYS.reduce((a, b) => a + b, 0);
+    assert.ok(totalMs >= 30000, `Expected reconnect backoff >= 30000ms, got ${totalMs}`);
+    assert.ok(sandbox.AUTO_RECONNECT_DELAYS.length >= 6);
+
+    // Speed up delays in test runtime while testing >4 retry attempts & CSV gap marker
+    sandbox.AUTO_RECONNECT_DELAYS.splice(0, sandbox.AUTO_RECONNECT_DELAYS.length, 5, 5, 10, 10, 10, 10, 10, 10);
+
+    getState().AppSettings.load();
+    await sandbox.connectMode("wifi", { host: "192.168.0.10", port: 35000 });
+    await sandbox.startCsvLogging();
+    // Normal sample first
+    dropPoll = false;
+    await sandbox.runPollTick();
+    // Next tick drops and takes 6 reconnect attempts (would fail under old 4-attempt limit!)
+    dropPoll = true;
+    await sandbox.runPollTick();
+
+    const st = getState();
+    assert.equal(st.transportType, "wifi");
+    assert.equal(st.isRecordingCsv, true);
+    assert.ok(st.activeRecording.rows.some((r) => r._event === "reconnect_ok" && typeof r._gap_ms === "number"));
+
+    // rowsToCsv must include _event, _gap_ms, and any extra columns added in later rows
+    const csv = sandbox.rowsToCsv([
+      { Timestamp: "t1", "0105": 83 },
+      { Timestamp: "t2", _event: "reconnect_ok", _gap_ms: 1234 },
+      { Timestamp: "t3", "0105": 84, EXTRA_PID: 99 },
+    ]);
+    const headerLine = csv.split("\n")[0];
+    assert.ok(headerLine.includes("_event"));
+    assert.ok(headerLine.includes("_gap_ms"));
+    assert.ok(headerLine.includes("EXTRA_PID"));
+
+    await sandbox.stopCsvLogging();
+    await sandbox.disconnectOBD(true);
+  } finally {
+    sandbox.stopPolling();
+  }
+});
