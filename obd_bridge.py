@@ -16,6 +16,7 @@ import time
 from collections import deque
 from datetime import datetime
 
+from app_logger import AppExecutionLogger
 from db import get_db
 from pid_catalog import (
     ALL_SAE_BY_ID,
@@ -179,11 +180,14 @@ def connect_wifi_ssid(ssid="V-LINK"):
 
 
 class OBDBridge:
-    def __init__(self, db=None):
+    def __init__(self, db=None, app_logger=None):
         self.lock = threading.RLock()
         self._bus_lock = threading.RLock()
         self._log_lock = threading.RLock()
         self.db = db or get_db()
+        self.app_logger = app_logger or AppExecutionLogger(logs_dir=LOGS_DIR)
+        if app_logger is None:
+            self.app_logger.set_db_sink(self._persist_app_log_entry)
         self.mode = "disconnected"  # disconnected | live | demo | relay | replay
         self.ip = "192.168.0.10"
         self.port = 35000
@@ -698,6 +702,23 @@ class OBDBridge:
 
         return "NO DATA"
 
+    def _persist_app_log_entry(self, entry, session_id=None):
+        sid = session_id if session_id is not None else self.active_session_id
+        if not sid or (self.mode == "replay" and self._replay_readonly):
+            return
+        self.db.log_app_event(
+            session_id=sid,
+            level=entry.get("level", "info"),
+            scope=entry.get("scope", "app"),
+            event=entry.get("event", "log"),
+            message=entry.get("message", ""),
+            data=entry.get("data"),
+            layer=entry.get("layer", "python"),
+            duration_ms=entry.get("duration_ms"),
+            ts=entry.get("ts"),
+            iso_time=entry.get("iso_time"),
+        )
+
     def _is_connected(self):
         return self.mode in ("demo", "replay") or (self.mode != "disconnected" and self.sock is not None)
 
@@ -825,8 +846,28 @@ class OBDBridge:
         status = "ok"
         if parsed["negative_responses"]:
             status = "nrc"
+            nrc0 = parsed["negative_responses"][0]
+            nrc_code = nrc0.get("nrc", "??")
+            self.app_logger.log_once(
+                f"nrc:{clean_cmd}:{nrc_code}",
+                level="debug",
+                scope="bus",
+                event="uds_nrc",
+                message=f"{clean_cmd} -> NRC {nrc_code} ({nrc0.get('description', '')})",
+                data={"cmd": clean_cmd, "module": module_code or self.active_module_code, "nrc": nrc0},
+                cooldown_s=30.0,
+            )
         elif parsed["errors"]:
             status = "error"
+            self.app_logger.log_once(
+                f"bus_err:{clean_cmd}:{parsed['errors'][0]}",
+                level="warn",
+                scope="bus",
+                event="adapter_error",
+                message=f"{clean_cmd}: {parsed['errors'][0]}",
+                data={"cmd": clean_cmd, "module": module_code or self.active_module_code, "errors": parsed["errors"]},
+                cooldown_s=15.0,
+            )
 
         if self.active_session_id and not (self.mode == "replay" and self._replay_readonly):
             try:
@@ -851,8 +892,16 @@ class OBDBridge:
                     },
                     status=status,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                self.app_logger.log_once(
+                    "db_log_raw_err",
+                    level="error",
+                    scope="bus",
+                    event="db_log_raw_error",
+                    message=f"Error persistiendo trama raw: {exc}",
+                    data={"cmd": clean_cmd, "session_id": self.active_session_id},
+                    cooldown_s=15.0,
+                )
         return raw, parsed
 
     def connect(
@@ -865,17 +914,33 @@ class OBDBridge:
         replay_session_id=None,
         replay_readonly=True,
     ):
+        t0 = time.monotonic()
         self.disconnect()
+        self.app_logger.info(
+            "bridge",
+            "connect_start",
+            f"Iniciando conexión ({mode})",
+            data={
+                "mode": mode,
+                "ip": ip,
+                "port": port,
+                "vehicle_slug": vehicle_slug,
+                "replay_session_id": replay_session_id,
+            },
+        )
         with self._bus_lock, self.lock:
             if mode == "replay":
                 if replay_session_id is None:
+                    self.app_logger.warn("bridge", "connect_error", "Se requiere replay_session_id para mode='replay'", duration_ms=(time.monotonic() - t0) * 1000)
                     return False, "Se requiere replay_session_id para mode='replay'"
                 try:
                     sid = int(replay_session_id)
                 except (TypeError, ValueError):
+                    self.app_logger.warn("bridge", "connect_error", "replay_session_id inválido", duration_ms=(time.monotonic() - t0) * 1000)
                     return False, "replay_session_id inválido"
                 sess = self.db.get_session(sid)
                 if not sess:
+                    self.app_logger.warn("bridge", "connect_error", f"Sesión #{sid} no encontrada", duration_ms=(time.monotonic() - t0) * 1000)
                     return False, f"Sesión #{sid} no encontrada"
 
                 target_slug = vehicle_slug or sess.get("vehicle_slug") or self.vehicle_slug
@@ -901,8 +966,8 @@ class OBDBridge:
                     try:
                         v_raw = self._replay_by_cmd["ATRV"][0]["raw_response"]
                         self.battery_voltage = float(str(v_raw).replace("V", "").strip())
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        self.app_logger.warn("bridge", "replay_atrv_parse_error", f"Error parseando ATRV en replay: {exc}")
 
                 recorded_pids = set(self._replay_sample_streams.keys())
                 for cmd_key in self._replay_by_cmd.keys():
@@ -931,6 +996,20 @@ class OBDBridge:
 
                 self._poll_once_replay(list(self.watch_ids))
                 self._start_poller()
+                self.app_logger.info(
+                    "bridge",
+                    "connect_ok",
+                    f"Replay iniciado para sesión #{sid}",
+                    duration_ms=(time.monotonic() - t0) * 1000,
+                    data={
+                        "mode": "replay",
+                        "protocol": self.protocol,
+                        "vehicle_slug": self.vehicle_slug,
+                        "vin": sess.get("vin"),
+                        "replay_session_id": sid,
+                        "session_id": self.active_session_id,
+                    },
+                )
                 return True, (
                     f"Replay iniciado para sesión #{sid} "
                     f"({len(self._replay_logs)} tramas, {len(self._replay_samples)} muestras)"
@@ -970,6 +1049,19 @@ class OBDBridge:
                     connection_id=connection_id,
                 )
                 self._start_poller()
+                self.app_logger.info(
+                    "bridge",
+                    "connect_ok",
+                    f"Modo Simulación Demo iniciado con perfil {profile_name}",
+                    duration_ms=(time.monotonic() - t0) * 1000,
+                    data={
+                        "mode": "demo",
+                        "protocol": self.protocol,
+                        "vehicle_slug": self.vehicle_slug,
+                        "vin": None,
+                        "session_id": self.active_session_id,
+                    },
+                )
                 return True, f"Modo Simulación Demo iniciado con perfil {profile_name}"
 
             try:
@@ -996,8 +1088,9 @@ class OBDBridge:
                 atrv = self._raw_cmd("ATRV", delay=0.15)
                 try:
                     self.battery_voltage = float(atrv.replace("V", "").strip())
-                except Exception:
+                except Exception as exc:
                     self.battery_voltage = None
+                    self.app_logger.warn("bridge", "atrv_parse_error", f"No se pudo parsear ATRV '{atrv}': {exc}")
 
                 self.adapter_version = atz.replace("ATZ", "").strip() or "ELM327 Wi-Fi"
                 self.protocol = detected_proto
@@ -1015,16 +1108,37 @@ class OBDBridge:
                     # Descubrir PIDs reales soportados por el vehículo y arrancar poller interno
                     self._discover_supported_pids()
                     self._start_poller()
+                self.app_logger.info(
+                    "bridge",
+                    "connect_ok",
+                    f"Conectado a {self.adapter_version} ({self.ip}:{self.port})",
+                    duration_ms=(time.monotonic() - t0) * 1000,
+                    data={
+                        "mode": self.mode,
+                        "protocol": self.protocol,
+                        "adapter_version": self.adapter_version,
+                        "vehicle_slug": self.vehicle_slug,
+                        "vin": None,
+                        "session_id": self.active_session_id,
+                    },
+                )
                 return True, f"Conectado a {self.adapter_version} ({self.ip}:{self.port})"
             except Exception as e:
                 if self.sock:
                     try:
                         self.sock.close()
-                    except Exception:
-                        pass
+                    except Exception as close_exc:
+                        self.app_logger.debug("bridge", "socket_close_error", str(close_exc))
                 self.sock = None
                 self.mode = "disconnected"
                 self.last_error = str(e)
+                self.app_logger.error(
+                    "bridge",
+                    "connect_error",
+                    f"Error conectando a {self.ip}:{self.port}: {e}",
+                    duration_ms=(time.monotonic() - t0) * 1000,
+                    data={"mode": mode, "ip": self.ip, "port": self.port, "error": str(e)},
+                )
                 return False, f"Error conectando a {self.ip}:{self.port}: {e}"
 
     def _discover_supported_pids(self):
@@ -1060,11 +1174,22 @@ class OBDBridge:
         self._stop_poller()
         self.stop_log()
         with self._bus_lock, self.lock:
+            prev_mode = self.mode
+            prev_sid = self.active_session_id
+            prev_polls = self.poll_count
+            if prev_mode != "disconnected" or prev_sid:
+                self.app_logger.info(
+                    "bridge",
+                    "disconnect",
+                    f"Desconectando puente ({prev_mode})",
+                    data={"mode": prev_mode, "poll_count": prev_polls, "session_id": prev_sid},
+                    session_id=prev_sid,
+                )
             if self.sock:
                 try:
                     self.sock.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.app_logger.warn("bridge", "socket_close_error", f"Error cerrando socket: {exc}", session_id=prev_sid)
                 self.sock = None
             if self.active_session_id:
                 try:
@@ -1073,8 +1198,8 @@ class OBDBridge:
                         status="closed",
                         summary={"poll_count": self.poll_count},
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.app_logger.error("bridge", "close_session_error", f"Error cerrando sesión #{self.active_session_id}: {exc}", session_id=prev_sid)
                 self.active_session_id = None
             self._replay_session_id = None
             self._replay_readonly = True
@@ -1143,7 +1268,15 @@ class OBDBridge:
                 self.battery_voltage = val
                 unit = (sig_def or cat_meta or {}).get("unit", "V")
                 return val, unit, str(raw)
-            except Exception:
+            except Exception as exc:
+                self.app_logger.log_once(
+                    "decode_atrv_err",
+                    level="warn",
+                    scope="decoder",
+                    event="atrv_decode_error",
+                    message=f"Error decodificando ATRV '{raw}': {exc}",
+                    cooldown_s=30.0,
+                )
                 return None, "", ""
 
         expected_prefix = (sig_def or {}).get("response_prefix")
@@ -1169,7 +1302,16 @@ class OBDBridge:
             elif cat_meta and len(data) >= cat_meta["min_bytes"] and cat_meta["decoder"]:
                 val = cat_meta["decoder"](data)
                 unit = cat_meta.get("unit", "")
-        except Exception:
+        except Exception as exc:
+            self.app_logger.log_once(
+                f"decode_err:{sid}",
+                level="warn",
+                scope="decoder",
+                event="signal_decode_error",
+                message=f"Error decodificando {sid}: {exc}",
+                data={"signal_id": sid, "cmd": cmd, "data": data},
+                cooldown_s=30.0,
+            )
             val = None
         return val, unit, raw_hex
 
@@ -1246,8 +1388,16 @@ class OBDBridge:
         if self.active_session_id and samples_batch:
             try:
                 self.db.log_telemetry_batch(self.active_session_id, samples_batch)
-            except Exception:
-                pass
+            except Exception as exc:
+                self.app_logger.log_once(
+                    "live_db_batch_err",
+                    level="error",
+                    scope="poller",
+                    event="db_persist_error",
+                    message=f"Error guardando muestras live: {exc}",
+                    data={"session_id": self.active_session_id, "count": len(samples_batch)},
+                    cooldown_s=15.0,
+                )
 
     def _poll_once_demo(self, target_ids):
         """Genera telemetría realista y registra muestras y trazas de bus en SQLite."""
@@ -1347,8 +1497,16 @@ class OBDBridge:
                     status="ok",
                 )
                 self.db.log_telemetry_batch(self.active_session_id, samples_batch)
-            except Exception:
-                pass
+            except Exception as exc:
+                self.app_logger.log_once(
+                    "demo_db_batch_err",
+                    level="error",
+                    scope="poller",
+                    event="db_persist_error",
+                    message=f"Error guardando telemetría demo: {exc}",
+                    data={"session_id": self.active_session_id, "count": len(samples_batch)},
+                    cooldown_s=15.0,
+                )
 
     def _poll_once_replay(self, target_ids):
         """Reproduce un ciclo de telemetría desde raw_bus_logs o telemetry_samples cacheados."""
@@ -1372,7 +1530,15 @@ class OBDBridge:
                         val = round(float(str(raw).replace("V", "").strip()), 2)
                         self.battery_voltage = val
                         raw_hex = str(raw)
-                    except Exception:
+                    except Exception as exc:
+                        self.app_logger.log_once(
+                            "replay_atrv_err",
+                            level="warn",
+                            scope="decoder",
+                            event="replay_atrv_error",
+                            message=f"Error decodificando ATRV en replay: {exc}",
+                            cooldown_s=30.0,
+                        )
                         val = None
                 else:
                     expected_prefix = (sig_def or {}).get("response_prefix") or (
@@ -1388,7 +1554,15 @@ class OBDBridge:
                                 val = decode_signal(sig_def, data, raw_text=raw)
                             elif cat_meta and len(data) >= cat_meta["min_bytes"] and cat_meta["decoder"]:
                                 val = cat_meta["decoder"](data)
-                        except Exception:
+                        except Exception as exc:
+                            self.app_logger.log_once(
+                                f"replay_dec_err:{sid}",
+                                level="warn",
+                                scope="decoder",
+                                event="replay_decode_error",
+                                message=f"Error decodificando {sid} en replay: {exc}",
+                                cooldown_s=30.0,
+                            )
                             val = None
 
             if val is None and sid in self._replay_sample_streams:
@@ -1418,8 +1592,16 @@ class OBDBridge:
         if self.active_session_id and not self._replay_readonly and samples_batch:
             try:
                 self.db.log_telemetry_batch(self.active_session_id, samples_batch)
-            except Exception:
-                pass
+            except Exception as exc:
+                self.app_logger.log_once(
+                    "replay_db_batch_err",
+                    level="error",
+                    scope="poller",
+                    event="db_persist_error",
+                    message=f"Error guardando telemetría replay: {exc}",
+                    data={"session_id": self.active_session_id, "count": len(samples_batch)},
+                    cooldown_s=15.0,
+                )
 
     def _poll_loop(self):
         while not self._stop_event.is_set():
@@ -1444,15 +1626,57 @@ class OBDBridge:
                 with self.lock:
                     self.last_poll_ms = round((time.time() - t0) * 1000)
                     self.poll_count += 1
+                    poll_ms = self.last_poll_ms
+                    poll_cnt = self.poll_count
                     is_logging = self.logging
 
+                if poll_ms > 1500:
+                    self.app_logger.log_once(
+                        "slow_poll_cycle",
+                        level="warn",
+                        scope="poller",
+                        event="slow_poll_cycle",
+                        message=f"Ciclo de polling lento ({poll_ms} ms)",
+                        duration_ms=poll_ms,
+                        data={"mode": current_mode, "poll_count": poll_cnt, "targets": len(targets)},
+                        cooldown_s=30.0,
+                    )
+                elif poll_cnt % 100 == 0:
+                    self.app_logger.debug(
+                        "poller",
+                        "poll_heartbeat",
+                        f"Polling activo ({poll_cnt} ciclos)",
+                        duration_ms=poll_ms,
+                        data={"mode": current_mode, "poll_count": poll_cnt, "targets": len(targets)},
+                    )
+
                 if is_logging:
-                    self._write_log_row()
+                    try:
+                        self._write_log_row()
+                    except Exception as log_exc:
+                        self.app_logger.log_once(
+                            "csv_write_err",
+                            level="error",
+                            scope="csv_log",
+                            event="csv_write_error",
+                            message=f"Error escribiendo fila CSV: {log_exc}",
+                            cooldown_s=15.0,
+                        )
 
             except Exception as e:
+                is_fatal = "10054" in str(e) or "10053" in str(e) or "timed out" in str(e).lower()
+                self.app_logger.log_once(
+                    f"poll_err:{'fatal' if is_fatal else 'transient'}:{type(e).__name__}",
+                    level="error",
+                    scope="poller",
+                    event="poll_error",
+                    message=f"Error de lectura OBD: {e}",
+                    data={"mode": self.mode, "poll_count": self.poll_count, "fatal_disconnect": is_fatal},
+                    cooldown_s=10.0,
+                )
                 with self.lock:
                     self.last_error = f"Error de lectura OBD: {e}"
-                    if "10054" in str(e) or "10053" in str(e) or "timed out" in str(e).lower():
+                    if is_fatal:
                         self.mode = "disconnected"
                         break
             time.sleep(0.12)
@@ -1473,12 +1697,21 @@ class OBDBridge:
 
     def read_dtcs_and_freeze_frame(self):
         """Lee estado MIL, monitores de disponibilidad, DTCs (03, 07, 0A) y Freeze Frame (02)."""
+        t0 = time.monotonic()
         with self._bus_lock:
             if self.mode == "disconnected":
+                self.app_logger.warn("dtc", "read_dtcs_error", "Lectura de DTCs abortada: desconectado")
                 return {"ok": False, "error": "Desconectado"}
 
             if self.mode == "demo":
                 if getattr(self, "demo_dtc_cleared", False):
+                    self.app_logger.info(
+                        "dtc",
+                        "read_dtcs",
+                        "DTCs leídos en modo demo (memoria limpia)",
+                        duration_ms=(time.monotonic() - t0) * 1000,
+                        data={"mode": "demo", "mil_on": False, "dtc_count": 0},
+                    )
                     return {
                         "ok": True,
                         "mil_on": False,
@@ -1497,6 +1730,55 @@ class OBDBridge:
                         "freeze_frame": None,
                         "note": "Modo Demo: Códigos de falla borrados (Memoria limpia).",
                     }
+                return {
+                    "ok": True,
+                    "mil_on": True,
+                    "dtc_count": 1,
+                    "confirmed": [
+                        {
+                            "code": "P0299",
+                            "description": "Turbo / Supercargador - Presión de Sobrealimentación Baja (Underboost)",
+                        }
+                    ],
+                    "pending": [],
+                    "permanent": [],
+                    "monitors": {
+                        "misfire": "OK",
+                        "fuel_system": "OK",
+                        "components": "OK",
+                        "egr_system": "OK",
+                        "dpf_system": "OK",
+                        "boost_control": "OK",
+                    },
+                    "freeze_frame": {
+                        "dtc": "P0299",
+                        "description": "Turbo / Supercargador - Presión de Sobrealimentación Baja (Underboost)",
+                        "params": {
+                            "RPM": "2450 RPM",
+                            "Velocidad": "82 km/h",
+                            "Refrigerante": "92 °C",
+                            "Carga Motor": "84.3%",
+                            "MAP Absoluta": "138 kPa",
+                            "Aire Admisión": "41 °C",
+                        },
+                        "items": [
+                            {"pid": "010C", "name": "Revoluciones del Motor", "short": "RPM", "value": 2450, "unit": "RPM", "formatted": "2450 RPM"},
+                            {"pid": "010D", "name": "Velocidad del Vehículo", "short": "Velocidad", "value": 82, "unit": "km/h", "formatted": "82 km/h"},
+                            {"pid": "0105", "name": "Temp. Refrigerante (ECT)", "short": "Refrigerante", "value": 92, "unit": "°C", "formatted": "92 °C"},
+                            {"pid": "0104", "name": "Carga Calculada del Motor", "short": "Carga Motor", "value": 84.3, "unit": "%", "formatted": "84.3%"},
+                            {"pid": "010B", "name": "Presión Múltiple (MAP)", "short": "MAP Absoluta", "value": 138, "unit": "kPa", "formatted": "138 kPa"},
+                            {"pid": "010F", "name": "Temp. Aire Admisión (IAT)", "short": "Aire Admisión", "value": 41, "unit": "°C", "formatted": "41 °C"},
+                        ],
+                    },
+                    "note": "Modo Demo: Falla simulada P0299 con Freeze Frame (Caja Negra) activa para diagnóstico comparativo.",
+                }
+                self.app_logger.info(
+                    "dtc",
+                    "read_dtcs",
+                    "DTCs leídos en modo demo (P0299)",
+                    duration_ms=(time.monotonic() - t0) * 1000,
+                    data={"mode": "demo", "mil_on": True, "dtc_count": 1},
+                )
                 return {
                     "ok": True,
                     "mil_on": True,
@@ -1614,7 +1896,15 @@ class OBDBridge:
                                 val = decode_signal(sig_def, payload, raw_text=r)
                             elif cat_meta and len(payload) >= cat_meta.get("min_bytes", 1) and cat_meta.get("decoder"):
                                 val = cat_meta["decoder"](payload)
-                        except Exception:
+                        except Exception as exc:
+                            self.app_logger.log_once(
+                                f"ff_decode_err:{q_pid}",
+                                level="warn",
+                                scope="dtc",
+                                event="freeze_frame_decode_error",
+                                message=f"Error decodificando freeze frame {q_pid}: {exc}",
+                                cooldown_s=30.0,
+                            )
                             val = None
                         if val is not None:
                             formatted = f"{val} {unit}".strip()
@@ -1629,6 +1919,21 @@ class OBDBridge:
                                 "formatted": formatted,
                             })
 
+            self.app_logger.info(
+                "dtc",
+                "read_dtcs",
+                "Lectura de DTCs y Freeze Frame completada",
+                duration_ms=(time.monotonic() - t0) * 1000,
+                data={
+                    "mode": self.mode,
+                    "mil_on": mil_on,
+                    "dtc_count": dtc_count,
+                    "confirmed": len(confirmed),
+                    "pending": len(pending),
+                    "permanent": len(permanent),
+                    "has_freeze_frame": ff is not None,
+                },
+            )
             return {
                 "ok": True,
                 "mil_on": mil_on,
@@ -1642,14 +1947,24 @@ class OBDBridge:
 
     def clear_dtcs(self, force=False):
         """Ejecuta borrado Modo 04 verificando regla KOEO (motor apagado, contacto ON)."""
+        t0 = time.monotonic()
         with self._bus_lock:
             if self.mode == "disconnected":
+                self.app_logger.warn("dtc", "clear_dtcs_error", "Borrado de DTCs abortado: sin conexión activa")
                 return {"ok": False, "error": "No hay conexión activa"}
             if self.mode == "replay":
+                self.app_logger.warn("dtc", "clear_dtcs_blocked", "Borrado de DTCs bloqueado en modo replay")
                 return {"ok": False, "error": "Modo Replay (solo lectura): no se pueden borrar DTCs."}
             if self.mode == "demo":
                 self.demo_dtc_cleared = True
                 self._transact_logged("04", delay=0.05)
+                self.app_logger.info(
+                    "dtc",
+                    "clear_dtcs",
+                    "DTCs borrados en modo demo",
+                    duration_ms=(time.monotonic() - t0) * 1000,
+                    data={"mode": "demo", "force": force, "ok": True},
+                )
                 return {"ok": True, "message": "Modo Demo: Códigos limpiados correctamente."}
 
             # Verificar RPM actuales antes de borrar
@@ -1657,6 +1972,13 @@ class OBDBridge:
             d_rpm = extract_data_bytes(raw_rpm, "41", "0C")
             rpm = round((int(d_rpm[0], 16) * 256 + int(d_rpm[1], 16)) / 4.0) if len(d_rpm) >= 2 else None
             if rpm is None and not force:
+                self.app_logger.warn(
+                    "dtc",
+                    "clear_dtcs_koeo_warning",
+                    "No se pudo verificar RPM antes de borrar DTCs",
+                    duration_ms=(time.monotonic() - t0) * 1000,
+                    data={"mode": self.mode, "force": force, "rpm": None},
+                )
                 return {
                     "ok": False,
                     "koeo_warning": True,
@@ -1664,6 +1986,13 @@ class OBDBridge:
                     "error": "No se pudo verificar RPM (010C sin datos o inválido). Verifique contacto ON con motor APAGADO (0 RPM) antes de borrar fallas (KOEO).",
                 }
             if rpm is not None and rpm > 0 and not force:
+                self.app_logger.warn(
+                    "dtc",
+                    "clear_dtcs_koeo_warning",
+                    f"Borrado bloqueado por motor en marcha ({rpm} RPM)",
+                    duration_ms=(time.monotonic() - t0) * 1000,
+                    data={"mode": self.mode, "force": force, "rpm": rpm},
+                )
                 return {
                     "ok": False,
                     "koeo_warning": True,
@@ -1680,7 +2009,21 @@ class OBDBridge:
             tokens = [t.upper() for t in re.split(r"[\s:]+", (res or "").strip()) if t]
             has_ok_ack = (not frames) and ("OK" in tokens)
             if has_positive_44 or has_ok_ack:
+                self.app_logger.info(
+                    "dtc",
+                    "clear_dtcs",
+                    "Memoria de fallas borrada correctamente",
+                    duration_ms=(time.monotonic() - t0) * 1000,
+                    data={"mode": self.mode, "force": force, "rpm": rpm, "ok": True},
+                )
                 return {"ok": True, "raw": res, "message": "Memoria de fallas borrada correctamente (Respuesta 44)."}
+            self.app_logger.warn(
+                "dtc",
+                "clear_dtcs_failed",
+                f"Fallo al borrar DTCs: respuesta '{res or 'sin respuesta'}'",
+                duration_ms=(time.monotonic() - t0) * 1000,
+                data={"mode": self.mode, "force": force, "rpm": rpm, "raw": res},
+            )
             return {
                 "ok": False,
                 "raw": res,
@@ -1749,6 +2092,12 @@ class OBDBridge:
             with self.lock:
                 self.log_path = log_path
                 self.logging = True
+            self.app_logger.info(
+                "csv_log",
+                "start_log",
+                f"Grabación CSV iniciada ({fname})",
+                data={"file": fname, "headers": len(headers)},
+            )
             return log_path
 
     def _write_log_row(self):
@@ -1767,14 +2116,22 @@ class OBDBridge:
     def stop_log(self):
         with self._log_lock:
             with self.lock:
+                was_logging = self.logging
                 self.logging = False
             if self._log_file:
                 try:
                     self._log_file.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.app_logger.warn("csv_log", "stop_log_close_error", f"Error cerrando archivo CSV: {exc}")
                 self._log_file = None
                 self._log_writer = None
+            if was_logging:
+                self.app_logger.info(
+                    "csv_log",
+                    "stop_log",
+                    "Grabación CSV detenida",
+                    data={"file": os.path.basename(self.log_path) if self.log_path else None},
+                )
             return self.log_path
 
     def get_status(self):
@@ -1844,8 +2201,10 @@ class OBDBridge:
             return self.send_raw("ATRV", delay=0.05)
 
     def send_batch(self, cmds, delay=0.06, watch_ids=None, module_code=None):
+        t0 = time.monotonic()
         with self._bus_lock:
             if not self._is_connected():
+                self.app_logger.warn("batch", "send_batch_error", "send_batch rechazado: adaptador no conectado")
                 return {"ok": False, "error": "Adaptador no conectado", "results": {}}
             results = {}
             samples_batch = []
@@ -1914,16 +2273,40 @@ class OBDBridge:
                 if self.active_session_id and samples_batch and not (self.mode == "replay" and self._replay_readonly):
                     try:
                         self.db.log_telemetry_batch(self.active_session_id, samples_batch)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        self.app_logger.log_once(
+                            "batch_db_err",
+                            level="error",
+                            scope="batch",
+                            event="db_persist_error",
+                            message=f"Error persistiendo lote de telemetría: {exc}",
+                            data={"session_id": self.active_session_id, "count": len(samples_batch)},
+                            cooldown_s=15.0,
+                        )
+                self.app_logger.info(
+                    "batch",
+                    "send_batch",
+                    f"Lote de {len(cmds)} comandos completado",
+                    duration_ms=(time.monotonic() - t0) * 1000,
+                    data={"cmd_count": len(cmds), "module_code": cur_mod, "logged_samples": len(samples_batch), "ok": True},
+                )
                 return {"ok": True, "results": results, "logged_samples": len(samples_batch)}
             except Exception as e:
+                self.app_logger.error(
+                    "batch",
+                    "send_batch_error",
+                    f"Error ejecutando lote de comandos: {e}",
+                    duration_ms=(time.monotonic() - t0) * 1000,
+                    data={"cmd_count": len(cmds), "module_code": cur_mod, "error": str(e)},
+                )
                 return {"ok": False, "error": str(e), "results": results}
 
     def discover_ecus(self, scan_mode="powertrain_11bit", bus_protocol=None, timeout_ms=400):
         """Ejecuta descubrimiento seguro de módulos (solo lectura) y persiste nuevos módulos en SQLite."""
+        t0 = time.monotonic()
         with self._bus_lock:
             if not self._is_connected():
+                self.app_logger.warn("scanner", "discover_ecus_error", "Descubrimiento ECU rechazado: adaptador no conectado")
                 return {"ok": False, "error": "Adaptador no conectado", "ecus": [], "raw_logs": []}
 
             def _transact(cmd, t_ms):
@@ -1991,6 +2374,19 @@ class OBDBridge:
 
             res["persisted_modules"] = persisted
             res["session_id"] = self.active_session_id
+            self.app_logger.log(
+                "info" if res.get("ok") else "warn",
+                "scanner",
+                "discover_ecus",
+                f"Escaneo ECU ({scan_mode}) finalizado: {len(res.get('ecus') or [])} módulos",
+                duration_ms=(time.monotonic() - t0) * 1000,
+                data={
+                    "scan_mode": scan_mode,
+                    "ok": bool(res.get("ok")),
+                    "ecu_count": len(res.get("ecus") or []),
+                    "persisted_count": len(persisted),
+                },
+            )
             return res
 
     def exec_function(self, function_code=None, commands=None, module_code=None, vehicle_slug=None):

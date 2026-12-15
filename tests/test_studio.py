@@ -2757,5 +2757,260 @@ class TestUniversalizationBaseline(unittest.TestCase):
                 srv.server_close()
 
 
+class TestSessionExecutionLogging(unittest.TestCase):
+    def test_app_execution_logger_ring_buffer_filtering_truncation_and_file_sink(self):
+        from app_logger import AppExecutionLogger
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            logger = AppExecutionLogger(maxlen=5, logs_dir=tmp_dir, max_file_bytes=4096)
+            for i in range(7):
+                logger.info("bridge", f"evt_{i}", f"msg {i}", data={"idx": i})
+
+            all_logs = logger.list_logs(limit=100)
+            self.assertEqual(len(all_logs), 5)
+            self.assertEqual([e["event"] for e in all_logs], ["evt_2", "evt_3", "evt_4", "evt_5", "evt_6"])
+            self.assertTrue(all(all_logs[j]["id"] < all_logs[j + 1]["id"] for j in range(4)))
+            self.assertEqual(all_logs[0]["layer"], "python")
+            self.assertEqual(all_logs[0]["level"], "info")
+
+            # Truncation and non-JSON normalization
+            class CustomObj:
+                def __repr__(self):
+                    return "<CustomObj>"
+
+            huge_text = "x" * 2500
+            entry = logger.warn(
+                "poller",
+                "big_payload",
+                "oversized",
+                data={"huge": huge_text, "raw_bytes": b"\x00\xff", "obj": CustomObj()},
+                duration_ms=12.3456,
+            )
+            self.assertEqual(entry["level"], "warn")
+            self.assertEqual(entry["duration_ms"], 12.346)
+            self.assertLess(len(entry["data"]["huge"]), 1200)
+            self.assertIn("truncated", entry["data"]["huge"])
+            self.assertIsInstance(entry["data"]["obj"], str)
+
+            # Filtering by level and scope
+            warns = logger.list_logs(limit=50, level="warn")
+            self.assertEqual(len(warns), 1)
+            self.assertEqual(warns[0]["event"], "big_payload")
+            poller_logs = logger.list_logs(limit=50, scope="poller")
+            self.assertEqual(len(poller_logs), 1)
+
+            # JSONL file sink exists and rotates cleanly when max_file_bytes is exceeded
+            trace_path = os.path.join(tmp_dir, "app_trace.jsonl")
+            self.assertTrue(os.path.exists(trace_path))
+            rotated_path = os.path.join(tmp_dir, "app_trace.jsonl.1")
+            for idx in range(40):
+                logger.info("rot", "rot_evt", f"rotation payload {idx} " + ("a" * 120))
+            self.assertTrue(os.path.exists(rotated_path))
+            with open(trace_path, "r", encoding="utf-8") as fh:
+                lines = [json.loads(ln) for ln in fh if ln.strip()]
+            self.assertGreaterEqual(len(lines), 1)
+
+            # Unwritable/invalid logs_dir must never raise
+            blocking_file = os.path.join(tmp_dir, "not_a_dir")
+            with open(blocking_file, "w", encoding="utf-8") as fh:
+                fh.write("x")
+            resilient = AppExecutionLogger(logs_dir=blocking_file)
+            resilient_entry = resilient.info("fs", "safe_write", "still works in memory")
+            self.assertEqual(resilient_entry["event"], "safe_write")
+
+            # Faulty DB sink must never crash caller
+            def broken_sink(_entry):
+                raise RuntimeError("DB locked")
+
+            logger.set_db_sink(broken_sink)
+            safe_entry = logger.error("bus", "err_evt", "should not crash")
+            self.assertEqual(safe_entry["level"], "error")
+
+            logger.clear()
+            self.assertEqual(logger.list_logs(), [])
+
+    def test_db_app_logs_crud_counts_and_import_jsonl_with_app_logs(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = os.path.join(tmp_dir, "app_logs.db")
+            test_db = StudioDB(db_path=db_path)
+            test_db.seed_defaults(custom_views_path=os.path.join(tmp_dir, "views.json"))
+
+            sid = test_db.create_session("generic_obd2", "demo", "ELM327", "CAN")
+            row_id = test_db.log_app_event(
+                sid,
+                "info",
+                "bridge",
+                "connect_ok",
+                "Connected in demo mode",
+                data={"protocol": "CAN"},
+                duration_ms=15.2,
+            )
+            self.assertGreater(row_id, 0)
+
+            inserted = test_db.log_app_events_batch(
+                sid,
+                [
+                    {"level": "warn", "layer": "js", "scope": "transports", "event": "retry", "message": "Retrying", "data": {"attempt": 1}},
+                    {"level": "error", "layer": "android", "scope": "ElmTcp", "event": "timeout", "message": "Socket timeout", "duration_ms": 2500},
+                ],
+            )
+            self.assertEqual(inserted, 2)
+
+            sess = test_db.get_session(sid)
+            self.assertEqual(sess["app_log_count"], 3)
+            sess_list = test_db.list_sessions(limit=10)
+            self.assertEqual(sess_list[0]["app_log_count"], 3)
+
+            logs_all = test_db.get_session_app_logs(sid, limit=100)
+            self.assertEqual(len(logs_all), 3)
+            self.assertEqual(logs_all[0]["data"], {"protocol": "CAN"})
+            self.assertEqual(logs_all[1]["layer"], "js")
+
+            err_only = test_db.get_session_app_logs(sid, level="error")
+            self.assertEqual(len(err_only), 1)
+            self.assertEqual(err_only[0]["scope"], "ElmTcp")
+
+            # import_jsonl_session with {raw_logs: [...], app_logs: [...]}
+            bundle = json.dumps({
+                "session": {"vehicle_slug": "generic_obd2", "vin": "TESTVIN1234567890"},
+                "raw_logs": [{"command": "010C", "raw_response": "7E8 04 41 0C 0C 80"}],
+                "app_logs": [{"level": "info", "layer": "js", "scope": "sessions", "event": "stop_rec", "message": "Stopped"}],
+            })
+            imp = test_db.import_jsonl_session(bundle, filename="bundle.json")
+            self.assertTrue(imp["ok"])
+            imp_sess = test_db.get_session(imp["session_id"])
+            self.assertEqual(imp_sess["raw_count"], 1)
+            self.assertEqual(imp_sess["app_log_count"], 1)
+
+    def test_bridge_demo_lifecycle_and_http_app_logs_endpoints(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = os.path.join(tmp_dir, "bridge_logs.db")
+            test_db = StudioDB(db_path=db_path)
+            test_db.seed_defaults(custom_views_path=os.path.join(tmp_dir, "views.json"))
+            br = OBDBridge(db=test_db)
+
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+            srv.studio_db = test_db
+            srv.studio_bridge = br
+            srv.catalog_path = os.path.join(tmp_dir, "catalog.json")
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+                ok, msg = br.connect(mode="demo", vehicle_slug="generic_obd2")
+                self.assertTrue(ok, msg)
+                sid = br.active_session_id
+                self.assertIsNotNone(sid)
+                time.sleep(0.2)
+                br.read_dtcs_and_freeze_frame()
+                br.send_batch(["010C", "0105"])
+                br.discover_ecus(scan_mode="powertrain_11bit")
+                br.disconnect()
+
+                # Ring buffer via GET /api/app-logs (including level & scope filters)
+                st, app_res = _http_json(f"{base}/api/app-logs?limit=50")
+                self.assertEqual(st, 200)
+                self.assertTrue(app_res["ok"])
+                events = [e["event"] for e in app_res["logs"]]
+                self.assertIn("connect_ok", events)
+                self.assertIn("disconnect", events)
+                st, filtered_res = _http_json(f"{base}/api/app-logs?limit=50&level=info&scope=bridge")
+                self.assertEqual(st, 200)
+                self.assertTrue(all(e["level"] == "info" and e["scope"] == "bridge" for e in filtered_res["logs"]))
+
+                # Persisted session app logs via GET /api/sessions/<id>/app-logs
+                st, sess_logs = _http_json(f"{base}/api/sessions/{sid}/app-logs")
+                self.assertEqual(st, 200)
+                self.assertTrue(sess_logs["ok"])
+                self.assertEqual(sess_logs["session_id"], sid)
+                self.assertGreaterEqual(len(sess_logs["logs"]), 2)
+
+                # Missing session -> 404
+                st, missing = _http_json(f"{base}/api/sessions/999999/app-logs")
+                self.assertEqual(st, 404)
+                self.assertFalse(missing["ok"])
+
+                # POST /api/sessions/<id>/app-logs (JSON array and JSONL content)
+                st, post_res = _http_json(
+                    f"{base}/api/sessions/{sid}/app-logs",
+                    method="POST",
+                    payload={"logs": [{"level": "info", "layer": "js", "scope": "ui", "event": "click_rec", "message": "Clicked record"}]},
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(post_res["imported"], 1)
+
+                jsonl_payload = "\n".join([
+                    json.dumps({"level": "warn", "layer": "android", "scope": "ElmBluetooth", "event": "bt_retry", "message": "Retry SPP"}),
+                ])
+                st, post_jsonl = _http_json(
+                    f"{base}/api/sessions/{sid}/app-logs",
+                    method="POST",
+                    payload={"content": jsonl_payload},
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(post_jsonl["imported"], 1)
+
+                # Invalid POST body -> 400
+                st, bad_post = _http_json(
+                    f"{base}/api/sessions/{sid}/app-logs",
+                    method="POST",
+                    payload={"logs": "invalid"},
+                )
+                self.assertEqual(st, 400)
+                self.assertFalse(bad_post["ok"])
+
+                # GET /api/sessions/<id>/export?format=app_jsonl
+                with urlopen(f"{base}/api/sessions/{sid}/export?format=app_jsonl", timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertTrue(resp.headers.get("Content-Type", "").startswith("application/x-ndjson"))
+                    self.assertIn(f'filename="obd2_app_logs_{sid}.jsonl"', resp.headers.get("Content-Disposition", ""))
+                    ndjson_body = resp.read().decode("utf-8")
+                exported = [json.loads(ln) for ln in ndjson_body.splitlines() if ln.strip()]
+                self.assertTrue(any(e.get("event") == "click_rec" for e in exported))
+                self.assertTrue(any(e.get("event") == "bt_retry" for e in exported))
+
+                # Existing jsonl / csv / json exports remain intact
+                with urlopen(f"{base}/api/sessions/{sid}/export?format=jsonl", timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn(f'filename="obd2_session_{sid}.jsonl"', resp.headers.get("Content-Disposition", ""))
+                with urlopen(f"{base}/api/sessions/{sid}/export?format=csv", timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn(f'filename="session_{sid}.csv"', resp.headers.get("Content-Disposition", ""))
+                st, exp_json = _http_json(f"{base}/api/sessions/{sid}/export?format=json")
+                self.assertEqual(st, 200)
+                self.assertIn("raw_logs", exp_json)
+                self.assertIn("telemetry_samples", exp_json)
+
+                # POST /api/sessions/import-jsonl with optional app_logs array alongside content
+                st, imp_with_app = _http_json(
+                    f"{base}/api/sessions/import-jsonl",
+                    method="POST",
+                    payload={
+                        "content": json.dumps({"command": "010C", "raw_response": "7E8 04 41 0C 0C 80"}),
+                        "filename": "with_app_logs.jsonl",
+                        "app_logs": [
+                            {"level": "info", "layer": "js", "scope": "sessions", "event": "sync_bundle", "message": "Synced"}
+                        ],
+                    },
+                )
+                self.assertEqual(st, 201)
+                self.assertEqual(imp_with_app["imported_count"], 1)
+                self.assertEqual(imp_with_app["app_log_count"], 1)
+
+                # Unexpected 500 error in handler is logged to app_logger
+                with mock.patch.object(test_db, "list_sessions", side_effect=RuntimeError("boom")):
+                    st, err500 = _http_json(f"{base}/api/sessions")
+                self.assertEqual(st, 500)
+                self.assertFalse(err500["ok"])
+                st, err_logs = _http_json(f"{base}/api/app-logs?level=error&scope=http")
+                self.assertEqual(st, 200)
+                self.assertTrue(any(e["event"] == "unhandled_error" for e in err_logs["logs"]))
+            finally:
+                br.disconnect()
+                srv.shutdown()
+                srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

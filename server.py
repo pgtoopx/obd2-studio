@@ -111,6 +111,7 @@ def fetch_remote_release_meta(local_meta=None):
 
 db = get_db()
 bridge = OBDBridge(db=db)
+app_logger = bridge.app_logger
 
 
 def load_views(active_db=None, vehicle_slug=None):
@@ -187,6 +188,16 @@ class StudioHandler(SimpleHTTPRequestHandler):
     @property
     def _bridge(self):
         return getattr(self.server, "studio_bridge", bridge)
+
+    @property
+    def _app_logger(self):
+        logger = getattr(self.server, "app_logger", None)
+        if logger is not None:
+            return logger
+        br = self._bridge
+        if br is not None and getattr(br, "app_logger", None) is not None:
+            return br.app_logger
+        return app_logger
 
     @property
     def _catalog_path(self):
@@ -287,7 +298,22 @@ class StudioHandler(SimpleHTTPRequestHandler):
             raise _BadRequestError("El cuerpo JSON debe ser un objeto")
         return data
 
+    def _dispatch_safe(self, fn):
+        try:
+            return fn()
+        except Exception as exc:
+            self._app_logger.error(
+                "http",
+                "unhandled_error",
+                f"Error inesperado en {self.command} {self.path}: {exc}",
+                data={"method": self.command, "path": self.path, "error_type": type(exc).__name__},
+            )
+            return self._send_json({"ok": False, "error": "Error interno del servidor"}, 500)
+
     def do_GET(self):
+        return self._dispatch_safe(self._handle_get)
+
+    def _handle_get(self):
         parsed_url = urlparse(self.path)
         path = parsed_url.path
         qs = parse_qs(parsed_url.query)
@@ -441,6 +467,16 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if path == "/api/connections":
             return self._send_json({"ok": True, "connections": self._db.list_connections()})
 
+        if path == "/api/app-logs":
+            try:
+                limit = _parse_int_param(qs.get("limit", ["500"])[0], 500, min_val=1, max_val=4000, name="limit")
+            except _BadRequestError as exc:
+                return self._send_json({"ok": False, "error": str(exc)}, 400)
+            level = qs.get("level", [None])[0]
+            scope = qs.get("scope", [None])[0]
+            logs = self._app_logger.list_logs(limit=limit, level=level, scope=scope)
+            return self._send_json({"ok": True, "logs": logs})
+
         # --- Rutas Sesiones y Logs ---
         if path == "/api/sessions":
             try:
@@ -475,8 +511,26 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     return self._send_json({"ok": False, "error": str(exc)}, 400)
                 samples = self._db.get_session_samples(sid, limit=limit, offset=offset)
                 return self._send_json({"ok": True, "session_id": sid, "samples": samples})
+            if len(parts) == 4 and parts[3] == "app-logs":
+                try:
+                    limit = _parse_int_param(qs.get("limit", ["1000"])[0], 1000, min_val=1, max_val=10000, name="limit")
+                except _BadRequestError as exc:
+                    return self._send_json({"ok": False, "error": str(exc)}, 400)
+                level = qs.get("level", [None])[0]
+                scope = qs.get("scope", [None])[0]
+                logs = self._db.get_session_app_logs(sid, limit=limit, level=level, scope=scope)
+                return self._send_json({"ok": True, "session_id": sid, "logs": logs})
             if len(parts) == 4 and parts[3] == "export":
                 fmt = qs.get("format", ["json"])[0].lower()
+                if fmt == "app_jsonl":
+                    app_logs = self._db.get_session_app_logs(sid, limit=50000)
+                    lines = [json.dumps(row, ensure_ascii=False, default=str) for row in app_logs]
+                    body = ("\n".join(lines) + "\n") if lines else ""
+                    return self._send_text(
+                        body,
+                        content_type="application/x-ndjson; charset=utf-8",
+                        filename=f"obd2_app_logs_{sid}.jsonl",
+                    )
                 raw_logs = self._db.get_session_raw_logs(sid, limit=10000)
                 samples = self._db.get_session_samples(sid, limit=50000)
                 if fmt == "jsonl":
@@ -511,6 +565,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
+        return self._dispatch_safe(self._handle_post)
+
+    def _handle_post(self):
         path = urlparse(self.path).path
         parts = [unquote(p) for p in path.strip("/").split("/") if p]
         try:
@@ -654,7 +711,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if path == "/api/sessions/import-jsonl":
             content = body.get("content", "")
             if not isinstance(content, str) or not content.strip():
+                self._app_logger.warn("http", "import_jsonl_invalid", "Importación JSONL rechazada: contenido vacío")
                 return self._send_json({"ok": False, "error": "El contenido JSONL está vacío"}, 400)
+            app_logs_arg = body.get("app_logs")
+            if app_logs_arg is not None and not isinstance(app_logs_arg, list):
+                self._app_logger.warn("http", "import_jsonl_invalid", "Importación JSONL rechazada: app_logs inválido")
+                return self._send_json({"ok": False, "error": "app_logs debe ser una lista"}, 400)
             session_id = body.get("session_id")
             if session_id is not None:
                 if isinstance(session_id, bool):
@@ -674,14 +736,64 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     vin=body.get("vin"),
                     session_id=session_id,
                     finalize=finalize,
+                    app_logs=app_logs_arg,
+                )
+                self._app_logger.info(
+                    "http",
+                    "import_jsonl_ok",
+                    f"Importación JSONL completada para sesión #{res.get('session_id')}",
+                    data={
+                        "session_id": res.get("session_id"),
+                        "imported_count": res.get("imported_count"),
+                        "app_log_count": res.get("app_log_count", 0),
+                    },
                 )
                 return self._send_json(res, status=200 if session_id is not None else 201)
             except LookupError as e:
+                self._app_logger.warn("http", "import_jsonl_not_found", str(e))
                 return self._send_json({"ok": False, "error": str(e)}, 404)
             except ValueError as e:
+                self._app_logger.warn("http", "import_jsonl_error", str(e))
                 return self._send_json({"ok": False, "error": str(e)}, 400)
             except Exception as e:
+                self._app_logger.error("http", "import_jsonl_exception", str(e))
                 return self._send_json({"ok": False, "error": str(e)}, 500)
+
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "sessions" and parts[3] == "app-logs":
+            try:
+                sid = int(parts[2])
+            except ValueError:
+                return self._send_json({"ok": False, "error": "ID de sesión inválido"}, 400)
+            if not self._db.get_session(sid):
+                return self._send_json({"ok": False, "error": "Sesión no encontrada"}, 404)
+            entries = None
+            if "logs" in body:
+                if not isinstance(body["logs"], list) or any(not isinstance(item, dict) for item in body["logs"]):
+                    return self._send_json({"ok": False, "error": "'logs' debe ser una lista de objetos"}, 400)
+                entries = body["logs"]
+            elif "content" in body:
+                raw_content = body.get("content")
+                if not isinstance(raw_content, str) or not raw_content.strip():
+                    return self._send_json({"ok": False, "error": "'content' debe ser un string JSONL no vacío"}, 400)
+                entries = []
+                for line in raw_content.splitlines():
+                    ln = line.strip()
+                    if not ln:
+                        continue
+                    try:
+                        parsed_item = json.loads(ln)
+                    except Exception:
+                        return self._send_json({"ok": False, "error": "Línea JSONL inválida en 'content'"}, 400)
+                    if not isinstance(parsed_item, dict):
+                        return self._send_json({"ok": False, "error": "Cada línea JSONL debe ser un objeto JSON"}, 400)
+                    entries.append(parsed_item)
+                if not entries:
+                    return self._send_json({"ok": False, "error": "No se encontraron entradas válidas en 'content'"}, 400)
+            else:
+                return self._send_json({"ok": False, "error": "Se requiere 'logs' o 'content'"}, 400)
+
+            imported = self._db.log_app_events_batch(sid, entries)
+            return self._send_json({"ok": True, "session_id": sid, "imported": imported})
 
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "sessions" and parts[3] == "replay":
             try:
@@ -906,6 +1018,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
         return self._send_json({"ok": False, "error": "Endpoint no encontrado"}, 404)
 
     def do_PUT(self):
+        return self._dispatch_safe(self._handle_put)
+
+    def _handle_put(self):
         path = urlparse(self.path).path
         parts = [unquote(p) for p in path.strip("/").split("/") if p]
         try:
@@ -992,6 +1107,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
         return self._send_json({"ok": False, "error": "Endpoint no encontrado"}, 404)
 
     def do_DELETE(self):
+        return self._dispatch_safe(self._handle_delete)
+
+    def _handle_delete(self):
         path = urlparse(self.path).path
         parts = [unquote(p) for p in path.strip("/").split("/") if p]
 

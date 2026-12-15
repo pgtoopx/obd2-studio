@@ -11,6 +11,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
+from app_logger import normalize_level, normalize_log_data
 from pid_catalog import CATEGORIES, DTC_DESCRIPTIONS, SENSOR_CATALOG
 from protocol_engine import BUS_PROTOCOLS, ISO14229_IDENT_DIDS, NRC_DESCRIPTIONS, _resolve_bus_protocol
 from seed_data import (
@@ -182,8 +183,23 @@ CREATE TABLE IF NOT EXISTS telemetry_samples (
     raw_hex TEXT
 );
 
+CREATE TABLE IF NOT EXISTS app_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER REFERENCES diagnostic_sessions(id) ON DELETE CASCADE,
+    ts REAL NOT NULL,
+    iso_time TEXT NOT NULL,
+    level TEXT NOT NULL DEFAULT 'info',
+    layer TEXT NOT NULL DEFAULT 'python',
+    scope TEXT NOT NULL,
+    event TEXT NOT NULL,
+    message TEXT NOT NULL,
+    duration_ms REAL,
+    data_json TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_raw_bus_logs_session ON raw_bus_logs(session_id, id);
 CREATE INDEX IF NOT EXISTS idx_telemetry_samples_session ON telemetry_samples(session_id, id);
+CREATE INDEX IF NOT EXISTS idx_app_logs_session ON app_logs(session_id, id);
 CREATE INDEX IF NOT EXISTS idx_signals_vehicle ON signals(vehicle_slug, signal_key);
 """
 
@@ -2093,6 +2109,136 @@ class StudioDB:
                 )
         return len(rows)
 
+    @staticmethod
+    def _normalize_app_log_row(session_id, entry, default_ts, default_iso):
+        if not isinstance(entry, dict):
+            return None
+        ts_raw = entry.get("ts")
+        ts_val = float(ts_raw) if isinstance(ts_raw, (int, float)) and not isinstance(ts_raw, bool) else default_ts
+        iso_val = str(entry.get("iso_time") or "").strip() or default_iso
+        level_val = normalize_level(entry.get("level"))
+        layer_val = str(entry.get("layer") or "python").strip() or "python"
+        scope_val = str(entry.get("scope") or "app").strip() or "app"
+        event_val = str(entry.get("event") or "log").strip() or "log"
+        msg_val = str(entry.get("message") or "")
+        dur_raw = entry.get("duration_ms")
+        dur_val = round(float(dur_raw), 3) if isinstance(dur_raw, (int, float)) and not isinstance(dur_raw, bool) else None
+
+        data_json_val = None
+        if entry.get("data") is not None:
+            norm_data = normalize_log_data(entry.get("data"))
+            data_json_val = json.dumps(norm_data, ensure_ascii=False, default=str) if norm_data is not None else None
+        elif isinstance(entry.get("data_json"), str) and entry["data_json"].strip():
+            data_json_val = entry["data_json"]
+
+        return (
+            session_id,
+            ts_val,
+            iso_val,
+            level_val,
+            layer_val,
+            scope_val,
+            event_val,
+            msg_val,
+            dur_val,
+            data_json_val,
+        )
+
+    def log_app_event(
+        self,
+        session_id,
+        level,
+        scope,
+        event,
+        message,
+        data=None,
+        layer="python",
+        duration_ms=None,
+        ts=None,
+        iso_time=None,
+    ):
+        now_ts = datetime.now(timezone.utc).timestamp()
+        now_iso = _utc_now()
+        row = self._normalize_app_log_row(
+            session_id,
+            {
+                "ts": ts,
+                "iso_time": iso_time,
+                "level": level,
+                "layer": layer,
+                "scope": scope,
+                "event": event,
+                "message": message,
+                "duration_ms": duration_ms,
+                "data": data,
+            },
+            now_ts,
+            now_iso,
+        )
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO app_logs
+                    (session_id, ts, iso_time, level, layer, scope, event, message, duration_ms, data_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    row,
+                )
+                return cur.lastrowid
+
+    def log_app_events_batch(self, session_id, entries):
+        """Inserta un lote de eventos de ejecución de la app en una sola transacción."""
+        if not entries:
+            return 0
+        now_ts = datetime.now(timezone.utc).timestamp()
+        now_iso = _utc_now()
+        rows = []
+        for entry in entries:
+            row = self._normalize_app_log_row(session_id, entry, now_ts, now_iso)
+            if row is not None:
+                rows.append(row)
+        if not rows:
+            return 0
+        with self._lock:
+            with self._connect() as conn:
+                conn.executemany(
+                    """
+                    INSERT INTO app_logs
+                    (session_id, ts, iso_time, level, layer, scope, event, message, duration_ms, data_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    rows,
+                )
+        return len(rows)
+
+    def get_session_app_logs(self, session_id, limit=1000, level=None, scope=None):
+        sql = "SELECT * FROM app_logs WHERE session_id = ?"
+        params = [int(session_id)]
+        if level:
+            sql += " AND level = ?"
+            params.append(normalize_level(level))
+        if scope:
+            sql += " AND scope = ?"
+            params.append(str(scope).strip())
+        sql += " ORDER BY id ASC LIMIT ?"
+        params.append(int(limit))
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(sql, params).fetchall()
+                out = []
+                for r in rows:
+                    d = dict(r)
+                    if d.get("data_json"):
+                        try:
+                            d["data"] = json.loads(d["data_json"])
+                        except Exception:
+                            d["data"] = None
+                    else:
+                        d["data"] = None
+                    out.append(d)
+                return out
+
     def list_sessions(self, limit=50):
         with self._lock:
             with self._connect() as conn:
@@ -2100,7 +2246,8 @@ class StudioDB:
                     """
                     SELECT s.*,
                         (SELECT COUNT(*) FROM raw_bus_logs r WHERE r.session_id = s.id) AS raw_count,
-                        (SELECT COUNT(*) FROM telemetry_samples t WHERE t.session_id = s.id) AS sample_count
+                        (SELECT COUNT(*) FROM telemetry_samples t WHERE t.session_id = s.id) AS sample_count,
+                        (SELECT COUNT(*) FROM app_logs a WHERE a.session_id = s.id) AS app_log_count
                     FROM diagnostic_sessions s
                     ORDER BY s.id DESC
                     LIMIT ?
@@ -2116,7 +2263,8 @@ class StudioDB:
                     """
                     SELECT s.*,
                         (SELECT COUNT(*) FROM raw_bus_logs r WHERE r.session_id = s.id) AS raw_count,
-                        (SELECT COUNT(*) FROM telemetry_samples t WHERE t.session_id = s.id) AS sample_count
+                        (SELECT COUNT(*) FROM telemetry_samples t WHERE t.session_id = s.id) AS sample_count,
+                        (SELECT COUNT(*) FROM app_logs a WHERE a.session_id = s.id) AS app_log_count
                     FROM diagnostic_sessions s
                     WHERE s.id = ?
                     """,
@@ -2169,18 +2317,23 @@ class StudioDB:
         vin=None,
         session_id=None,
         finalize=True,
+        app_logs=None,
     ):
         """Importa tramas desde texto JSONL (RawBusBuffer o raw_bus_logs) en una nueva sesión o anexa un lote a una existente."""
         if not isinstance(jsonl_text, str) or not jsonl_text.strip():
             raise ValueError("El contenido JSONL está vacío")
 
         raw_entries = []
+        extracted_app_logs = list(app_logs) if isinstance(app_logs, list) else []
         trimmed = jsonl_text.strip()
         if trimmed.startswith("{"):
             try:
                 single_obj = json.loads(trimmed)
-                if isinstance(single_obj, dict) and isinstance(single_obj.get("raw_logs"), list):
-                    raw_entries = [x for x in single_obj["raw_logs"] if isinstance(x, dict)]
+                if isinstance(single_obj, dict):
+                    if isinstance(single_obj.get("raw_logs"), list):
+                        raw_entries = [x for x in single_obj["raw_logs"] if isinstance(x, dict)]
+                    if isinstance(single_obj.get("app_logs"), list):
+                        extracted_app_logs.extend(x for x in single_obj["app_logs"] if isinstance(x, dict))
                     if not vehicle_slug and isinstance(single_obj.get("session"), dict):
                         vehicle_slug = single_obj["session"].get("vehicle_slug")
                     if not vin and isinstance(single_obj.get("session"), dict):
@@ -2271,7 +2424,13 @@ class StudioDB:
                 status_val,
             ))
 
-        if not rows_to_insert:
+        app_rows_to_insert = []
+        for a_entry in extracted_app_logs:
+            a_row = self._normalize_app_log_row(None, a_entry, now_ts, now_iso)
+            if a_row is not None:
+                app_rows_to_insert.append(a_row[1:])
+
+        if not rows_to_insert and not app_rows_to_insert:
             raise ValueError("No se encontraron entradas JSONL válidas para importar")
 
         session_status = "closed" if finalize else "importing"
@@ -2310,15 +2469,25 @@ class StudioDB:
                     )
                     sid = cur.lastrowid
 
-                conn.executemany(
-                    """
-                    INSERT INTO raw_bus_logs
-                    (session_id, ts, iso_time, direction, module_code, tx_id, rx_id,
-                     command, raw_response, parsed_json, status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    [(sid, *r) for r in rows_to_insert],
-                )
+                if rows_to_insert:
+                    conn.executemany(
+                        """
+                        INSERT INTO raw_bus_logs
+                        (session_id, ts, iso_time, direction, module_code, tx_id, rx_id,
+                         command, raw_response, parsed_json, status)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        [(sid, *r) for r in rows_to_insert],
+                    )
+                if app_rows_to_insert:
+                    conn.executemany(
+                        """
+                        INSERT INTO app_logs
+                        (session_id, ts, iso_time, level, layer, scope, event, message, duration_ms, data_json)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        [(sid, *r) for r in app_rows_to_insert],
+                    )
 
                 if session_id is not None:
                     total_row = conn.execute(
@@ -2355,6 +2524,7 @@ class StudioDB:
                     "session_id": sid,
                     "imported_count": len(rows_to_insert),
                     "total_imported_count": total_count,
+                    "app_log_count": len(app_rows_to_insert),
                     "status": session_status,
                 }
 
