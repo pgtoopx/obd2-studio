@@ -19,6 +19,8 @@ function loadOBDCore() {
       removeItem: (k) => storageMap.delete(k),
     },
     console,
+    TextEncoder,
+    TextDecoder,
     setTimeout,
     clearTimeout,
     Date,
@@ -382,6 +384,8 @@ test("CapacitorBluetoothTransport lists devices, connects, sends AT commands, an
     },
     performance: { now: () => Date.now() },
     console,
+    TextEncoder,
+    TextDecoder,
     setTimeout,
     clearTimeout,
     Date,
@@ -522,6 +526,8 @@ function loadTransportsSandbox(extraGlobals = {}) {
     OBDCore: obdCore,
     performance: { now: () => Date.now() },
     console,
+    TextEncoder,
+    TextDecoder,
     setTimeout,
     clearTimeout,
     Date,
@@ -726,6 +732,7 @@ function loadAppRuntimeSandbox(overrides = {}) {
     console,
     performance,
     TextEncoder,
+    TextDecoder,
     setTimeout,
     clearTimeout,
     setInterval,
@@ -1425,3 +1432,166 @@ test("issue #1: extended reconnect backoff, CSV gap marker, and rowsToCsv header
     sandbox.stopPolling();
   }
 });
+
+test("Etapa 1: J1850, ISO 9141-2, MS-CAN, SW-CAN, and J1939 metadata, parsing, switching, and discovery", async () => {
+  const core = loadOBDCore();
+  for (const code of ["ATSP1", "ATSP2", "ATSPA", "ATSPB", "ATSPC", "STP53", "STP54", "STP63", "STP64"]) {
+    assert.ok(core.BUS_PROTOCOLS[code], `Missing BUS_PROTOCOLS.${code}`);
+  }
+
+  const pPwm = core.parseElmFrames("41 6B 10 41 0C 0F A0 7A");
+  assert.deepEqual(Array.from(pPwm.by_rx_id["10"].payload), ["41", "0C", "0F", "A0"]);
+
+  const pVpw = core.parseElmFrames("6C F1 10 62 F1 90 31 32 33 A5");
+  assert.deepEqual(Array.from(pVpw.by_rx_id["10"].payload), ["62", "F1", "90", "31", "32", "33"]);
+
+  const p9141 = core.parseElmFrames("68 6A 10 41 05 7B 55");
+  assert.deepEqual(Array.from(p9141.by_rx_id["10"].payload), ["41", "05", "7B"]);
+
+  assert.deepEqual(
+    Array.from(core.buildModuleSwitchCmds({ protocol: "j1850_vpw", bus_protocol: "ATSP2", tx_id: "10" })),
+    ["ATSP2", "ATH1", "ATAL", "ATSH 6C10F1"]
+  );
+  assert.deepEqual(
+    Array.from(core.buildModuleSwitchCmds({ protocol: "ms_can", bus_protocol: "STP53", tx_id: "726", rx_id: "72E" })),
+    ["STP 53", "ATH1", "ATAL", "ATCAF1", "ATSH 726", "ATCRA 72E"]
+  );
+  assert.deepEqual(
+    Array.from(core.buildModuleSwitchCmds({ protocol: "sw_can", bus_protocol: "STP63", tx_id: "244", rx_id: "644" })),
+    ["STP 63", "ATH1", "ATAL", "ATCAF1", "ATSH 244", "ATCRA 644"]
+  );
+
+  let sh = "";
+  const resMs = await core.discoverEcus(async (cmd) => {
+    const c = cmd.trim().toUpperCase();
+    if (c.startsWith("ATSH ")) {
+      sh = c.split(/\s+/)[1];
+      return "OK";
+    }
+    if (sh === "726" && c === "1001") return "72E 02 50 01";
+    if (sh === "726" && c === "22F197") return "72E 06 62 F1 97 42 43 4D";
+    return "NO DATA";
+  }, "ms_can", null, 200);
+  assert.equal(resMs.ok, true);
+  assert.equal(resMs.bus_protocol, "STP53");
+  assert.equal(resMs.ecus[0].tx_id, "726");
+  assert.equal(resMs.ecus[0].rx_id, "72E");
+  assert.equal(resMs.ecus[0].suggested_code, "BCM");
+});
+
+test("Etapa 1: DirectELMEngine.initELM fingerprints STN/ATH1/ATDPN, RawBusBuffer stores bus_protocol/dialect, and WebSerial supports high baud", async () => {
+  const sent = [];
+  const mockElmTcp = {
+    async connect(opts) {
+      return { ok: true, host: opts.host, port: opts.port };
+    },
+    async sendCommand(opts) {
+      const cmd = String(opts.cmd || "").trim().toUpperCase();
+      sent.push(cmd);
+      if (cmd === "ATZ") return { ok: true, raw: "ELM327 v2.3" };
+      if (cmd === "ATI") return { ok: true, raw: "ELM327 v2.3" };
+      if (cmd === "STI") return { ok: true, raw: "vLinker FS v2.2.92" };
+      if (cmd === "ATDP") return { ok: true, raw: "AUTO, ISO 15765-4 (CAN 11/500)" };
+      if (cmd === "ATDPN") return { ok: true, raw: "A6" };
+      if (cmd === "ATRV") return { ok: true, raw: "13.9V" };
+      if (cmd === "0100") return { ok: true, raw: "7E8 06 41 00 BE 3E B8 11" };
+      return { ok: true, raw: "OK" };
+    },
+    async disconnect() {
+      return { ok: true };
+    },
+  };
+
+  const { sandbox } = loadAppRuntimeSandbox({
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: { ElmTcp: mockElmTcp },
+    },
+  });
+  sandbox.OBDTransports.rawBusBuffer.clear();
+
+  const tcp = new sandbox.OBDTransports.CapacitorTcpTransport();
+  const connRes = await tcp.connect("192.168.0.10", 35000);
+  assert.equal(connRes.ok, true);
+  assert.ok(sent.includes("ATH1"), "initELM must send ATH1");
+  assert.ok(sent.includes("ATDPN"), "initELM must send ATDPN");
+  assert.ok(sent.includes("STI"), "initELM must send STI");
+  assert.equal(tcp.busProtocol, "ATSP6");
+  assert.equal(tcp.dialect, "stn");
+  assert.equal(tcp.adapterCapabilities?.supports_stn, true);
+  assert.equal(tcp.adapterCapabilities?.adapter_family, "vlinker");
+  assert.equal(tcp.protocol, "AUTO, ISO 15765-4 (CAN 11/500)");
+
+  const bufEntries = sandbox.OBDTransports.rawBusBuffer.list();
+  assert.ok(bufEntries.some((e) => e.bus_protocol === "ATSP6" && e.dialect === "stn"));
+  const csv = sandbox.OBDTransports.rawBusBuffer.exportCsv(bufEntries);
+  assert.ok(csv.split("\n")[0].includes("bus_protocol"));
+  assert.ok(csv.split("\n")[0].includes("dialect"));
+
+  // WebSerial high-baud support
+  const openedRates = [];
+  const serialReads = [];
+  let cancelled = false;
+  const fakePort = {
+    async open(opts) {
+      openedRates.push(opts.baudRate);
+      serialReads.length = 0;
+      cancelled = false;
+    },
+    async close() {
+      cancelled = true;
+    },
+    writable: {
+      getWriter() {
+        return {
+          async write(chunk) {
+            const cmd = new TextDecoder().decode(chunk).trim().toUpperCase();
+            if (cmd === "ATZ") serialReads.push("ELM327 v2.3\r>");
+            else if (cmd === "STI") serialReads.push("STN2120 v5.8.1\r>");
+            else if (cmd === "ATDP") serialReads.push("ISO 15765-4 (CAN 11/500)\r>");
+            else if (cmd === "ATDPN") serialReads.push("6\r>");
+            else if (cmd === "ATRV") serialReads.push("14.0V\r>");
+            else if (cmd === "0100") serialReads.push("7E8 06 41 00 BE 3E B8 11\r>");
+            else serialReads.push("OK\r>");
+          },
+          releaseLock() {},
+        };
+      },
+    },
+    readable: {
+      getReader() {
+        return {
+          async read() {
+            while (!serialReads.length && !cancelled) {
+              await new Promise((r) => setTimeout(r, 2));
+            }
+            if (cancelled) return { value: undefined, done: true };
+            const next = serialReads.shift();
+            return { value: new TextEncoder().encode(next), done: false };
+          },
+          async cancel() {
+            cancelled = true;
+          },
+          releaseLock() {},
+        };
+      },
+    },
+  };
+  const serialSandbox = loadTransportsSandbox({
+    navigator: {
+      serial: {
+        async requestPort() {
+          return fakePort;
+        },
+      },
+    },
+  });
+  const ser = new serialSandbox.OBDTransports.WebSerialTransport();
+  const serRes = await ser.connect(500000);
+  assert.equal(serRes.ok, true, serRes.message);
+  assert.equal(openedRates[0], 500000);
+  assert.equal(ser.adapterCapabilities?.supports_stn, true);
+  await ser.disconnect();
+});
+
+

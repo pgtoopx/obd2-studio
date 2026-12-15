@@ -581,6 +581,105 @@ class TestProtocolEngine(unittest.TestCase):
             self.assertEqual(bridge._simulate_elm_command("ATH0"), "OK")
             self.assertEqual(bridge._simulate_elm_command("22F186"), "62 F1 86 01")
 
+    def test_etapa1_j1850_iso9141_mscan_swcan_j1939_protocols_and_discovery(self):
+        from protocol_frames import BUS_PROTOCOLS
+
+        for code in ("ATSP1", "ATSP2", "ATSPA", "ATSPB", "ATSPC", "STP53", "STP54", "STP63", "STP64"):
+            self.assertIn(code, BUS_PROTOCOLS)
+
+        # J1850 PWM OBD-II (41 6B 10 <payload> <crc>)
+        p_pwm = parse_elm_frames("41 6B 10 41 0C 0F A0 7A")
+        self.assertEqual(p_pwm["by_rx_id"]["10"]["payload"], ["41", "0C", "0F", "A0"])
+
+        # J1850 VPW physical (6C F1 10 <payload> <crc>)
+        p_vpw = parse_elm_frames("6C F1 10 62 F1 90 31 32 33 A5")
+        self.assertEqual(p_vpw["by_rx_id"]["10"]["payload"], ["62", "F1", "90", "31", "32", "33"])
+
+        # ISO 9141-2 (68 6A 10 <payload> <cs>)
+        p_9141 = parse_elm_frames("68 6A 10 41 05 7B 55")
+        self.assertEqual(p_9141["by_rx_id"]["10"]["payload"], ["41", "05", "7B"])
+
+        # Existing ATH0 flat response 41 00 BE 3E B8 11 must remain unstripped
+        p_ath0 = parse_elm_frames("41 00 BE 3E B8 11")
+        self.assertEqual(p_ath0["by_rx_id"]["DEFAULT"]["payload"], ["41", "00", "BE", "3E", "B8", "11"])
+
+        # Module switching: J1850, MS-CAN (STP 53), SW-CAN (STP 63), J1939 (ATSPA)
+        cmds_j1850 = build_module_switch_cmds({"protocol": "j1850_vpw", "bus_protocol": "ATSP2", "tx_id": "10"})
+        self.assertEqual(cmds_j1850, ["ATSP2", "ATH1", "ATAL", "ATSH 6C10F1"])
+
+        cmds_mscan = build_module_switch_cmds({"protocol": "ms_can", "bus_protocol": "STP53", "tx_id": "726", "rx_id": "72E"})
+        self.assertEqual(cmds_mscan, ["STP 53", "ATH1", "ATAL", "ATCAF1", "ATSH 726", "ATCRA 72E"])
+
+        cmds_swcan = build_module_switch_cmds({"protocol": "sw_can", "bus_protocol": "STP63", "tx_id": "244", "rx_id": "644"})
+        self.assertEqual(cmds_swcan, ["STP 63", "ATH1", "ATAL", "ATCAF1", "ATSH 244", "ATCRA 644"])
+
+        cmds_j1939 = build_module_switch_cmds({"protocol": "j1939", "bus_protocol": "ATSPA", "tx_id": "18EA00F9", "rx_id": "18DAF900"})
+        self.assertEqual(cmds_j1939, ["ATSPA", "ATH1", "ATAL", "ATCAF1", "ATCP 18", "ATSH EA00F9", "ATCRA 18DAF900"])
+
+        # Discovery: j1850_legacy
+        j1850_st = {"sh": ""}
+
+        def tx_j1850(cmd, _t):
+            c = cmd.strip().upper()
+            if c.startswith("ATSH "):
+                j1850_st["sh"] = c.split()[1]
+                return "OK"
+            if c == "0100" and j1850_st["sh"] == "686AF1":
+                return "48 6B 10 41 00 BE 3E B8 11 C2"
+            if c == "0902" and j1850_st["sh"] == "686AF1":
+                return "48 6B 10 49 02 01 31 48 47 43 4D 38 32 36 33 33 41 30 30 34 33 35 32 99"
+            return "NO DATA"
+
+        res_j1850 = discover_ecus(tx_j1850, scan_mode="j1850_legacy", timeout_ms=200)
+        self.assertTrue(res_j1850["ok"])
+        self.assertEqual(res_j1850["bus_protocol"], "ATSP2")
+        self.assertEqual(res_j1850["ecus"][0]["rx_id"], "10")
+        self.assertEqual(res_j1850["ecus"][0]["protocol"], "j1850")
+        self.assertEqual(res_j1850["ecus"][0]["vin"], "1HGCM82633A004352")
+
+        # Discovery: ms_can
+        ms_st = {"sh": ""}
+
+        def tx_mscan(cmd, _t):
+            c = cmd.strip().upper()
+            if c.startswith("ATSH "):
+                ms_st["sh"] = c.split()[1]
+                return "OK"
+            if ms_st["sh"] == "726" and c == "1001":
+                return "72E 02 50 01"
+            if ms_st["sh"] == "726" and c == "22F197":
+                return "72E 06 62 F1 97 42 43 4D"
+            return "NO DATA"
+
+        res_ms = discover_ecus(tx_mscan, scan_mode="ms_can", timeout_ms=200)
+        self.assertTrue(res_ms["ok"])
+        self.assertEqual(res_ms["bus_protocol"], "STP53")
+        self.assertEqual(res_ms["ecus"][0]["tx_id"], "726")
+        self.assertEqual(res_ms["ecus"][0]["rx_id"], "72E")
+        self.assertEqual(res_ms["ecus"][0]["suggested_code"], "BCM")
+
+        # Discovery: kwp2000_legacy falls back to pure ISO 9141-2 when 1A80/1A90 yield no frames
+        iso_st = {"bp": "", "sh": ""}
+
+        def tx_iso_fallback(cmd, _t):
+            c = cmd.strip().upper()
+            if c.startswith("ATSP"):
+                iso_st["bp"] = c
+                return "OK"
+            if c.startswith("ATSH "):
+                iso_st["sh"] = c.split()[1]
+                return "OK"
+            if iso_st["bp"] == "ATSP3" and iso_st["sh"] == "686AF1" and c == "0100":
+                return "48 6B 10 41 00 BE 3F A8 13 AA"
+            return "NO DATA"
+
+        res_iso = discover_ecus(tx_iso_fallback, scan_mode="kwp2000_legacy", timeout_ms=200)
+        self.assertTrue(res_iso["ok"])
+        self.assertEqual(len(res_iso["ecus"]), 1)
+        self.assertEqual(res_iso["ecus"][0]["rx_id"], "10")
+        self.assertEqual(res_iso["ecus"][0]["bus_protocol"], "ATSP3")
+
+
 
 class TestDatabaseAndInheritance(unittest.TestCase):
     def setUp(self):
@@ -678,6 +777,136 @@ class TestDatabaseAndInheritance(unittest.TestCase):
 
         ok, _ = self.db.delete_vehicle("musso_custom")
         self.assertTrue(ok)
+
+    def test_etapa1_raw_bus_traceability_migration_and_bridge_fingerprinting(self):
+        import sqlite3
+        from unittest.mock import patch
+
+        # 1. Verify legacy raw_bus_logs table migrates cleanly with bus_protocol & dialect
+        legacy_path = os.path.join(self.tmp.name, "legacy_raw.db")
+        conn = sqlite3.connect(legacy_path)
+        conn.executescript("""
+            CREATE TABLE diagnostic_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                vehicle_slug TEXT,
+                connection_id INTEGER,
+                mode TEXT NOT NULL,
+                adapter_version TEXT,
+                protocol TEXT,
+                status TEXT NOT NULL DEFAULT 'active',
+                started_at TEXT NOT NULL,
+                ended_at TEXT,
+                summary_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE TABLE raw_bus_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER REFERENCES diagnostic_sessions(id) ON DELETE CASCADE,
+                ts REAL NOT NULL,
+                iso_time TEXT NOT NULL,
+                direction TEXT NOT NULL DEFAULT 'tx_rx',
+                module_code TEXT,
+                tx_id TEXT,
+                rx_id TEXT,
+                command TEXT NOT NULL,
+                raw_response TEXT,
+                parsed_json TEXT,
+                status TEXT NOT NULL DEFAULT 'ok'
+            );
+        """)
+        conn.close()
+
+        migrated_db = StudioDB(db_path=legacy_path)
+        migrated_db.seed_defaults(custom_views_path=os.path.join(self.tmp.name, "missing.json"))
+        check_conn = sqlite3.connect(legacy_path)
+        try:
+            cols = {row[1] for row in check_conn.execute("PRAGMA table_info(raw_bus_logs)").fetchall()}
+        finally:
+            check_conn.close()
+        self.assertIn("bus_protocol", cols)
+        self.assertIn("dialect", cols)
+
+        sid = migrated_db.create_session("generic_obd2", "live", "vLinker", "CAN")
+        migrated_db.log_raw_bus(sid, "22F190", "72E 04 62 F1 90 31", bus_protocol="STP53", dialect="stn")
+        logs = migrated_db.get_session_raw_logs(sid)
+        self.assertEqual(logs[0]["bus_protocol"], "STP53")
+        self.assertEqual(logs[0]["dialect"], "stn")
+
+        imported = migrated_db.import_jsonl_session(
+            json.dumps({"cmd": "010C", "raw": "7E8 04 41 0C 0F A0", "bus_protocol": "ATSP6", "dialect": "elm"})
+            + "\n"
+            + json.dumps({"cmd": "0105", "raw": "7E8 03 41 05 7B"}),
+            filename="trace.jsonl",
+            vehicle_slug="generic_obd2",
+        )
+        imp_logs = migrated_db.get_session_raw_logs(imported["session_id"])
+        self.assertEqual(imp_logs[0]["bus_protocol"], "ATSP6")
+        self.assertEqual(imp_logs[0]["dialect"], "elm")
+        self.assertEqual(imp_logs[1]["dialect"], "elm")
+
+        # 2. Verify OBDBridge fingerprints STN/ATDPN and logs bus_protocol & dialect
+        class _FakeStnSocket:
+            def __init__(self):
+                self._next_resp = b"OK\r>"
+
+            def settimeout(self, _t):
+                pass
+
+            def setblocking(self, _b):
+                pass
+
+            def connect(self, _addr):
+                pass
+
+            def sendall(self, data):
+                cmd = data.decode("ascii").strip().upper()
+                if cmd == "ATZ":
+                    self._next_resp = b"ELM327 v2.3\r>"
+                elif cmd == "STI":
+                    self._next_resp = b"STN2120 v5.8.1\r>"
+                elif cmd == "ATDP":
+                    self._next_resp = b"ISO 15765-4 (CAN 11/500)\r>"
+                elif cmd == "ATDPN":
+                    self._next_resp = b"A6\r>"
+                elif cmd == "ATRV":
+                    self._next_resp = b"14.1V\r>"
+                elif cmd == "0100":
+                    self._next_resp = b"7E8 06 41 00 BE 3E B8 11\r>"
+                elif cmd == "010C":
+                    self._next_resp = b"7E8 04 41 0C 0D AC\r>"
+                else:
+                    self._next_resp = b"OK\r>"
+
+            def recv(self, _n):
+                if self._next_resp:
+                    out = self._next_resp
+                    self._next_resp = b""
+                    return out
+                return b""
+
+            def close(self):
+                pass
+
+        bridge = OBDBridge(db=migrated_db)
+        with patch("obd_bridge.socket.socket", return_value=_FakeStnSocket()):
+            ok_conn, _ = bridge.connect(ip="127.0.0.1", port=35000, mode="relay", vehicle_slug="generic_obd2")
+        self.assertTrue(ok_conn)
+        try:
+            st = bridge.get_status()
+            self.assertEqual(st["bus_protocol"], "ATSP6")
+            self.assertEqual(st["dialect"], "stn")
+            self.assertTrue(st["adapter_capabilities"]["supports_stn"])
+            self.assertTrue(st["adapter_capabilities"]["supports_ms_can"])
+            self.assertTrue(st["adapter_capabilities"]["supports_j1850"])
+            self.assertEqual(st["adapter_capabilities"]["protocol_number"], "6")
+
+            bridge.send_raw("STP 53", delay=0.0)
+            bridge.send_raw("010C", delay=0.0)
+            sess_logs = migrated_db.get_session_raw_logs(bridge.active_session_id)
+            self.assertEqual(sess_logs[-1]["bus_protocol"], "STP53")
+            self.assertEqual(sess_logs[-1]["dialect"], "stn")
+        finally:
+            bridge.disconnect()
+
 
 
 class TestHTTPServerEndpoints(unittest.TestCase):
