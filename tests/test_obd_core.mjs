@@ -91,6 +91,11 @@ test("decodeSignal matches all SENSOR_CATALOG decoders and supports bitfields/en
     "0170_ACT": [["03", "0D", "80", "0C", "A0", "00"]],
     "0171": [["01", "1B", "58"], ["00", "1B", "58"]],
     "0171_ACT": [["03", "80", "CC"], ["01", "80", "01"]],
+    "016F": [["01", "63", "00"], ["00", "63", "00"]],
+    "0169_CMD_A": [["1B", "80", "7F", "80", "40", "3E"]],
+    "0169_ACT_A": [["1B", "80", "7F", "80", "40", "3E"]],
+    "0169_CMD_B": [["1B", "80", "7F", "80", "40", "3E"]],
+    "0169_ACT_B": [["1B", "80", "7F", "80", "40", "3E"], ["03", "80", "7F", "80", "40", "3E"]],
     "0110": [["03", "52"]],
     "012C": [["5A"]],
     "012D": [["85"]],
@@ -101,14 +106,19 @@ test("decodeSignal matches all SENSOR_CATALOG decoders and supports bitfields/en
     "011F": [["00", "78"]],
     "0121": [["00", "2A"]],
     "0131": [["00", "0C"]],
+    "014D": [["00", "2A"]],
+    "014E": [["01", "00"]],
     "010C": [["0C", "80"]],
     "010D": [["52"]],
     "0104": [["2C"]],
     "0149": [["30"]],
     "0123": [["0A", "8C"]],
     "015E": [["00", "64"]],
+    "0161": [["BD"]],
     "0162": [["9E"]],
     "0163": [["01", "A4"]],
+    "016D_CMD": [["03", "32", "50", "32", "00"]],
+    "016D_ACT": [["03", "32", "50", "32", "00"], ["01", "32", "50", "32", "00"]],
     "017A": [["07", "00", "91", "2D", "B4", "2D", "23"], ["01", "FF", "CE"]],
     "017A_IN": [["07", "00", "91", "2D", "B4", "2D", "23"]],
     "017A_OUT": [["07", "00", "91", "2D", "B4", "2D", "23"]],
@@ -119,6 +129,10 @@ test("decodeSignal matches all SENSOR_CATALOG decoders and supports bitfields/en
     "0178": [["07", "0B", "B8", "0F", "A0", "13", "88"], ["00", "07", "08"]],
     "0178_S2": [["07", "0B", "B8", "0F", "A0", "13", "88"]],
     "0178_S3": [["07", "0B", "B8", "0F", "A0", "13", "88"]],
+    "018B": [["65", "03", "CC", "01", "90", "02", "58"], ["01", "00"]],
+    "018B_TRIG": [["65", "03", "CC", "01", "90", "02", "58"]],
+    "018B_AVGT": [["65", "03", "CC", "01", "90", "02", "58"]],
+    "018B_AVGD": [["65", "03", "CC", "01", "90", "02", "58"]],
   };
 
   for (const catItem of OBDCore.SENSOR_CATALOG) {
@@ -282,6 +296,39 @@ test("issue #1: 0171, 017A, 018C, 0178, 016B decoders & DPF config", () => {
   assert.equal(byId["016B"].decoder(["00", "28"]), null);
   assert.equal(byId["0177"].decoder(["00", "28"]), null);
   assert.equal(byId["0175"].decoder(["00", "28"]), null);
+});
+
+test("issue #1: requested SAE PIDs 0161, 0169, 016D, 016F, 018B, 014D, 014E", () => {
+  const byId = OBDCore.CATALOG_BY_ID;
+  for (const sid of [
+    "014D", "014E", "0161", "0169_CMD_A", "0169_ACT_A", "0169_CMD_B", "0169_ACT_B",
+    "016D_CMD", "016D_ACT", "016F", "018B", "018B_TRIG", "018B_AVGT", "018B_AVGD",
+  ]) {
+    assert.ok(byId[sid], `Missing ${sid} in OBDCore.CATALOG_BY_ID`);
+  }
+
+  assert.equal(byId["0161"].decoder(["BD"]), 64);
+  const vec69 = ["1B", "80", "7F", "80", "40", "3E"];
+  assert.equal(byId["0169_CMD_A"].decoder(vec69), 50.2);
+  assert.equal(byId["0169_ACT_A"].decoder(vec69), 49.8);
+  assert.equal(byId["0169_CMD_B"].decoder(vec69), 25.1);
+  assert.equal(byId["0169_ACT_B"].decoder(vec69), 24.3);
+  assert.equal(byId["0169_ACT_B"].decoder(["03", "80", "7F", "80", "40", "3E"]), null);
+
+  const vec6d = ["03", "32", "50", "32", "00"];
+  assert.equal(byId["016D_CMD"].decoder(vec6d), 1288);
+  assert.equal(byId["016D_ACT"].decoder(vec6d), 1280);
+  assert.equal(byId["016D_ACT"].decoder(["01", "32", "50", "32", "00"]), null);
+
+  assert.equal(byId["016F"].decoder(["01", "63", "00"]), 99);
+  assert.equal(byId["016F"].decoder(["00", "63", "00"]), null);
+
+  const vec8b = ["65", "03", "CC", "01", "90", "02", "58"];
+  assert.equal(byId["018B"].decoder(vec8b), "Regen Activa");
+  assert.equal(byId["018B"].decoder(["01", "00"]), "Inactivo");
+  assert.equal(byId["018B_TRIG"].decoder(vec8b), 80);
+  assert.equal(byId["018B_AVGT"].decoder(vec8b), 400);
+  assert.equal(byId["018B_AVGD"].decoder(vec8b), 600);
 });
 
 test("catalog.json carries universal active vehicle and declarative family configs", () => {

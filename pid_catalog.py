@@ -252,6 +252,64 @@ def dec_egt_78_s3(d):
         return round(u16(d[5], d[6]) * 0.1 - 40.0, 1)
     return None
 
+def _dec_supported_pct(d, bit_mask, idx):
+    if len(d) > idx and (u8(d[0]) & bit_mask):
+        return round((u8(d[idx]) * 100.0) / 255.0, 1)
+    return None
+
+def dec_egr_69_cmd_a(d):
+    return _dec_supported_pct(d, 0x01, 1)
+
+def dec_egr_69_act_a(d):
+    return _dec_supported_pct(d, 0x02, 2)
+
+def dec_egr_69_cmd_b(d):
+    return _dec_supported_pct(d, 0x08, 4)
+
+def dec_egr_69_act_b(d):
+    return _dec_supported_pct(d, 0x10, 5)
+
+def _dec_supported_rail_bar(d, bit_mask, hi_idx):
+    if len(d) > (hi_idx + 1) and (u8(d[0]) & bit_mask):
+        return round(u16(d[hi_idx], d[hi_idx + 1]) * 0.1, 1)
+    return None
+
+def dec_rail_6d_cmd(d):
+    return _dec_supported_rail_bar(d, 0x01, 1)
+
+def dec_rail_6d_act(d):
+    return _dec_supported_rail_bar(d, 0x02, 3)
+
+def dec_turbo_inlet_6f(d):
+    # PID 016F: Byte A bit 0 = Sensor A (Byte B kPa), bit 1 = Sensor B (Byte C kPa)
+    if len(d) >= 2 and (u8(d[0]) & 0x01):
+        return u8(d[1])
+    if len(d) >= 3 and (u8(d[0]) & 0x02):
+        return u8(d[2])
+    return None
+
+def dec_dpf_aftertreatment_status(d):
+    # PID 018B: Byte A bit 0 = DPF Regen Status supported, Byte B bit 0 = Active
+    if len(d) >= 2 and (u8(d[0]) & 0x01):
+        return "Regen Activa" if (u8(d[1]) & 0x01) else "Inactivo"
+    return None
+
+def dec_dpf_regen_trigger(d):
+    # PID 018B: Byte A bit 2 = Normalized trigger (Byte C * 100 / 255 %)
+    return _dec_supported_pct(d, 0x04, 2)
+
+def dec_dpf_regen_avgt(d):
+    # PID 018B: Byte A bit 5 = Avg time between regens (D..E min)
+    if len(d) >= 5 and (u8(d[0]) & 0x20):
+        return u16(d[3], d[4])
+    return None
+
+def dec_dpf_regen_avgd(d):
+    # PID 018B: Byte A bit 6 = Avg distance between regens (F..G km)
+    if len(d) >= 7 and (u8(d[0]) & 0x40):
+        return u16(d[5], d[6])
+    return None
+
 def dec_trim_pct(d):
     # PIDs 0106..0109: (A - 128) * 100 / 128
     return round((u8(d[0]) - 128) * 100.0 / 128.0, 1)
@@ -536,6 +594,71 @@ SENSOR_CATALOG = [
         "min_bytes": 3,
     },
     {
+        "id": "016F",
+        "pid": "016F",
+        "name": "Presión Entrada Compresor Turbo",
+        "short": "Presión In Turbo",
+        "unit": "kPa",
+        "category": "intake_boost",
+        "min": 0,
+        "max": 255,
+        "description": "Presión absoluta en la entrada del compresor del turbo (PID 016F).",
+        "decoder": dec_turbo_inlet_6f,
+        "min_bytes": 2,
+    },
+    {
+        "id": "0169_CMD_A",
+        "pid": "0169",
+        "name": "EGR A Comandada (0169)",
+        "short": "EGR A Cmd",
+        "unit": "%",
+        "category": "intake_boost",
+        "min": 0,
+        "max": 100,
+        "description": "Porcentaje comandado válvula EGR A (PID 0169 Byte B).",
+        "decoder": dec_egr_69_cmd_a,
+        "min_bytes": 2,
+    },
+    {
+        "id": "0169_ACT_A",
+        "pid": "0169",
+        "name": "EGR A Real (0169)",
+        "short": "EGR A Real",
+        "unit": "%",
+        "category": "intake_boost",
+        "min": 0,
+        "max": 100,
+        "description": "Posición real medida válvula EGR A (PID 0169 Byte C).",
+        "decoder": dec_egr_69_act_a,
+        "min_bytes": 3,
+    },
+    {
+        "id": "0169_CMD_B",
+        "pid": "0169",
+        "name": "EGR B Comandada (0169)",
+        "short": "EGR B Cmd",
+        "unit": "%",
+        "category": "intake_boost",
+        "min": 0,
+        "max": 100,
+        "description": "Porcentaje comandado válvula EGR B (PID 0169 Byte E).",
+        "decoder": dec_egr_69_cmd_b,
+        "min_bytes": 5,
+    },
+    {
+        "id": "0169_ACT_B",
+        "pid": "0169",
+        "name": "EGR B Real (0169)",
+        "short": "EGR B Real",
+        "unit": "%",
+        "category": "intake_boost",
+        "min": 0,
+        "max": 100,
+        "description": "Posición real medida válvula EGR B (PID 0169 Byte F).",
+        "decoder": dec_egr_69_act_b,
+        "min_bytes": 6,
+    },
+    {
         "id": "0110",
         "pid": "0110",
         "name": "Flujo Masa de Aire (MAF)",
@@ -688,6 +811,32 @@ SENSOR_CATALOG = [
         "decoder": dec_dist,
         "min_bytes": 2,
     },
+    {
+        "id": "014D",
+        "pid": "014D",
+        "name": "Tiempo Motor con MIL Encendido",
+        "short": "Tiempo MIL",
+        "unit": "min",
+        "category": "electrical_levels",
+        "min": 0,
+        "max": 65535,
+        "description": "Minutos acumulados con la luz Check Engine (MIL) activa (PID 014D).",
+        "decoder": dec_runtime,
+        "min_bytes": 2,
+    },
+    {
+        "id": "014E",
+        "pid": "014E",
+        "name": "Tiempo desde Borrado DTCs",
+        "short": "Tiempo Borrado",
+        "unit": "min",
+        "category": "electrical_levels",
+        "min": 0,
+        "max": 65535,
+        "description": "Minutos de funcionamiento del motor desde el último borrado de fallas (PID 014E).",
+        "decoder": dec_runtime,
+        "min_bytes": 2,
+    },
 
     # --- CATEGORÍA: MOTOR E INYECCIÓN ---
     {
@@ -771,6 +920,19 @@ SENSOR_CATALOG = [
         "min_bytes": 2,
     },
     {
+        "id": "0161",
+        "pid": "0161",
+        "name": "Torque Demandado Conductor",
+        "short": "Torque Dem.",
+        "unit": "%",
+        "category": "fuel_engine",
+        "min": -125,
+        "max": 130,
+        "description": "Porcentaje de torque solicitado por el conductor (PID 0161).",
+        "decoder": dec_torque_pct,
+        "min_bytes": 1,
+    },
+    {
         "id": "0162",
         "pid": "0162",
         "name": "Torque Actual Motor",
@@ -795,6 +957,32 @@ SENSOR_CATALOG = [
         "description": "Torque nominal máximo del motor configurado en ECU.",
         "decoder": dec_ref_torque,
         "min_bytes": 2,
+    },
+    {
+        "id": "016D_CMD",
+        "pid": "016D",
+        "name": "Presión Riel Comandada (016D)",
+        "short": "Riel Cmd",
+        "unit": "bar",
+        "category": "fuel_engine",
+        "min": 0,
+        "max": 2500,
+        "description": "Presión objetivo de riel de combustible (PID 016D bytes B-C).",
+        "decoder": dec_rail_6d_cmd,
+        "min_bytes": 3,
+    },
+    {
+        "id": "016D_ACT",
+        "pid": "016D",
+        "name": "Presión Riel Real (016D)",
+        "short": "Riel Real",
+        "unit": "bar",
+        "category": "fuel_engine",
+        "min": 0,
+        "max": 2500,
+        "description": "Presión real medida en riel de combustible (PID 016D bytes D-E).",
+        "decoder": dec_rail_6d_act,
+        "min_bytes": 5,
     },
 
     # --- CATEGORÍA: DPF Y ESCAPE ---
@@ -935,6 +1123,60 @@ SENSOR_CATALOG = [
         "decoder": dec_egt_78_s3,
         "min_bytes": 7,
     },
+    {
+        "id": "018B",
+        "pid": "018B",
+        "name": "Estado Postratamiento y Regen DPF",
+        "short": "Regen DPF",
+        "unit": "",
+        "category": "dpf_exhaust",
+        "min": 0,
+        "max": 1,
+        "description": "Estado de regeneración activa del DPF en post-tratamiento diésel (PID 018B Byte B).",
+        "decoder": dec_dpf_aftertreatment_status,
+        "min_bytes": 2,
+    },
+    {
+        "id": "018B_TRIG",
+        "pid": "018B",
+        "name": "Disparador Regeneración DPF",
+        "short": "Trigger DPF",
+        "unit": "%",
+        "category": "dpf_exhaust",
+        "min": 0,
+        "max": 100,
+        "warn_high": 85,
+        "crit_high": 98,
+        "description": "Carga/disparador normalizado para próxima regeneración DPF (PID 018B Byte C).",
+        "decoder": dec_dpf_regen_trigger,
+        "min_bytes": 3,
+    },
+    {
+        "id": "018B_AVGT",
+        "pid": "018B",
+        "name": "Tiempo Medio Entre Regeneraciones",
+        "short": "T. Medio Regen",
+        "unit": "min",
+        "category": "dpf_exhaust",
+        "min": 0,
+        "max": 65535,
+        "description": "Tiempo promedio entre regeneraciones activas del DPF (PID 018B bytes D-E).",
+        "decoder": dec_dpf_regen_avgt,
+        "min_bytes": 5,
+    },
+    {
+        "id": "018B_AVGD",
+        "pid": "018B",
+        "name": "Distancia Media Entre Regeneraciones",
+        "short": "Dist. Regen",
+        "unit": "km",
+        "category": "dpf_exhaust",
+        "min": 0,
+        "max": 65535,
+        "description": "Distancia promedio entre regeneraciones activas del DPF (PID 018B bytes F-G).",
+        "decoder": dec_dpf_regen_avgd,
+        "min_bytes": 7,
+    },
 ]
 
 CATALOG_BY_ID = {item["id"]: item for item in SENSOR_CATALOG}
@@ -966,32 +1208,6 @@ EXTRA_SAE_CATALOG = [
         "description": "Cantidad de ciclos de calentamiento completados desde el último borrado de DTCs (PID 0130).",
         "decoder": dec_u8,
         "min_bytes": 1,
-    },
-    {
-        "id": "014D",
-        "pid": "014D",
-        "name": "Tiempo Motor con MIL Encendido",
-        "short": "Tiempo MIL",
-        "unit": "min",
-        "category": "electrical_levels",
-        "min": 0,
-        "max": 65535,
-        "description": "Minutos acumulados con la luz Check Engine (MIL) activa (PID 014D).",
-        "decoder": dec_runtime,
-        "min_bytes": 2,
-    },
-    {
-        "id": "014E",
-        "pid": "014E",
-        "name": "Tiempo desde Borrado DTCs",
-        "short": "Tiempo Borrado",
-        "unit": "min",
-        "category": "electrical_levels",
-        "min": 0,
-        "max": 65535,
-        "description": "Minutos de funcionamiento del motor desde el último borrado de fallas (PID 014E).",
-        "decoder": dec_runtime,
-        "min_bytes": 2,
     },
     {
         "id": "0151",
