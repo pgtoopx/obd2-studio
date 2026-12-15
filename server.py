@@ -4,8 +4,8 @@ Sirve la UI web interactiva y los endpoints REST JSON para diagnóstico multi-ve
 """
 
 import csv
+import hmac
 import io
-import ipaddress
 import json
 import os
 import re
@@ -17,10 +17,18 @@ from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 
 from db import DEFAULT_CATALOG_PATH, DEFAULT_CUSTOM_VIEWS, get_db
-from obd_bridge import OBDBridge, connect_wifi_ssid, get_wifi_status
+from mcp_server import (
+    OBDMcpServer,
+    SUPPORTED_PROTOCOL_VERSIONS,
+    SERVER_INFO,
+    build_ai_capabilities,
+    build_openapi_spec,
+)
+from obd_bridge import OBDBridge, connect_wifi_ssid, get_wifi_status, validate_connect_target
 from obdb_importer import import_obdb_signalset
 from pid_catalog import CATEGORIES, SENSOR_CATALOG
 from protocol_engine import decode_signal, extract_response_payload
+from raw_analyzer import analyze_raw, analyze_session
 from release_checker import (
     APK_RELEASE_CACHE_TTL,
     APP_META_PATH,
@@ -80,24 +88,10 @@ def _parse_float_param(value, default, min_val=None, max_val=None, name="paráme
 
 
 def _validate_connect_target(host, port):
-    host_str = str(host or "").strip()
-    if not host_str or len(host_str) > 253:
-        raise _BadRequestError("Host/IP de adaptador inválido")
-    port_int = _parse_int_param(port, 35000, min_val=1, max_val=65535, name="port")
-    if os.environ.get("OBD_ALLOW_PUBLIC_TARGET") == "1":
-        return host_str, port_int
-    low = host_str.lower()
-    if low == "localhost" or low.endswith(".local"):
-        return host_str, port_int
     try:
-        addr = ipaddress.ip_address(host_str)
+        return validate_connect_target(host, port)
     except ValueError as exc:
-        raise _BadRequestError(
-            f"Destino '{host_str}' no permitido: use IP privada/loopback o hostname .local"
-        ) from exc
-    if not (addr.is_private or addr.is_loopback or addr.is_link_local):
-        raise _BadRequestError(f"IP pública '{host_str}' no permitida para conexión directa")
-    return host_str, port_int
+        raise _BadRequestError(str(exc)) from exc
 def load_local_app_meta():
     return _checker_load_local_app_meta(APP_META_PATH)
 
@@ -213,9 +207,60 @@ class StudioHandler(SimpleHTTPRequestHandler):
         # Permitir que la PWA en GitHub Pages (HTTPS) hable con el Bridge local en 127.0.0.1
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Mcp-Session-Id")
+        self.send_header("Access-Control-Expose-Headers", "Mcp-Session-Id")
         self.send_header("Access-Control-Allow-Private-Network", "true")
         super().end_headers()
+
+    def _get_mcp_server(self):
+        return OBDMcpServer(
+            db=self._db,
+            bridge=self._bridge,
+            app_logger=self._app_logger,
+            catalog_path=self._catalog_path,
+            reference_catalog=getattr(self.server, "reference_catalog", None),
+        )
+
+    def _check_auth(self, path):
+        token = os.environ.get("OBD_API_TOKEN", "").strip()
+        if not token:
+            return True
+        is_mcp = path == "/mcp"
+        auth_all = os.environ.get("OBD_API_AUTH_ALL", "").strip() == "1"
+        if not is_mcp and not (auth_all and path.startswith("/api/")):
+            return True
+        auth_header = (self.headers.get("Authorization") or "").strip()
+        supplied = ""
+        if auth_header.lower().startswith("bearer "):
+            supplied = auth_header[7:].strip()
+        if not supplied:
+            supplied = (self.headers.get("X-API-Key") or "").strip()
+        if supplied and hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8")):
+            return True
+        self.close_connection = True
+        try:
+            body = json.dumps({"ok": False, "error": "Unauthorized"}).encode("utf-8")
+            self.send_response(401)
+            self.send_header("Connection", "close")
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("WWW-Authenticate", "Bearer")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            pass
+        return False
+
+    def _send_empty(self, status=202):
+        try:
+            self.send_response(status)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            pass
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -277,7 +322,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
             pass
 
-    def _read_json(self):
+    def _read_json(self, allow_list=False):
         raw_len = self.headers.get("Content-Length", "0")
         try:
             length = int(raw_len)
@@ -294,7 +339,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
             data = json.loads(raw.decode("utf-8"))
         except Exception as exc:
             raise _BadRequestError("JSON inválido") from exc
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) and not (allow_list and isinstance(data, list)):
             raise _BadRequestError("El cuerpo JSON debe ser un objeto")
         return data
 
@@ -318,6 +363,28 @@ class StudioHandler(SimpleHTTPRequestHandler):
         path = parsed_url.path
         qs = parse_qs(parsed_url.query)
         parts = [unquote(p) for p in path.strip("/").split("/") if p]
+
+        if not self._check_auth(path):
+            return
+
+        if path == "/mcp":
+            return self._send_json({
+                **SERVER_INFO,
+                "transport": "streamable-http",
+                "protocolVersions": list(SUPPORTED_PROTOCOL_VERSIONS),
+                "auth_required": bool(os.environ.get("OBD_API_TOKEN", "").strip()),
+            })
+
+        if path == "/api/openapi.json":
+            return self._send_json(build_openapi_spec())
+
+        if path == "/api/ai/capabilities":
+            return self._send_json(
+                build_ai_capabilities(
+                    auth_required=bool(os.environ.get("OBD_API_TOKEN", "").strip()),
+                    auth_all=os.environ.get("OBD_API_AUTH_ALL", "").strip() == "1",
+                )
+            )
 
         if path == "/" or path == "/index.html":
             self.path = "/index.html"
@@ -520,6 +587,22 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 scope = qs.get("scope", [None])[0]
                 logs = self._db.get_session_app_logs(sid, limit=limit, level=level, scope=scope)
                 return self._send_json({"ok": True, "session_id": sid, "logs": logs})
+            if len(parts) == 4 and parts[3] == "analyze":
+                try:
+                    max_entries = _parse_int_param(qs.get("max_entries", ["200"])[0], 200, min_val=1, max_val=2000, name="max_entries")
+                except _BadRequestError as exc:
+                    return self._send_json({"ok": False, "error": str(exc)}, 400)
+                include_entries = qs.get("include_entries", ["0"])[0] in ("1", "true", "True")
+                vehicle_slug = qs.get("vehicle_slug", [None])[0]
+                res = analyze_session(
+                    self._db,
+                    sid,
+                    vehicle_slug=vehicle_slug,
+                    include_entries=include_entries,
+                    max_entries=max_entries,
+                    persist_decode=False,
+                )
+                return self._send_json(res, status=200 if res.get("ok") else 404)
             if len(parts) == 4 and parts[3] == "export":
                 fmt = qs.get("format", ["json"])[0].lower()
                 if fmt == "app_jsonl":
@@ -570,6 +653,23 @@ class StudioHandler(SimpleHTTPRequestHandler):
     def _handle_post(self):
         path = urlparse(self.path).path
         parts = [unquote(p) for p in path.strip("/").split("/") if p]
+        if not self._check_auth(path):
+            return
+        if path == "/mcp":
+            try:
+                body = self._read_json(allow_list=True)
+            except _PayloadTooLargeError as exc:
+                self.close_connection = True
+                return self._send_json({"ok": False, "error": str(exc)}, 413)
+            except Exception as exc:
+                return self._send_json(
+                    {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc) or "Parse error"}},
+                    400,
+                )
+            resp = self._get_mcp_server().handle_jsonrpc(body)
+            if resp is None:
+                return self._send_empty(202)
+            return self._send_json(resp, 200)
         try:
             body = self._read_json()
         except _PayloadTooLargeError as exc:
@@ -577,6 +677,25 @@ class StudioHandler(SimpleHTTPRequestHandler):
             return self._send_json({"ok": False, "error": str(exc)}, 413)
         except Exception as exc:
             return self._send_json({"ok": False, "error": str(exc) or "JSON inválido"}, 400)
+
+        if path == "/api/analyze/raw":
+            try:
+                max_entries = _parse_int_param(body.get("max_entries", 200), 200, min_val=1, max_val=2000, name="max_entries")
+            except _BadRequestError as exc:
+                return self._send_json({"ok": False, "error": str(exc)}, 400)
+            res = analyze_raw(
+                body.get("content", ""),
+                input_format=body.get("format", "auto"),
+                db=self._db,
+                vehicle_slug=body.get("vehicle_slug"),
+                command=body.get("command"),
+                include_entries=bool(body.get("include_entries", False)),
+                max_entries=max_entries,
+                persist_session=bool(body.get("persist_session", False)),
+                filename=body.get("filename"),
+                vin=body.get("vin"),
+            )
+            return self._send_json(res, status=200 if res.get("ok") else 400)
 
         if path == "/api/wifi/connect":
             ssid = str(body.get("ssid", "V-LINK") or "").strip()
@@ -794,6 +913,27 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
             imported = self._db.log_app_events_batch(sid, entries)
             return self._send_json({"ok": True, "session_id": sid, "imported": imported})
+
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "sessions" and parts[3] == "analyze":
+            try:
+                sid = int(parts[2])
+            except ValueError:
+                return self._send_json({"ok": False, "error": "ID de sesión inválido"}, 400)
+            try:
+                max_entries = _parse_int_param(body.get("max_entries", 200), 200, min_val=1, max_val=2000, name="max_entries")
+            except _BadRequestError as exc:
+                return self._send_json({"ok": False, "error": str(exc)}, 400)
+            res = analyze_session(
+                self._db,
+                sid,
+                vehicle_slug=body.get("vehicle_slug"),
+                include_entries=bool(body.get("include_entries", False)),
+                max_entries=max_entries,
+                persist_decode=bool(body.get("persist_decode", False)),
+                force_redecode=bool(body.get("force_redecode", False)),
+            )
+            status = 200 if res.get("ok") else (404 if "not found" in str(res.get("error", "")).lower() else 400)
+            return self._send_json(res, status=status)
 
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "sessions" and parts[3] == "replay":
             try:
@@ -1023,6 +1163,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
     def _handle_put(self):
         path = urlparse(self.path).path
         parts = [unquote(p) for p in path.strip("/").split("/") if p]
+        if not self._check_auth(path):
+            return
         try:
             body = self._read_json()
         except _PayloadTooLargeError as exc:
@@ -1112,6 +1254,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
     def _handle_delete(self):
         path = urlparse(self.path).path
         parts = [unquote(p) for p in path.strip("/").split("/") if p]
+        if not self._check_auth(path):
+            return
 
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "vehicles":
             ok, msg = self._db.delete_vehicle(parts[2])

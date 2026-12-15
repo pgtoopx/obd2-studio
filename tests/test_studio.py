@@ -53,15 +53,22 @@ from protocol_engine import (
 from server import StudioHandler
 
 
-def _http_json(url, method="GET", payload=None):
+def _http_json(url, method="GET", payload=None, headers=None):
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {"Content-Type": "application/json"} if payload is not None else {}
-    req = Request(url, data=data, headers=headers, method=method)
+    req_headers = {"Content-Type": "application/json"} if payload is not None else {}
+    if headers:
+        req_headers.update(headers)
+    req = Request(url, data=data, headers=req_headers, method=method)
     try:
         with urlopen(req, timeout=5) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
+            raw_body = resp.read().decode("utf-8").strip()
+            return resp.status, (json.loads(raw_body) if raw_body else None)
     except HTTPError as err:
-        return err.code, json.loads(err.read().decode("utf-8"))
+        try:
+            raw_err = err.read().decode("utf-8").strip()
+            return err.code, (json.loads(raw_err) if raw_err else None)
+        finally:
+            err.close()
 
 
 class TestDecoderParity(unittest.TestCase):
@@ -3006,6 +3013,158 @@ class TestSessionExecutionLogging(unittest.TestCase):
                 st, err_logs = _http_json(f"{base}/api/app-logs?level=error&scope=http")
                 self.assertEqual(st, 200)
                 self.assertTrue(any(e["event"] == "unhandled_error" for e in err_logs["logs"]))
+            finally:
+                br.disconnect()
+                srv.shutdown()
+                srv.server_close()
+
+
+class TestAiMcpAndRawAnalysisHttp(unittest.TestCase):
+    def test_http_raw_analysis_openapi_mcp_and_optional_auth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "test_ai_http.db")
+            test_db = StudioDB(db_path=db_path)
+            test_db.seed_defaults(custom_views_path=os.path.join(tmp, "no_views.json"))
+            br = OBDBridge(db=test_db)
+
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+            srv.studio_db = test_db
+            srv.studio_bridge = br
+            srv.catalog_path = os.path.join(tmp, "catalog.json")
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            base = f"http://127.0.0.1:{srv.server_port}"
+
+            try:
+                # 1. POST /api/analyze/raw (with persist_session=True)
+                st, raw_res = _http_json(
+                    f"{base}/api/analyze/raw",
+                    method="POST",
+                    payload={
+                        "content": ">010C\n7E8 04 41 0C 1F 40\n>0105\n7E8 03 41 05 9B",
+                        "persist_session": True,
+                        "filename": "http_raw.txt",
+                    },
+                )
+                self.assertEqual(st, 200)
+                self.assertTrue(raw_res["ok"])
+                self.assertEqual(raw_res["signals"]["010C"]["last"], 2000)
+                sid = raw_res["persisted_session"]["session_id"]
+
+                # Empty raw -> 400
+                st, bad_raw = _http_json(f"{base}/api/analyze/raw", method="POST", payload={"content": "  "})
+                self.assertEqual(st, 400)
+                self.assertFalse(bad_raw["ok"])
+
+                # 2. GET & POST /api/sessions/<id>/analyze
+                st, sess_get = _http_json(f"{base}/api/sessions/{sid}/analyze")
+                self.assertEqual(st, 200)
+                self.assertEqual(sess_get["signals"]["0105"]["last"], 115)
+
+                st, sess_post = _http_json(
+                    f"{base}/api/sessions/{sid}/analyze",
+                    method="POST",
+                    payload={"persist_decode": True},
+                )
+                self.assertEqual(st, 200)
+                self.assertTrue(sess_post["ok"])
+
+                st, miss_sess = _http_json(f"{base}/api/sessions/999999/analyze")
+                self.assertEqual(st, 404)
+                self.assertFalse(miss_sess["ok"])
+
+                # 3. GET /api/openapi.json & /api/ai/capabilities
+                st, spec = _http_json(f"{base}/api/openapi.json")
+                self.assertEqual(st, 200)
+                self.assertTrue(spec["openapi"].startswith("3.1"))
+                self.assertIn("/api/analyze/raw", spec["paths"])
+                self.assertIn("/mcp", spec["paths"])
+
+                st, caps = _http_json(f"{base}/api/ai/capabilities")
+                self.assertEqual(st, 200)
+                self.assertTrue(caps["ok"])
+                self.assertGreaterEqual(len(caps["mcp_tools"]), 30)
+
+                # 4. /mcp without token when OBD_API_TOKEN is unset -> 200
+                st, mcp_init = _http_json(
+                    f"{base}/mcp",
+                    method="POST",
+                    payload={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(mcp_init["result"]["serverInfo"]["name"], "obd2-studio")
+
+                st, mcp_call = _http_json(
+                    f"{base}/mcp",
+                    method="POST",
+                    payload={
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {"name": "analyze_session", "arguments": {"session_id": sid}},
+                    },
+                )
+                self.assertEqual(st, 200)
+                call_json = json.loads(mcp_call["result"]["content"][0]["text"])
+                self.assertEqual(call_json["signals"]["010C"]["last"], 2000)
+
+                # Notification -> 202 empty
+                st, notif_body = _http_json(
+                    f"{base}/mcp",
+                    method="POST",
+                    payload={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                )
+                self.assertEqual(st, 202)
+                self.assertIsNone(notif_body)
+
+                # GET /mcp metadata
+                st, mcp_meta = _http_json(f"{base}/mcp")
+                self.assertEqual(st, 200)
+                self.assertEqual(mcp_meta["name"], "obd2-studio")
+
+                # 5. Auth guard with OBD_API_TOKEN
+                with mock.patch.dict(os.environ, {"OBD_API_TOKEN": "top-secret-token", "OBD_API_AUTH_ALL": "0"}):
+                    st, unauth = _http_json(f"{base}/mcp", method="POST", payload={"jsonrpc": "2.0", "id": 3, "method": "ping"})
+                    self.assertEqual(st, 401)
+                    self.assertFalse(unauth["ok"])
+
+                    st, wrong = _http_json(
+                        f"{base}/mcp",
+                        method="POST",
+                        payload={"jsonrpc": "2.0", "id": 4, "method": "ping"},
+                        headers={"Authorization": "Bearer wrong-token"},
+                    )
+                    self.assertEqual(st, 401)
+
+                    st, authed = _http_json(
+                        f"{base}/mcp",
+                        method="POST",
+                        payload={"jsonrpc": "2.0", "id": 5, "method": "ping"},
+                        headers={"Authorization": "Bearer top-secret-token"},
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertEqual(authed["result"], {})
+
+                    st, xkey = _http_json(
+                        f"{base}/mcp",
+                        method="POST",
+                        payload={"jsonrpc": "2.0", "id": 6, "method": "ping"},
+                        headers={"X-API-Key": "top-secret-token"},
+                    )
+                    self.assertEqual(st, 200)
+
+                    # PWA REST endpoints stay accessible unless OBD_API_AUTH_ALL=1
+                    st, pwa_status = _http_json(f"{base}/api/status")
+                    self.assertEqual(st, 200)
+
+                with mock.patch.dict(os.environ, {"OBD_API_TOKEN": "top-secret-token", "OBD_API_AUTH_ALL": "1"}):
+                    st, api_denied = _http_json(f"{base}/api/status")
+                    self.assertEqual(st, 401)
+                    st, api_ok = _http_json(f"{base}/api/status", headers={"Authorization": "Bearer top-secret-token"})
+                    self.assertEqual(st, 200)
+                    # Static UI stays accessible
+                    with urlopen(f"{base}/", timeout=5) as root_resp:
+                        self.assertEqual(root_resp.status, 200)
             finally:
                 br.disconnect()
                 srv.shutdown()
