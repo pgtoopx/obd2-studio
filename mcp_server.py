@@ -1544,6 +1544,209 @@ def _render_prompt(name, args):
     return None
 
 
+def build_ai_capabilities(auth_required=False, auth_all=False):
+    """Returns a machine-readable overview of OBD2 Studio MCP tools, resources, and AI HTTP endpoints."""
+    return {
+        "ok": True,
+        "server": SERVER_INFO,
+        "protocol_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
+        "mcp_endpoint": "/mcp",
+        "openapi_endpoint": "/api/openapi.json",
+        "auth": {
+            "mcp_token_configured": bool(auth_required),
+            "api_auth_all": bool(auth_all),
+            "schemes": ["Authorization: Bearer <OBD_API_TOKEN>", "X-API-Key: <OBD_API_TOKEN>"],
+        },
+        "ai_endpoints": [
+            {"method": "POST", "path": "/api/analyze/raw", "description": "Offline raw ELM327/JSON/JSONL diagnostic analyzer"},
+            {"method": "GET", "path": "/api/sessions/{id}/analyze", "description": "Analyze an existing SQLite session"},
+            {"method": "POST", "path": "/api/sessions/{id}/analyze", "description": "Analyze session and optionally backfill telemetry_samples"},
+            {"method": "GET", "path": "/api/openapi.json", "description": "OpenAPI 3.1.0 specification"},
+            {"method": "POST", "path": "/mcp", "description": "MCP Streamable HTTP JSON-RPC 2.0 endpoint"},
+        ],
+        "mcp_tools": [
+            {
+                "name": s["name"],
+                "description": s["description"],
+                "annotations": s["annotations"],
+                "inputSchema": s["inputSchema"],
+            }
+            for s in _TOOL_SPECS
+        ],
+        "mcp_resources": _RESOURCES,
+        "mcp_prompts": _PROMPTS,
+    }
+
+
+def build_openapi_spec(server_url="/"):
+    """Generates an OpenAPI 3.1.0 specification covering OBD2 Studio REST and MCP endpoints."""
+    def op(summary, tag, req_body=None, params=None, responses=None):
+        entry = {
+            "summary": summary,
+            "tags": [tag],
+            "responses": responses or {"200": {"description": "JSON response"}},
+        }
+        if params:
+            entry["parameters"] = params
+        if req_body is not None:
+            entry["requestBody"] = {
+                "required": True,
+                "content": {"application/json": {"schema": req_body}},
+            }
+        return entry
+
+    slug_param = {"name": "slug", "in": "path", "required": True, "schema": {"type": "string"}}
+    sid_param = {"name": "session_id", "in": "path", "required": True, "schema": {"type": "integer"}}
+    cid_param = {"name": "connection_id", "in": "path", "required": True, "schema": {"type": "integer"}}
+
+    paths = {
+        "/mcp": {
+            "get": op("MCP endpoint metadata", "AI & MCP"),
+            "post": op(
+                "MCP JSON-RPC 2.0 Streamable HTTP endpoint (exposes all tools, resources, and prompts)",
+                "AI & MCP",
+                req_body={
+                    "type": "object",
+                    "properties": {
+                        "jsonrpc": {"type": "string", "example": "2.0"},
+                        "id": {"type": ["integer", "string"]},
+                        "method": {"type": "string", "example": "tools/list"},
+                        "params": {"type": "object"},
+                    },
+                    "required": ["jsonrpc", "method"],
+                },
+            ),
+        },
+        "/api/openapi.json": {"get": op("OpenAPI 3.1 specification", "AI & MCP")},
+        "/api/ai/capabilities": {"get": op("MCP tool schemas and AI endpoints manifest", "AI & MCP")},
+        "/api/analyze/raw": {
+            "post": op(
+                "Analyze raw ELM327 text, JSON, or JSONL capture offline",
+                "AI & Raw Analysis",
+                req_body={
+                    "type": "object",
+                    "properties": {
+                        "content": {"type": "string"},
+                        "format": {"type": "string", "enum": ["auto", "elm_text", "jsonl", "json"]},
+                        "vehicle_slug": {"type": "string"},
+                        "command": {"type": "string"},
+                        "include_entries": {"type": "boolean"},
+                        "max_entries": {"type": "integer"},
+                        "persist_session": {"type": "boolean"},
+                        "filename": {"type": "string"},
+                        "vin": {"type": "string"},
+                    },
+                    "required": ["content"],
+                },
+            )
+        },
+        "/api/sessions/{session_id}/analyze": {
+            "get": op("Analyze an existing SQLite diagnostic session", "AI & Raw Analysis", params=[sid_param]),
+            "post": op(
+                "Analyze an existing SQLite diagnostic session (with optional persist_decode backfill)",
+                "AI & Raw Analysis",
+                params=[sid_param],
+                req_body={
+                    "type": "object",
+                    "properties": {
+                        "vehicle_slug": {"type": "string"},
+                        "include_entries": {"type": "boolean"},
+                        "max_entries": {"type": "integer"},
+                        "persist_decode": {"type": "boolean"},
+                        "force_redecode": {"type": "boolean"},
+                    },
+                },
+            ),
+        },
+        "/api/status": {"get": op("Server, SQLite, OBD bridge, and Wi-Fi status", "Bridge & Telemetry")},
+        "/api/wifi": {"get": op("List Wi-Fi status and visible SSIDs", "Bridge & Telemetry")},
+        "/api/wifi/connect": {"post": op("Connect Wi-Fi to an ELM327 SSID", "Bridge & Telemetry", req_body={"type": "object", "properties": {"ssid": {"type": "string"}}})},
+        "/api/connect": {"post": op("Connect OBD bridge (live, demo, relay, replay)", "Bridge & Telemetry", req_body={"type": "object"})},
+        "/api/disconnect": {"post": op("Disconnect OBD bridge", "Bridge & Telemetry", req_body={"type": "object"})},
+        "/api/pids": {"get": op("List SAE + active vehicle signals and supported PIDs", "Bridge & Telemetry")},
+        "/api/watch": {"post": op("Set watched sensor IDs for polling", "Bridge & Telemetry", req_body={"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "string"}}}})},
+        "/api/telemetry": {"get": op("Read latest sensor values and 180-point history", "Bridge & Telemetry")},
+        "/api/scan-all": {"get": op("One-shot sweep of all supported PIDs", "Bridge & Telemetry")},
+        "/api/dtcs": {"get": op("Read MIL, monitors, Mode 03/07/0A DTCs, and Mode 02 Freeze Frame", "DTCs")},
+        "/api/dtcs/clear": {"post": op("Clear OBD-II DTCs (Mode 04, KOEO guarded)", "DTCs", req_body={"type": "object", "properties": {"force": {"type": "boolean"}}})},
+        "/api/raw": {"post": op("Execute raw AT/OBD/UDS command", "Bus Raw", req_body={"type": "object", "properties": {"cmd": {"type": "string"}, "delay": {"type": "number"}}})},
+        "/api/batch": {"post": op("Execute batch of commands with optional module switch", "Bus Raw", req_body={"type": "object", "properties": {"cmds": {"type": "array", "items": {"type": "string"}}, "delay": {"type": "number"}, "module_code": {"type": "string"}, "watch_ids": {"type": "array", "items": {"type": "string"}}}})},
+        "/api/log/start": {"post": op("Start CSV telemetry logging", "Logging", req_body={"type": "object"})},
+        "/api/log/stop": {"post": op("Stop CSV telemetry logging", "Logging", req_body={"type": "object"})},
+        "/api/views": {
+            "get": op("Get custom dashboard views", "Views"),
+            "post": op("Save custom dashboard views", "Views", req_body={"type": "object", "properties": {"views": {"type": "array", "items": {"type": "object"}}}}),
+        },
+        "/api/scanner/readiness": {
+            "get": op("Read I/M readiness, Mode 06, and Mode 09", "ECU Scanner"),
+            "post": op("Read I/M readiness, Mode 06, and Mode 09", "ECU Scanner", req_body={"type": "object"}),
+        },
+        "/api/scanner/discover-ecus": {"post": op("Discover CAN/KWP ECU modules", "ECU Scanner", req_body={"type": "object"})},
+        "/api/scanner/auto-detect": {"post": op("Auto-detect VIN and match vehicle profile", "ECU Scanner", req_body={"type": "object"})},
+        "/api/scanner/exec": {"post": op("Execute vehicle function or command list on a module", "ECU Scanner", req_body={"type": "object"})},
+        "/api/scanner/ident-sheet": {"post": op("Read ISO 14229 F180..F19E identification sheet", "ECU Scanner", req_body={"type": "object"})},
+        "/api/scanner/module-dtcs": {"post": op("Read module UDS/OBD/KWP DTCs and snapshots", "ECU Scanner", req_body={"type": "object"})},
+        "/api/scanner/module-clear-dtcs": {"post": op("Clear module UDS DTCs (KOEO guarded)", "ECU Scanner", req_body={"type": "object"})},
+        "/api/scanner/did-sweep": {"post": op("Sweep UDS DID range (max 256)", "ECU Scanner", req_body={"type": "object"})},
+        "/api/signals/test-decode": {"post": op("Test signal decoding from raw hex or bytes", "Vehicles & Signals", req_body={"type": "object"})},
+        "/api/reference/makes": {"get": op("List offline reference vehicle makes", "Reference Catalog")},
+        "/api/reference/models": {"get": op("List offline reference vehicle models", "Reference Catalog")},
+        "/api/reference/engines": {"get": op("List offline reference vehicle engines", "Reference Catalog")},
+        "/api/vehicles": {
+            "get": op("List all vehicle profiles", "Vehicles & Signals"),
+            "post": op("Create a new vehicle profile", "Vehicles & Signals", req_body={"type": "object"}),
+        },
+        "/api/vehicles/select": {"post": op("Select active vehicle profile", "Vehicles & Signals", req_body={"type": "object", "properties": {"slug": {"type": "string"}}})},
+        "/api/vehicles/autofill-vin": {"post": op("Decode VIN via NHTSA vPIC and offline WMI/catalog", "Vehicles & Signals", req_body={"type": "object", "properties": {"vin": {"type": "string"}, "apply": {"type": "boolean"}, "vehicle_slug": {"type": "string"}}})},
+        "/api/vehicles/{slug}": {
+            "get": op("Get resolved vehicle profile", "Vehicles & Signals", params=[slug_param]),
+            "put": op("Update vehicle profile", "Vehicles & Signals", params=[slug_param], req_body={"type": "object"}),
+            "delete": op("Delete non-system vehicle profile", "Vehicles & Signals", params=[slug_param]),
+        },
+        "/api/vehicles/{slug}/clone": {"post": op("Clone vehicle profile", "Vehicles & Signals", params=[slug_param], req_body={"type": "object"})},
+        "/api/vehicles/{slug}/import-obdb": {"post": op("Import OBDb v3 signalset", "Vehicles & Signals", params=[slug_param], req_body={"type": "object"})},
+        "/api/vehicles/{slug}/modules": {"get": op("List modules", "Vehicles & Signals", params=[slug_param]), "post": op("Upsert module", "Vehicles & Signals", params=[slug_param], req_body={"type": "object"})},
+        "/api/vehicles/{slug}/signals": {"get": op("List signals", "Vehicles & Signals", params=[slug_param]), "post": op("Upsert signal", "Vehicles & Signals", params=[slug_param], req_body={"type": "object"})},
+        "/api/vehicles/{slug}/functions": {"get": op("List functions", "Vehicles & Signals", params=[slug_param]), "post": op("Upsert function", "Vehicles & Signals", params=[slug_param], req_body={"type": "object"})},
+        "/api/vehicles/{slug}/configs": {"get": op("List configs", "Vehicles & Signals", params=[slug_param]), "post": op("Upsert config", "Vehicles & Signals", params=[slug_param], req_body={"type": "object"})},
+        "/api/connections": {"get": op("List saved connections", "Connections"), "post": op("Create connection", "Connections", req_body={"type": "object"})},
+        "/api/connections/{connection_id}": {"put": op("Update connection", "Connections", params=[cid_param], req_body={"type": "object"}), "delete": op("Delete connection", "Connections", params=[cid_param])},
+        "/api/app-logs": {"get": op("Get live in-memory Python execution logs", "Logging")},
+        "/api/sessions": {"get": op("List diagnostic sessions", "Sessions")},
+        "/api/sessions/import-jsonl": {"post": op("Import or chunk-append JSONL session and app_logs", "Sessions", req_body={"type": "object"})},
+        "/api/sessions/{session_id}": {
+            "get": op("Get session details", "Sessions", params=[sid_param]),
+            "put": op("Update session metadata", "Sessions", params=[sid_param], req_body={"type": "object"}),
+            "delete": op("Delete session", "Sessions", params=[sid_param]),
+        },
+        "/api/sessions/{session_id}/raw": {"get": op("Get paginated raw bus logs", "Sessions", params=[sid_param])},
+        "/api/sessions/{session_id}/samples": {"get": op("Get paginated decoded telemetry samples", "Sessions", params=[sid_param])},
+        "/api/sessions/{session_id}/app-logs": {
+            "get": op("Get session execution logs", "Sessions", params=[sid_param]),
+            "post": op("Append structured app_logs to session", "Sessions", params=[sid_param], req_body={"type": "object"}),
+        },
+        "/api/sessions/{session_id}/export": {"get": op("Export session as json, jsonl, csv, or app_jsonl", "Sessions", params=[sid_param])},
+        "/api/sessions/{session_id}/replay": {"post": op("Activate session replay mode on bridge", "Sessions", params=[sid_param], req_body={"type": "object"})},
+    }
+
+    return {
+        "openapi": "3.1.0",
+        "info": {
+            "title": "OBD2 Studio API & MCP",
+            "version": SERVER_INFO["version"],
+            "description": "REST API + Streamable HTTP MCP interface for OBD2 Studio diagnostics, raw capture analysis, multi-vehicle catalog management, and ECU scanning.",
+        },
+        "servers": [{"url": server_url}],
+        "components": {
+            "securitySchemes": {
+                "BearerAuth": {"type": "http", "scheme": "bearer"},
+                "ApiKeyAuth": {"type": "apiKey", "in": "header", "name": "X-API-Key"},
+            }
+        },
+        "paths": paths,
+    }
+
+
 def run_stdio_loop(mcp_server, stdin=None, stdout=None):
     """Runs newline-delimited JSON-RPC 2.0 MCP loop over stdin/stdout."""
     in_stream = stdin or sys.stdin
