@@ -52,7 +52,16 @@ public class ElmTcpPlugin extends Plugin {
         final boolean bindWifi = Boolean.TRUE.equals(call.getBoolean("bindWifi", true));
 
         ioExecutor.execute(() -> {
-            closeInternal();
+            long connectStartNs = System.nanoTime();
+            closeInternal("reconnect", null);
+            JSObject startData = new JSObject();
+            startData.put("host", host);
+            startData.put("port", port);
+            startData.put("timeoutMs", timeoutMs);
+            startData.put("bindWifi", bindWifi);
+            NativeTraceLogger.info("tcp", "connect_start",
+                    "Conectando socket TCP ELM327 a " + host + ":" + port, startData);
+
             try {
                 Socket sock = null;
                 boolean bound = false;
@@ -62,6 +71,12 @@ public class ElmTcpPlugin extends Plugin {
                     if (wifiNet != null) {
                         sock = wifiNet.getSocketFactory().createSocket();
                         bound = true;
+                    } else {
+                        JSObject fbData = new JSObject();
+                        fbData.put("host", host);
+                        fbData.put("port", port);
+                        NativeTraceLogger.warn("tcp", "wifi_bind_fallback",
+                                "Red Wi-Fi no enlazada; usando socket por defecto", fbData);
                     }
                 }
                 if (sock == null) {
@@ -83,6 +98,15 @@ public class ElmTcpPlugin extends Plugin {
                 // Drain any greeting bytes if present
                 drainInputQuietly();
 
+                double durationMs = (System.nanoTime() - connectStartNs) / 1_000_000.0;
+                JSObject okData = new JSObject();
+                okData.put("host", host);
+                okData.put("port", port);
+                okData.put("wifiBound", wifiBound);
+                okData.put("bindWifi", bindWifi);
+                NativeTraceLogger.info("tcp", "connect_success",
+                        "Socket TCP ELM327 conectado (" + host + ":" + port + ")", okData, durationMs);
+
                 JSObject res = new JSObject();
                 res.put("ok", true);
                 res.put("host", host);
@@ -90,7 +114,14 @@ public class ElmTcpPlugin extends Plugin {
                 res.put("wifiBound", wifiBound);
                 call.resolve(res);
             } catch (Exception ex) {
-                closeInternal();
+                double durationMs = (System.nanoTime() - connectStartNs) / 1_000_000.0;
+                JSObject errData = errorData(ex);
+                errData.put("host", host);
+                errData.put("port", port);
+                errData.put("bindWifi", bindWifi);
+                NativeTraceLogger.error("tcp", "connect_failed",
+                        "Error conectando socket TCP (" + host + ":" + port + "): " + ex.getMessage(), errData, durationMs);
+                closeInternal("connect_failed", ex);
                 call.reject("No se pudo conectar al socket ELM327 (" + host + ":" + port + "): " + ex.getMessage(), ex);
             }
         });
@@ -104,6 +135,9 @@ public class ElmTcpPlugin extends Plugin {
 
         ioExecutor.execute(() -> {
             if (!isSocketOpen()) {
+                JSObject warnData = new JSObject();
+                warnData.put("cmd", cmd);
+                NativeTraceLogger.warn("tcp", "send_not_connected", "sendCommand rechazado: socket TCP no conectado", warnData);
                 call.reject("Socket ELM327 no conectado");
                 return;
             }
@@ -111,7 +145,13 @@ public class ElmTcpPlugin extends Plugin {
                 JSObject res = executeCommandInternal(cmd, timeoutMs, delayMs);
                 call.resolve(res);
             } catch (Exception ex) {
-                closeInternal();
+                JSObject errData = errorData(ex);
+                errData.put("cmd", cmd);
+                errData.put("host", connectedHost);
+                errData.put("port", connectedPort);
+                NativeTraceLogger.error("tcp", "send_error",
+                        "Error I/O en sendCommand TCP: " + ex.getMessage(), errData);
+                closeInternal("io_error", ex);
                 call.reject("Error de lectura/escritura TCP: " + ex.getMessage(), ex);
             }
         });
@@ -125,6 +165,9 @@ public class ElmTcpPlugin extends Plugin {
 
         ioExecutor.execute(() -> {
             if (!isSocketOpen()) {
+                JSObject warnData = new JSObject();
+                warnData.put("batchSize", cmds != null ? cmds.length() : 0);
+                NativeTraceLogger.warn("tcp", "send_not_connected", "sendBatch rechazado: socket TCP no conectado", warnData);
                 call.reject("Socket ELM327 no conectado");
                 return;
             }
@@ -139,7 +182,13 @@ public class ElmTcpPlugin extends Plugin {
                 out.put("results", results);
                 call.resolve(out);
             } catch (Exception ex) {
-                closeInternal();
+                JSObject errData = errorData(ex);
+                errData.put("batchSize", cmds != null ? cmds.length() : 0);
+                errData.put("host", connectedHost);
+                errData.put("port", connectedPort);
+                NativeTraceLogger.error("tcp", "batch_error",
+                        "Error I/O en sendBatch TCP: " + ex.getMessage(), errData);
+                closeInternal("io_error", ex);
                 call.reject("Error en lote TCP: " + ex.getMessage(), ex);
             }
         });
@@ -148,7 +197,11 @@ public class ElmTcpPlugin extends Plugin {
     @PluginMethod
     public void disconnect(PluginCall call) {
         ioExecutor.execute(() -> {
-            closeInternal();
+            JSObject data = new JSObject();
+            data.put("host", connectedHost);
+            data.put("port", connectedPort);
+            NativeTraceLogger.info("tcp", "disconnect", "Desconectando socket TCP por solicitud del cliente", data);
+            closeInternal("client_disconnect", null);
             JSObject res = new JSObject();
             res.put("ok", true);
             call.resolve(res);
@@ -169,13 +222,15 @@ public class ElmTcpPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
-        ioExecutor.execute(this::closeInternal);
+        ioExecutor.execute(() -> closeInternal("plugin_destroy", null));
         ioExecutor.shutdown();
         try {
             if (!ioExecutor.awaitTermination(500, TimeUnit.MILLISECONDS)) {
                 ioExecutor.shutdownNow();
             }
-        } catch (InterruptedException ignored) {
+        } catch (InterruptedException ex) {
+            NativeTraceLogger.warn("tcp", "destroy_executor_interrupted",
+                    "Interrupción esperando cierre de ioExecutor TCP", errorData(ex));
             ioExecutor.shutdownNow();
             Thread.currentThread().interrupt();
         }
@@ -235,6 +290,16 @@ public class ElmTcpPlugin extends Plugin {
         raw = raw.replace("\r", "\n").trim();
 
         long latencyMs = Math.round((System.nanoTime() - startNs) / 1_000_000.0);
+        if (!foundPrompt) {
+            JSObject timeoutData = new JSObject();
+            timeoutData.put("cmd", cleanCmd);
+            timeoutData.put("timeoutMs", timeoutMs);
+            timeoutData.put("rawLength", raw.length());
+            timeoutData.put("partial", !raw.isEmpty());
+            NativeTraceLogger.warn("tcp", "command_timeout",
+                    "Timeout esperando prompt '>' en TCP para comando " + cleanCmd,
+                    timeoutData, (double) latencyMs);
+        }
         JSObject res = new JSObject();
         res.put("ok", foundPrompt || !raw.isEmpty());
         res.put("cmd", cleanCmd);
@@ -252,18 +317,28 @@ public class ElmTcpPlugin extends Plugin {
                 int n = inputStream.read(dump);
                 if (n <= 0) break;
             }
-        } catch (IOException ignored) {
+        } catch (IOException ex) {
+            NativeTraceLogger.warn("tcp", "drain_input_error",
+                    "Error drenando buffer TCP: " + ex.getMessage(), errorData(ex));
         }
     }
 
     private Network acquireWifiNetwork(int waitMs) {
         Context ctx = getContext();
-        if (ctx == null) return null;
+        if (ctx == null) {
+            NativeTraceLogger.warn("tcp", "wifi_network_unavailable", "Contexto nulo al solicitar red Wi-Fi");
+            return null;
+        }
         ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
-        if (cm == null) return null;
+        if (cm == null) {
+            NativeTraceLogger.warn("tcp", "wifi_network_unavailable", "ConnectivityManager nulo al solicitar red Wi-Fi");
+            return null;
+        }
 
+        long startNs = System.nanoTime();
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<Network> found = new AtomicReference<>(null);
+        final AtomicReference<Boolean> unavailableSignaled = new AtomicReference<>(Boolean.FALSE);
 
         NetworkRequest request = new NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -279,6 +354,7 @@ public class ElmTcpPlugin extends Plugin {
 
             @Override
             public void onUnavailable() {
+                unavailableSignaled.set(Boolean.TRUE);
                 latch.countDown();
             }
         };
@@ -287,12 +363,27 @@ public class ElmTcpPlugin extends Plugin {
             unregisterWifiCallback();
             activeNetworkCallback = cb;
             cm.requestNetwork(request, cb);
-            latch.await(waitMs, TimeUnit.MILLISECONDS);
-        } catch (Exception ignored) {
+            boolean completed = latch.await(waitMs, TimeUnit.MILLISECONDS);
+            double elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0;
+            Network net = found.get();
+            if (net != null) {
+                JSObject netData = new JSObject();
+                netData.put("network", net.toString());
+                NativeTraceLogger.info("tcp", "wifi_network_acquired", "Red Wi-Fi obtenida para bind de socket", netData, elapsedMs);
+            } else if (!completed) {
+                JSObject toutData = new JSObject();
+                toutData.put("waitMs", waitMs);
+                NativeTraceLogger.warn("tcp", "wifi_network_timeout", "Timeout esperando NetworkCallback de Wi-Fi", toutData, elapsedMs);
+            } else if (Boolean.TRUE.equals(unavailableSignaled.get())) {
+                NativeTraceLogger.warn("tcp", "wifi_network_unavailable", "NetworkCallback reportó Wi-Fi no disponible", null, elapsedMs);
+            }
+            return net;
+        } catch (Exception ex) {
+            NativeTraceLogger.warn("tcp", "wifi_network_request_error",
+                    "Error solicitando red Wi-Fi: " + ex.getMessage(), errorData(ex));
             unregisterWifiCallback();
             return null;
         }
-        return found.get();
     }
 
     private void unregisterWifiCallback() {
@@ -305,24 +396,37 @@ public class ElmTcpPlugin extends Plugin {
                         cm.unregisterNetworkCallback(activeNetworkCallback);
                     }
                 }
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                NativeTraceLogger.warn("tcp", "wifi_callback_unregister_error",
+                        "Error desregistrando NetworkCallback Wi-Fi: " + ex.getMessage(), errorData(ex));
             }
             activeNetworkCallback = null;
         }
     }
 
-    private void closeInternal() {
+    private void closeInternal(String reason, Throwable cause) {
+        boolean hadConnection = isSocketOpen() || !connectedHost.isEmpty();
+        String prevHost = connectedHost;
+        int prevPort = connectedPort;
+        boolean prevWifiBound = wifiBound;
+
         try {
             if (inputStream != null) inputStream.close();
-        } catch (IOException ignored) {
+        } catch (IOException ex) {
+            NativeTraceLogger.warn("tcp", "close_stream_error",
+                    "Error cerrando InputStream TCP: " + ex.getMessage(), errorData(ex));
         }
         try {
             if (outputStream != null) outputStream.close();
-        } catch (IOException ignored) {
+        } catch (IOException ex) {
+            NativeTraceLogger.warn("tcp", "close_stream_error",
+                    "Error cerrando OutputStream TCP: " + ex.getMessage(), errorData(ex));
         }
         try {
             if (socket != null) socket.close();
-        } catch (IOException ignored) {
+        } catch (IOException ex) {
+            NativeTraceLogger.warn("tcp", "close_socket_error",
+                    "Error cerrando Socket TCP: " + ex.getMessage(), errorData(ex));
         }
         inputStream = null;
         outputStream = null;
@@ -331,5 +435,26 @@ public class ElmTcpPlugin extends Plugin {
         connectedPort = 0;
         wifiBound = false;
         unregisterWifiCallback();
+
+        if (hadConnection) {
+            JSObject closeData = new JSObject();
+            closeData.put("reason", reason != null ? reason : "unknown");
+            closeData.put("host", prevHost);
+            closeData.put("port", prevPort);
+            closeData.put("wifiBound", prevWifiBound);
+            if (cause != null) {
+                closeData.put("exception", cause.getClass().getSimpleName());
+                closeData.put("error", cause.getMessage() != null ? cause.getMessage() : "");
+            }
+            NativeTraceLogger.info("tcp", "socket_closed",
+                    "Socket TCP cerrado (" + (reason != null ? reason : "unknown") + ")", closeData);
+        }
+    }
+
+    private static JSObject errorData(Throwable ex) {
+        JSObject data = new JSObject();
+        data.put("exception", ex.getClass().getSimpleName());
+        data.put("error", ex.getMessage() != null ? ex.getMessage() : "");
+        return data;
     }
 }

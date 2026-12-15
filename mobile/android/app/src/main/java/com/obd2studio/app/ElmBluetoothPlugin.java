@@ -166,6 +166,11 @@ public class ElmBluetoothPlugin extends Plugin {
         if (getPermissionState(alias) == PermissionState.GRANTED) {
             return true;
         }
+        JSObject permData = new JSObject();
+        permData.put("alias", alias);
+        permData.put("callback", callbackMethod);
+        NativeTraceLogger.info("bt", "permission_requested",
+                "Solicitando permisos Bluetooth (" + alias + ")", permData);
         requestPermissionForAlias(alias, call, callbackMethod);
         return false;
     }
@@ -173,8 +178,13 @@ public class ElmBluetoothPlugin extends Plugin {
     @PermissionCallback
     private void listPermissionsCallback(PluginCall call) {
         if (hasBluetoothPermissions()) {
+            NativeTraceLogger.info("bt", "permission_granted", "Permisos Bluetooth concedidos para listDevices");
             listDevicesInternal(call);
         } else {
+            JSObject denyData = new JSObject();
+            denyData.put("alias", requiredPermissionAlias());
+            denyData.put("operation", "listDevices");
+            NativeTraceLogger.warn("bt", "permission_denied", "Permisos Bluetooth denegados en listDevices", denyData);
             call.reject("Permisos de Bluetooth denegados. Habilítalos en Ajustes de Android.");
         }
     }
@@ -182,8 +192,13 @@ public class ElmBluetoothPlugin extends Plugin {
     @PermissionCallback
     private void connectPermissionsCallback(PluginCall call) {
         if (hasBluetoothPermissions()) {
+            NativeTraceLogger.info("bt", "permission_granted", "Permisos Bluetooth concedidos para connect");
             connectInternal(call);
         } else {
+            JSObject denyData = new JSObject();
+            denyData.put("alias", requiredPermissionAlias());
+            denyData.put("operation", "connect");
+            NativeTraceLogger.warn("bt", "permission_denied", "Permisos Bluetooth denegados en connect", denyData);
             call.reject("Permisos de Bluetooth denegados. Habilítalos en Ajustes de Android.");
         }
     }
@@ -203,10 +218,12 @@ public class ElmBluetoothPlugin extends Plugin {
 
         BluetoothAdapter adapter = getBluetoothAdapter();
         if (adapter == null) {
+            NativeTraceLogger.error("bt", "adapter_missing", "Hardware Bluetooth no disponible en listDevices");
             call.reject("Este dispositivo no tiene hardware Bluetooth.");
             return;
         }
         if (!adapter.isEnabled()) {
+            NativeTraceLogger.warn("bt", "adapter_disabled", "Adaptador Bluetooth desactivado en listDevices");
             call.reject("El Bluetooth está desactivado. Actívalo en Ajustes de Android e intenta de nuevo.");
             return;
         }
@@ -234,12 +251,22 @@ public class ElmBluetoothPlugin extends Plugin {
                         found.put(addr, item);
                     }
                 }
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                NativeTraceLogger.warn("bt", "bonded_devices_error",
+                        "Error listando dispositivos emparejados: " + ex.getMessage(), errorData(ex));
             }
 
             // 2. Scan nearby BLE devices
             BluetoothLeScanner scanner = adapter.getBluetoothLeScanner();
-            if (scanner != null) {
+            if (scanner == null) {
+                NativeTraceLogger.warn("bt", "ble_scanner_unavailable", "BluetoothLeScanner no disponible");
+            } else {
+                long scanStartNs = System.nanoTime();
+                JSObject scanStartData = new JSObject();
+                scanStartData.put("scanMs", scanMs);
+                scanStartData.put("namePrefix", namePrefix);
+                NativeTraceLogger.info("ble", "ble_scan_start", "Iniciando escaneo BLE", scanStartData);
+
                 final CountDownLatch scanLatch = new CountDownLatch(1);
                 final AtomicBoolean stopped = new AtomicBoolean(false);
                 ScanCallback scanCb = new ScanCallback() {
@@ -284,6 +311,10 @@ public class ElmBluetoothPlugin extends Plugin {
 
                     @Override
                     public void onScanFailed(int errorCode) {
+                        JSObject failData = new JSObject();
+                        failData.put("errorCode", errorCode);
+                        NativeTraceLogger.error("ble", "ble_scan_failed",
+                                "Escaneo BLE falló con código " + errorCode, failData);
                         if (stopped.compareAndSet(false, true)) {
                             scanLatch.countDown();
                         }
@@ -301,12 +332,20 @@ public class ElmBluetoothPlugin extends Plugin {
                         }
                     }, scanMs);
                     scanLatch.await(scanMs + 500L, TimeUnit.MILLISECONDS);
-                } catch (Exception ignored) {
+                } catch (Exception ex) {
+                    NativeTraceLogger.error("ble", "ble_scan_error",
+                            "Error durante escaneo BLE: " + ex.getMessage(), errorData(ex));
                 } finally {
                     try {
                         scanner.stopScan(scanCb);
-                    } catch (Exception ignored) {
+                    } catch (Exception ex) {
+                        NativeTraceLogger.warn("ble", "ble_scan_stop_error",
+                                "Error deteniendo escaneo BLE: " + ex.getMessage(), errorData(ex));
                     }
+                    double scanDurationMs = (System.nanoTime() - scanStartNs) / 1_000_000.0;
+                    JSObject scanStopData = new JSObject();
+                    scanStopData.put("devicesFound", found.size());
+                    NativeTraceLogger.info("ble", "ble_scan_stop", "Escaneo BLE finalizado", scanStopData, scanDurationMs);
                 }
             }
 
@@ -386,31 +425,46 @@ public class ElmBluetoothPlugin extends Plugin {
         final List<BleProfile> profiles = parseProfiles(call.getArray("bleProfiles"), customService, customNotify, customWrite);
 
         if (address.isEmpty()) {
+            NativeTraceLogger.warn("bt", "connect_missing_address", "Intento de conexión Bluetooth sin dirección MAC");
             call.reject("Falta la dirección MAC del adaptador Bluetooth.");
             return;
         }
 
         BluetoothAdapter adapter = getBluetoothAdapter();
         if (adapter == null) {
+            NativeTraceLogger.error("bt", "adapter_missing", "Hardware Bluetooth no disponible en connect");
             call.reject("Este dispositivo no tiene hardware Bluetooth.");
             return;
         }
         if (!adapter.isEnabled()) {
+            NativeTraceLogger.warn("bt", "adapter_disabled", "Adaptador Bluetooth desactivado en connect");
             call.reject("El Bluetooth está desactivado. Actívalo en Ajustes de Android.");
             return;
         }
 
         ioExecutor.execute(() -> {
-            closeInternal();
+            long connectStartNs = System.nanoTime();
+            closeInternal("reconnect", null);
             try {
                 try {
                     adapter.cancelDiscovery();
-                } catch (Exception ignored) {
+                } catch (Exception ex) {
+                    NativeTraceLogger.warn("bt", "cancel_discovery_error",
+                            "Error cancelando discovery Bluetooth: " + ex.getMessage(), errorData(ex));
                 }
 
                 BluetoothDevice device = adapter.getRemoteDevice(address);
                 String devName = safeDeviceName(device);
                 if (devName.isEmpty()) devName = address;
+
+                JSObject startData = new JSObject();
+                startData.put("address", address);
+                startData.put("name", devName);
+                startData.put("requestedTransport", requestedTransport);
+                startData.put("deviceType", mapDeviceType(device.getType()));
+                startData.put("timeoutMs", timeoutMs);
+                NativeTraceLogger.info("bt", "connect_start",
+                        "Conectando adaptador Bluetooth " + devName + " (" + address + ")", startData);
 
                 boolean tryClassic = "classic".equals(requestedTransport)
                         || ("auto".equals(requestedTransport) && device.getType() == BluetoothDevice.DEVICE_TYPE_CLASSIC);
@@ -420,6 +474,14 @@ public class ElmBluetoothPlugin extends Plugin {
                     activeMode = "classic";
                     connectedAddress = address;
                     connectedName = devName;
+
+                    double durationMs = (System.nanoTime() - connectStartNs) / 1_000_000.0;
+                    JSObject okData = new JSObject();
+                    okData.put("address", address);
+                    okData.put("name", devName);
+                    okData.put("mode", "classic");
+                    NativeTraceLogger.info("bt_classic", "connect_success",
+                            "Conectado por Bluetooth Classic SPP a " + address, okData, durationMs);
 
                     JSObject res = new JSObject();
                     res.put("ok", true);
@@ -437,6 +499,15 @@ public class ElmBluetoothPlugin extends Plugin {
                     connectedAddress = address;
                     connectedName = devName;
 
+                    double durationMs = (System.nanoTime() - connectStartNs) / 1_000_000.0;
+                    JSObject okData = new JSObject();
+                    okData.put("address", address);
+                    okData.put("name", devName);
+                    okData.put("mode", "ble");
+                    okData.put("maxWriteBytes", bleMaxWriteBytes);
+                    NativeTraceLogger.info("ble", "connect_success",
+                            "Conectado por BLE GATT a " + address, okData, durationMs);
+
                     JSObject res = new JSObject();
                     res.put("ok", true);
                     res.put("mode", "ble");
@@ -444,12 +515,26 @@ public class ElmBluetoothPlugin extends Plugin {
                     res.put("name", devName);
                     call.resolve(res);
                 } catch (Exception bleEx) {
-                    closeInternal();
+                    closeInternal("ble_connect_failed", bleEx);
                     if ("auto".equals(requestedTransport) && device.getType() == BluetoothDevice.DEVICE_TYPE_DUAL) {
+                        JSObject fbData = errorData(bleEx);
+                        fbData.put("address", address);
+                        NativeTraceLogger.warn("ble", "ble_fallback_to_classic",
+                                "BLE falló en dispositivo dual; intentando fallback Classic SPP: " + bleEx.getMessage(), fbData);
+
                         connectClassicRfcomm(device);
                         activeMode = "classic";
                         connectedAddress = address;
                         connectedName = devName;
+
+                        double durationMs = (System.nanoTime() - connectStartNs) / 1_000_000.0;
+                        JSObject okData = new JSObject();
+                        okData.put("address", address);
+                        okData.put("name", devName);
+                        okData.put("mode", "classic");
+                        okData.put("fallback", true);
+                        NativeTraceLogger.info("bt_classic", "connect_success",
+                                "Conectado por fallback Classic SPP a " + address, okData, durationMs);
 
                         JSObject res = new JSObject();
                         res.put("ok", true);
@@ -462,7 +547,13 @@ public class ElmBluetoothPlugin extends Plugin {
                     }
                 }
             } catch (Exception ex) {
-                closeInternal();
+                double durationMs = (System.nanoTime() - connectStartNs) / 1_000_000.0;
+                JSObject errData = errorData(ex);
+                errData.put("address", address);
+                errData.put("requestedTransport", requestedTransport);
+                NativeTraceLogger.error("bt", "connect_failed",
+                        "Fallo conectando por Bluetooth (" + address + "): " + ex.getMessage(), errData, durationMs);
+                closeInternal("connect_failed", ex);
                 call.reject("No se pudo conectar por Bluetooth (" + address + "): " + ex.getMessage(), ex);
             }
         });
@@ -481,7 +572,9 @@ public class ElmBluetoothPlugin extends Plugin {
                     if (!svc.isEmpty()) {
                         list.add(new BleProfile(svc, obj.optString("notify", ""), obj.optString("write", "")));
                     }
-                } catch (Exception ignored) {
+                } catch (Exception ex) {
+                    NativeTraceLogger.warn("ble", "parse_profile_error",
+                            "Error leyendo perfil BLE custom[" + i + "]: " + ex.getMessage(), errorData(ex));
                 }
             }
         }
@@ -500,10 +593,19 @@ public class ElmBluetoothPlugin extends Plugin {
             sock = device.createRfcommSocketToServiceRecord(SPP_UUID);
             sock.connect();
         } catch (IOException primaryEx) {
+            JSObject warnData = errorData(primaryEx);
+            warnData.put("address", device.getAddress());
+            NativeTraceLogger.warn("bt_classic", "rfcomm_secure_failed",
+                    "RFCOMM seguro falló; reintentando socket inseguro: " + primaryEx.getMessage(), warnData);
             try {
                 sock = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID);
                 sock.connect();
             } catch (IOException fallbackEx) {
+                JSObject errData = errorData(fallbackEx);
+                errData.put("address", device.getAddress());
+                errData.put("primaryError", primaryEx.getMessage());
+                NativeTraceLogger.error("bt_classic", "rfcomm_connect_failed",
+                        "RFCOMM SPP falló (seguro e inseguro): " + fallbackEx.getMessage(), errData);
                 throw new IOException("RFCOMM SPP falló: " + primaryEx.getMessage(), fallbackEx);
             }
         }
@@ -527,17 +629,30 @@ public class ElmBluetoothPlugin extends Plugin {
         BluetoothGattCallback cb = new BluetoothGattCallback() {
             @Override
             public void onConnectionStateChange(BluetoothGatt gatt, int status, int newState) {
+                JSObject stateData = new JSObject();
+                stateData.put("address", gatt != null && gatt.getDevice() != null ? gatt.getDevice().getAddress() : "");
+                stateData.put("status", status);
+                stateData.put("newState", newState);
                 if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                    NativeTraceLogger.info("ble", "gatt_connection_state", "GATT conectado; descubriendo servicios", stateData);
                     bleConnected = true;
                     bleConnectLatch.countDown();
-                    gatt.discoverServices();
+                    boolean discStarted = gatt.discoverServices();
+                    if (!discStarted) {
+                        bleConnectError = "discoverServices() devolvió false";
+                        NativeTraceLogger.error("ble", "gatt_discover_services_rejected", bleConnectError, stateData);
+                        bleServicesLatch.countDown();
+                    }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    if (status != BluetoothGatt.GATT_SUCCESS) {
+                        bleConnectError = "Desconexión GATT (status " + status + ")";
+                        NativeTraceLogger.warn("ble", "gatt_connection_state", bleConnectError, stateData);
+                    } else {
+                        NativeTraceLogger.info("ble", "gatt_connection_state", "GATT desconectado limpiamente", stateData);
+                    }
                     bleConnected = false;
                     if ("ble".equals(activeMode)) {
                         activeMode = "disconnected";
-                    }
-                    if (status != BluetoothGatt.GATT_SUCCESS) {
-                        bleConnectError = "Desconexión GATT (status " + status + ")";
                     }
                     BluetoothGatt gattToClose = null;
                     synchronized (bleLock) {
@@ -551,7 +666,9 @@ public class ElmBluetoothPlugin extends Plugin {
                     if (gattToClose != null) {
                         try {
                             gattToClose.close();
-                        } catch (Exception ignored) {
+                        } catch (Exception ex) {
+                            NativeTraceLogger.warn("ble", "gatt_close_error",
+                                    "Error cerrando BluetoothGatt en onConnectionStateChange: " + ex.getMessage(), errorData(ex));
                         }
                     }
                     bleConnectLatch.countDown();
@@ -560,13 +677,24 @@ public class ElmBluetoothPlugin extends Plugin {
                     if (bleDescriptorLatch != null) bleDescriptorLatch.countDown();
                     if (blePromptLatch != null) blePromptLatch.countDown();
                     if (bleWriteLatch != null) bleWriteLatch.countDown();
+                } else {
+                    NativeTraceLogger.warn("ble", "gatt_connection_state",
+                            "Estado GATT inesperado (status=" + status + ", newState=" + newState + ")", stateData);
                 }
             }
 
             @Override
             public void onServicesDiscovered(BluetoothGatt gatt, int status) {
+                JSObject discData = new JSObject();
+                discData.put("status", status);
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     bleConnectError = "Error descubriendo servicios BLE (" + status + ")";
+                    NativeTraceLogger.error("ble", "gatt_services_discovered", bleConnectError, discData);
+                } else {
+                    int svcCount = gatt != null && gatt.getServices() != null ? gatt.getServices().size() : 0;
+                    discData.put("serviceCount", svcCount);
+                    NativeTraceLogger.info("ble", "gatt_services_discovered",
+                            "Servicios BLE descubiertos (" + svcCount + ")", discData);
                 }
                 bleServicesLatch.countDown();
             }
@@ -576,16 +704,43 @@ public class ElmBluetoothPlugin extends Plugin {
                 if (status == BluetoothGatt.GATT_SUCCESS && mtu > 23) {
                     bleMaxWriteBytes = Math.min(mtu - 3, 240);
                 }
+                JSObject mtuData = new JSObject();
+                mtuData.put("mtu", mtu);
+                mtuData.put("status", status);
+                mtuData.put("maxWriteBytes", bleMaxWriteBytes);
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    NativeTraceLogger.info("ble", "gatt_mtu_changed",
+                            "MTU BLE negociado: " + mtu + " (chunk " + bleMaxWriteBytes + " B)", mtuData);
+                } else {
+                    NativeTraceLogger.warn("ble", "gatt_mtu_changed",
+                            "Negociación MTU BLE falló (status " + status + ", mtu " + mtu + ")", mtuData);
+                }
                 if (bleMtuLatch != null) bleMtuLatch.countDown();
             }
 
             @Override
             public void onDescriptorWrite(BluetoothGatt gatt, BluetoothGattDescriptor descriptor, int status) {
+                JSObject descData = new JSObject();
+                descData.put("status", status);
+                descData.put("uuid", descriptor != null && descriptor.getUuid() != null ? descriptor.getUuid().toString() : "");
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    NativeTraceLogger.info("ble", "gatt_descriptor_write", "Descriptor CCCD escrito correctamente", descData);
+                } else {
+                    NativeTraceLogger.error("ble", "gatt_descriptor_write",
+                            "Error escribiendo descriptor CCCD (status " + status + ")", descData);
+                }
                 if (bleDescriptorLatch != null) bleDescriptorLatch.countDown();
             }
 
             @Override
             public void onCharacteristicWrite(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, int status) {
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    JSObject writeData = new JSObject();
+                    writeData.put("status", status);
+                    writeData.put("uuid", characteristic != null && characteristic.getUuid() != null ? characteristic.getUuid().toString() : "");
+                    NativeTraceLogger.warn("ble", "gatt_characteristic_write_error",
+                            "onCharacteristicWrite devolvió status " + status, writeData);
+                }
                 if (bleWriteLatch != null) bleWriteLatch.countDown();
             }
 
@@ -605,6 +760,11 @@ public class ElmBluetoothPlugin extends Plugin {
             bluetoothGatt = device.connectGatt(ctx, false, cb, BluetoothDevice.TRANSPORT_LE);
         } else {
             bluetoothGatt = device.connectGatt(ctx, false, cb);
+        }
+
+        if (bluetoothGatt == null) {
+            NativeTraceLogger.error("ble", "connect_gatt_null", "device.connectGatt devolvió null");
+            throw new IOException("No se pudo iniciar conexión BLE GATT (connectGatt nulo)");
         }
 
         if (!bleConnectLatch.await(timeoutMs, TimeUnit.MILLISECONDS) || !bleConnected) {
@@ -641,27 +801,50 @@ public class ElmBluetoothPlugin extends Plugin {
         }
 
         if (matchedNotify == null || matchedWrite == null) {
+            JSArray svcList = new JSArray();
+            for (BluetoothGattService svc : bluetoothGatt.getServices()) {
+                if (svc.getUuid() != null) svcList.put(svc.getUuid().toString());
+            }
+            JSObject noMatchData = new JSObject();
+            noMatchData.put("services", svcList);
+            NativeTraceLogger.error("ble", "gatt_no_compatible_profile",
+                    "No se encontraron características UART/ELM327 compatibles", noMatchData);
             throw new IOException("No se encontraron características UART/ELM327 compatibles en este dispositivo BLE.");
         }
 
         bleNotifyChar = matchedNotify;
         bleWriteChar = matchedWrite;
+        JSObject matchData = new JSObject();
+        matchData.put("notifyUuid", bleNotifyChar.getUuid() != null ? bleNotifyChar.getUuid().toString() : "");
+        matchData.put("writeUuid", bleWriteChar.getUuid() != null ? bleWriteChar.getUuid().toString() : "");
+        NativeTraceLogger.info("ble", "gatt_profile_matched", "Perfil UART/ELM327 BLE emparejado", matchData);
 
         // Request larger MTU and await onMtuChanged so writeDescriptor does not collide in GATT queue
         try {
             bleMtuLatch = new CountDownLatch(1);
             if (bluetoothGatt.requestMtu(247)) {
-                bleMtuLatch.await(1000, TimeUnit.MILLISECONDS);
+                if (!bleMtuLatch.await(1000, TimeUnit.MILLISECONDS)) {
+                    NativeTraceLogger.warn("ble", "gatt_mtu_timeout", "Timeout esperando onMtuChanged(247)");
+                }
+            } else {
+                NativeTraceLogger.warn("ble", "gatt_mtu_request_rejected", "requestMtu(247) devolvió false");
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            NativeTraceLogger.warn("ble", "gatt_mtu_request_error",
+                    "Error solicitando MTU BLE: " + ex.getMessage(), errorData(ex));
         } finally {
             bleMtuLatch = null;
         }
 
         // Enable notifications / indications
-        bluetoothGatt.setCharacteristicNotification(bleNotifyChar, true);
+        boolean notifySet = bluetoothGatt.setCharacteristicNotification(bleNotifyChar, true);
+        if (!notifySet) {
+            NativeTraceLogger.warn("ble", "gatt_set_notification_failed", "setCharacteristicNotification devolvió false");
+        }
         BluetoothGattDescriptor cccd = bleNotifyChar.getDescriptor(CCCD_UUID);
-        if (cccd != null) {
+        if (cccd == null) {
+            NativeTraceLogger.warn("ble", "gatt_cccd_missing", "Característica notify sin descriptor CCCD (0x2902)");
+        } else {
             int props = bleNotifyChar.getProperties();
             byte[] enableVal = (props & BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
                     ? BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
@@ -675,14 +858,22 @@ public class ElmBluetoothPlugin extends Plugin {
                 descStarted = bluetoothGatt.writeDescriptor(cccd);
             }
             if (descStarted) {
-                bleDescriptorLatch.await(1500, TimeUnit.MILLISECONDS);
+                if (!bleDescriptorLatch.await(1500, TimeUnit.MILLISECONDS)) {
+                    NativeTraceLogger.warn("ble", "gatt_descriptor_write_timeout", "Timeout esperando onDescriptorWrite para CCCD");
+                }
+            } else {
+                NativeTraceLogger.warn("ble", "gatt_descriptor_write_failed", "No se pudo iniciar writeDescriptor para CCCD");
             }
             bleDescriptorLatch = null;
         }
     }
 
     private void handleBleNotificationBytes(byte[] value) {
-        if (value == null || value.length == 0) return;
+        if (value == null) {
+            NativeTraceLogger.debug("ble", "gatt_notification_empty", "Notificación BLE con valor null");
+            return;
+        }
+        if (value.length == 0) return;
         String chunk = new String(value, StandardCharsets.US_ASCII);
         synchronized (bleLock) {
             bleRxBuffer.append(chunk);
@@ -742,6 +933,11 @@ public class ElmBluetoothPlugin extends Plugin {
 
         ioExecutor.execute(() -> {
             if (!isDeviceOpen()) {
+                JSObject warnData = new JSObject();
+                warnData.put("mode", activeMode);
+                warnData.put("cmd", cmd);
+                NativeTraceLogger.warn("bt", "send_not_connected",
+                        "sendCommand rechazado: adaptador Bluetooth no conectado", warnData);
                 call.reject("Adaptador Bluetooth no conectado");
                 return;
             }
@@ -751,7 +947,13 @@ public class ElmBluetoothPlugin extends Plugin {
                         : executeBleCommand(cmd, timeoutMs, delayMs);
                 call.resolve(res);
             } catch (Exception ex) {
-                closeInternal();
+                JSObject errData = errorData(ex);
+                errData.put("mode", activeMode);
+                errData.put("cmd", cmd);
+                errData.put("address", connectedAddress);
+                NativeTraceLogger.error("bt", "send_error",
+                        "Error de comunicación Bluetooth: " + ex.getMessage(), errData);
+                closeInternal("io_error", ex);
                 call.reject("Error de comunicación Bluetooth: " + ex.getMessage(), ex);
             }
         });
@@ -760,7 +962,11 @@ public class ElmBluetoothPlugin extends Plugin {
     @PluginMethod
     public void disconnect(PluginCall call) {
         ioExecutor.execute(() -> {
-            closeInternal();
+            JSObject data = new JSObject();
+            data.put("mode", activeMode);
+            data.put("address", connectedAddress);
+            NativeTraceLogger.info("bt", "disconnect", "Desconectando Bluetooth por solicitud del cliente", data);
+            closeInternal("client_disconnect", null);
             JSObject res = new JSObject();
             res.put("ok", true);
             call.resolve(res);
@@ -781,13 +987,15 @@ public class ElmBluetoothPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
-        ioExecutor.execute(this::closeInternal);
+        ioExecutor.execute(() -> closeInternal("plugin_destroy", null));
         ioExecutor.shutdown();
         try {
             if (!ioExecutor.awaitTermination(500, TimeUnit.MILLISECONDS)) {
                 ioExecutor.shutdownNow();
             }
-        } catch (InterruptedException ignored) {
+        } catch (InterruptedException ex) {
+            NativeTraceLogger.warn("bt", "destroy_executor_interrupted",
+                    "Interrupción esperando cierre de ioExecutor Bluetooth", errorData(ex));
             ioExecutor.shutdownNow();
             Thread.currentThread().interrupt();
         }
@@ -858,6 +1066,15 @@ public class ElmBluetoothPlugin extends Plugin {
         raw = raw.replace("\r", "\n").trim();
 
         long latencyMs = Math.round((System.nanoTime() - startNs) / 1_000_000.0);
+        if (!foundPrompt) {
+            JSObject toutData = new JSObject();
+            toutData.put("cmd", cleanCmd);
+            toutData.put("timeoutMs", timeoutMs);
+            toutData.put("rawLength", raw.length());
+            toutData.put("partial", !raw.isEmpty());
+            NativeTraceLogger.warn("bt_classic", "rfcomm_command_timeout",
+                    "Timeout esperando prompt '>' en RFCOMM para " + cleanCmd, toutData, (double) latencyMs);
+        }
         JSObject res = new JSObject();
         res.put("ok", foundPrompt || !raw.isEmpty());
         res.put("cmd", cleanCmd);
@@ -901,11 +1118,23 @@ public class ElmBluetoothPlugin extends Plugin {
                 started = bluetoothGatt.writeCharacteristic(bleWriteChar);
             }
             if (!started) {
+                JSObject writeErr = new JSObject();
+                writeErr.put("cmd", cleanCmd);
+                writeErr.put("offset", offset);
+                writeErr.put("sliceLen", slice.length);
+                NativeTraceLogger.error("ble", "ble_write_start_failed",
+                        "No se pudo escribir característica BLE para " + cleanCmd, writeErr);
                 throw new IOException("No se pudo escribir característica BLE");
             }
             if (!noRsp) {
                 try {
-                    bleWriteLatch.await(1200, TimeUnit.MILLISECONDS);
+                    if (!bleWriteLatch.await(1200, TimeUnit.MILLISECONDS)) {
+                        JSObject ackTout = new JSObject();
+                        ackTout.put("cmd", cleanCmd);
+                        ackTout.put("offset", offset);
+                        NativeTraceLogger.warn("ble", "ble_write_ack_timeout",
+                                "Timeout esperando confirmación onCharacteristicWrite", ackTout);
+                    }
                 } catch (InterruptedException ignored) {
                     Thread.currentThread().interrupt();
                 }
@@ -947,6 +1176,15 @@ public class ElmBluetoothPlugin extends Plugin {
         raw = raw.replace("\r", "\n").trim();
 
         long latencyMs = Math.round((System.nanoTime() - startNs) / 1_000_000.0);
+        if (!foundPrompt) {
+            JSObject toutData = new JSObject();
+            toutData.put("cmd", cleanCmd);
+            toutData.put("timeoutMs", timeoutMs);
+            toutData.put("rawLength", raw.length());
+            toutData.put("partial", !raw.isEmpty());
+            NativeTraceLogger.warn("ble", "ble_command_timeout",
+                    "Timeout esperando prompt '>' en BLE para " + cleanCmd, toutData, (double) latencyMs);
+        }
         JSObject res = new JSObject();
         res.put("ok", foundPrompt || !raw.isEmpty());
         res.put("cmd", cleanCmd);
@@ -964,27 +1202,39 @@ public class ElmBluetoothPlugin extends Plugin {
                 int n = rfcommIn.read(dump);
                 if (n <= 0) break;
             }
-        } catch (IOException ignored) {
+        } catch (IOException ex) {
+            NativeTraceLogger.warn("bt_classic", "drain_input_error",
+                    "Error drenando buffer RFCOMM: " + ex.getMessage(), errorData(ex));
         }
     }
 
     @SuppressLint("MissingPermission")
-    private void closeInternal() {
+    private void closeInternal(String reason, Throwable cause) {
+        String prevMode = activeMode;
+        String prevAddress = connectedAddress;
+        boolean hadActive = !"disconnected".equals(prevMode) || rfcommSocket != null || bluetoothGatt != null;
+
         activeMode = "disconnected";
         connectedAddress = "";
         connectedName = "";
 
         try {
             if (rfcommIn != null) rfcommIn.close();
-        } catch (IOException ignored) {
+        } catch (IOException ex) {
+            NativeTraceLogger.warn("bt_classic", "close_stream_error",
+                    "Error cerrando InputStream RFCOMM: " + ex.getMessage(), errorData(ex));
         }
         try {
             if (rfcommOut != null) rfcommOut.close();
-        } catch (IOException ignored) {
+        } catch (IOException ex) {
+            NativeTraceLogger.warn("bt_classic", "close_stream_error",
+                    "Error cerrando OutputStream RFCOMM: " + ex.getMessage(), errorData(ex));
         }
         try {
             if (rfcommSocket != null) rfcommSocket.close();
-        } catch (IOException ignored) {
+        } catch (IOException ex) {
+            NativeTraceLogger.warn("bt_classic", "close_socket_error",
+                    "Error cerrando BluetoothSocket RFCOMM: " + ex.getMessage(), errorData(ex));
         }
         rfcommIn = null;
         rfcommOut = null;
@@ -1001,11 +1251,15 @@ public class ElmBluetoothPlugin extends Plugin {
         if (gattToClose != null) {
             try {
                 gattToClose.disconnect();
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                NativeTraceLogger.warn("ble", "gatt_disconnect_error",
+                        "Error en gatt.disconnect(): " + ex.getMessage(), errorData(ex));
             }
             try {
                 gattToClose.close();
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                NativeTraceLogger.warn("ble", "gatt_close_error",
+                        "Error en gatt.close(): " + ex.getMessage(), errorData(ex));
             }
         }
         if (bleConnectLatch != null) bleConnectLatch.countDown();
@@ -1014,5 +1268,25 @@ public class ElmBluetoothPlugin extends Plugin {
         if (bleDescriptorLatch != null) bleDescriptorLatch.countDown();
         if (bleWriteLatch != null) bleWriteLatch.countDown();
         if (blePromptLatch != null) blePromptLatch.countDown();
+
+        if (hadActive) {
+            JSObject closeData = new JSObject();
+            closeData.put("reason", reason != null ? reason : "unknown");
+            closeData.put("prevMode", prevMode);
+            closeData.put("address", prevAddress);
+            if (cause != null) {
+                closeData.put("exception", cause.getClass().getSimpleName());
+                closeData.put("error", cause.getMessage() != null ? cause.getMessage() : "");
+            }
+            NativeTraceLogger.info("bt", "connection_closed",
+                    "Conexión Bluetooth cerrada (" + (reason != null ? reason : "unknown") + ")", closeData);
+        }
+    }
+
+    private static JSObject errorData(Throwable ex) {
+        JSObject data = new JSObject();
+        data.put("exception", ex.getClass().getSimpleName());
+        data.put("error", ex.getMessage() != null ? ex.getMessage() : "");
+        return data;
     }
 }

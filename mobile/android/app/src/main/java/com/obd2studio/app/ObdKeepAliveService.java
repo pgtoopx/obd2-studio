@@ -15,6 +15,8 @@ import android.os.PowerManager;
 
 import androidx.core.app.NotificationCompat;
 
+import com.getcapacitor.JSObject;
+
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -90,6 +92,9 @@ public class ObdKeepAliveService extends Service {
         if (pm != null) {
             partialWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OBD2Studio::SessionWakeLock");
             partialWakeLock.setReferenceCounted(false);
+            NativeTraceLogger.debug("service", "service_create", "ObdKeepAliveService creado");
+        } else {
+            NativeTraceLogger.warn("service", "power_manager_missing", "PowerManager no disponible en ObdKeepAliveService");
         }
     }
 
@@ -97,9 +102,18 @@ public class ObdKeepAliveService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
         if (ACTION_STOP.equals(action)) {
+            JSObject stopData = new JSObject();
+            stopData.put("transition", "stop");
+            stopData.put("flags", flags);
+            stopData.put("startId", startId);
+            NativeTraceLogger.info("service", "service_start_command", "ObdKeepAliveService transición: stop", stopData);
             stopSelfAndCleanup();
             return START_NOT_STICKY;
         }
+
+        final String transition = intent == null
+                ? "sticky_restart"
+                : (serviceRunning ? "update" : "start");
 
         synchronized (STATE_LOCK) {
             long intentSeq = intent != null ? intent.getLongExtra(EXTRA_STATE_SEQ, -1L) : -1L;
@@ -123,6 +137,18 @@ public class ObdKeepAliveService extends Service {
 
         int intervalMs = intent != null ? intent.getIntExtra(EXTRA_TICK_INTERVAL_MS, 450) : (currentTickIntervalMs > 0 ? currentTickIntervalMs : 450);
         int clampedInterval = Math.max(200, Math.min(3000, intervalMs));
+
+        JSObject cmdData = new JSObject();
+        cmdData.put("transition", transition);
+        cmdData.put("action", action != null ? action : "null");
+        cmdData.put("flags", flags);
+        cmdData.put("startId", startId);
+        cmdData.put("mode", currentMode);
+        cmdData.put("recording", currentRecording);
+        cmdData.put("sampleCount", currentSampleCount);
+        cmdData.put("intervalMs", clampedInterval);
+        NativeTraceLogger.info("service", "service_start_command", "ObdKeepAliveService transición: " + transition, cmdData);
+
         ensureLocks(currentMode);
         startOrRescheduleTicker(clampedInterval);
 
@@ -134,7 +160,12 @@ public class ObdKeepAliveService extends Service {
                 startForeground(NOTIFICATION_ID, notification);
             }
             serviceRunning = true;
-        } catch (SecurityException | IllegalStateException ignored) {
+        } catch (SecurityException | IllegalStateException ex) {
+            JSObject errData = errorData(ex);
+            errData.put("transition", transition);
+            errData.put("mode", currentMode);
+            NativeTraceLogger.error("service", "start_foreground_failed",
+                    "Error en startForeground: " + ex.getMessage(), errData);
             stopSelfAndCleanup();
             return START_NOT_STICKY;
         }
@@ -163,25 +194,30 @@ public class ObdKeepAliveService extends Service {
         }
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) {
+            NativeTraceLogger.warn("service", "notification_manager_missing", "NotificationManager no disponible al actualizar notificación");
             return false;
         }
         Notification notification = buildNotificationForContext(ctx, modeSnap, recSnap, countSnap);
         try {
             nm.notify(NOTIFICATION_ID, notification);
             return true;
-        } catch (SecurityException ignored) {
+        } catch (SecurityException ex) {
+            NativeTraceLogger.warn("service", "notification_update_failed",
+                    "Error actualizando notificación: " + ex.getMessage(), errorData(ex));
             return false;
         }
     }
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
+        NativeTraceLogger.info("service", "task_removed", "Aplicación removida de recientes; deteniendo servicio");
         stopSelfAndCleanup();
         super.onTaskRemoved(rootIntent);
     }
 
     @Override
     public void onDestroy() {
+        NativeTraceLogger.info("service", "service_destroy", "ObdKeepAliveService onDestroy");
         serviceRunning = false;
         stopTicker();
         releaseLocks();
@@ -210,9 +246,15 @@ public class ObdKeepAliveService extends Service {
     private void ensureLocks(String mode) {
         try {
             if (partialWakeLock != null) {
+                boolean wasHeld = partialWakeLock.isHeld();
                 partialWakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
+                if (!wasHeld) {
+                    NativeTraceLogger.debug("service", "wake_lock_acquired", "Partial WakeLock adquirido");
+                }
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            NativeTraceLogger.warn("service", "wake_lock_acquire_failed",
+                    "Error adquiriendo WakeLock: " + ex.getMessage(), errorData(ex));
         }
 
         boolean needWifiLock = "wifi".equalsIgnoreCase(mode);
@@ -226,12 +268,17 @@ public class ObdKeepAliveService extends Service {
                                 : getLegacyHighPerfWifiLockMode();
                         wifiLock = wm.createWifiLock(lockMode, "OBD2Studio::WifiLock");
                         wifiLock.setReferenceCounted(false);
+                    } else {
+                        NativeTraceLogger.warn("service", "wifi_lock_manager_missing", "WifiManager no disponible para crear WifiLock");
                     }
                 }
                 if (wifiLock != null && !wifiLock.isHeld()) {
                     wifiLock.acquire();
+                    NativeTraceLogger.debug("service", "wifi_lock_acquired", "WifiLock adquirido");
                 }
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                NativeTraceLogger.warn("service", "wifi_lock_acquire_failed",
+                        "Error adquiriendo WifiLock: " + ex.getMessage(), errorData(ex));
             }
         } else {
             releaseWifiLock();
@@ -247,8 +294,11 @@ public class ObdKeepAliveService extends Service {
         try {
             if (wifiLock != null && wifiLock.isHeld()) {
                 wifiLock.release();
+                NativeTraceLogger.debug("service", "wifi_lock_released", "WifiLock liberado");
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            NativeTraceLogger.warn("service", "wifi_lock_release_failed",
+                    "Error liberando WifiLock: " + ex.getMessage(), errorData(ex));
         }
     }
 
@@ -257,9 +307,19 @@ public class ObdKeepAliveService extends Service {
         try {
             if (partialWakeLock != null && partialWakeLock.isHeld()) {
                 partialWakeLock.release();
+                NativeTraceLogger.debug("service", "wake_lock_released", "Partial WakeLock liberado");
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            NativeTraceLogger.warn("service", "wake_lock_release_failed",
+                    "Error liberando WakeLock: " + ex.getMessage(), errorData(ex));
         }
+    }
+
+    private static JSObject errorData(Exception ex) {
+        JSObject data = new JSObject();
+        data.put("exception", ex.getClass().getSimpleName());
+        data.put("error", ex.getMessage() != null ? ex.getMessage() : "");
+        return data;
     }
 
     private void startOrRescheduleTicker(int intervalMs) {
@@ -283,7 +343,9 @@ public class ObdKeepAliveService extends Service {
                 if (listener != null) {
                     try {
                         listener.onKeepAliveTick(tickSeq.incrementAndGet());
-                    } catch (Exception ignored) {
+                    } catch (Exception ex) {
+                        NativeTraceLogger.error("service", "ticker_listener_error",
+                                "Error en keepAliveTick listener: " + ex.getMessage(), errorData(ex));
                     }
                 }
             }, intervalMs, intervalMs, TimeUnit.MILLISECONDS);
