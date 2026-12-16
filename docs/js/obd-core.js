@@ -973,6 +973,161 @@
     };
   }
 
+  function _inferDbcCategory(name, unit) {
+    const text = `${name || ""} ${unit || ""}`.toLowerCase();
+    const u = String(unit || "").trim();
+    if (text.includes("rpm") || text.includes("engine") || text.includes("torque")) return "engine";
+    if (text.includes("temp") || text.includes("coolant") || ["C", "°C", "degC", "F"].includes(u)) return "thermal";
+    if (text.includes("volt") || text.includes("amp") || text.includes("batt") || text.includes("soc") || ["V", "A", "mV"].includes(u)) return "electrical";
+    if (text.includes("press") || text.includes("boost") || text.includes("map") || text.includes("kpa") || text.includes("bar")) return "air_fuel";
+    if (text.includes("speed") || text.includes("km/h") || text.includes("mph") || text.includes("wheel")) return "vehicle";
+    return "can_dbc";
+  }
+
+  function _formatDbcCanId(rawIdNum) {
+    const extended = (rawIdNum & 0x80000000) !== 0;
+    const canIdInt = rawIdNum & 0x1FFFFFFF;
+    const canIdHex = (extended || canIdInt > 0x7FF)
+      ? canIdInt.toString(16).toUpperCase().padStart(8, "0")
+      : canIdInt.toString(16).toUpperCase().padStart(3, "0");
+    return { canIdHex, canIdInt, extended };
+  }
+
+  function parseDbc(dbcText, opts = {}) {
+    if (typeof dbcText !== "string" || !dbcText.trim()) {
+      throw new Error("El archivo/texto DBC está vacío.");
+    }
+    const moduleCode = String(opts.moduleCode || opts.module_code || "CAN_MON").trim().toUpperCase() || "CAN_MON";
+    const boRe = /^\s*BO_\s+(\d+)\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(\d+)\s+([A-Za-z0-9_]+)/;
+    const sgRe = /^\s*SG_\s+([A-Za-z0-9_]+)(?:\s+(M|m\d+))?\s*:\s*(\d+)\|(\d+)@([01])([+-])\s*\(\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*\)\s*\[\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*\|\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*\]\s*"([^"]*)"/;
+    const valBlockRe = /VAL_\s+(\d+)\s+([A-Za-z0-9_]+)\s+((?:-?\d+\s+"[^"]*"\s*)+)\s*;/g;
+    const valPairRe = /(-?\d+)\s+"([^"]*)"/g;
+    const cmSgRe = /CM_\s+SG_\s+(\d+)\s+([A-Za-z0-9_]+)\s+"((?:[^"\\]|\\.)*)"\s*;/gs;
+
+    const messages = [];
+    const signals = [];
+    const warnings = [];
+    const lookup = new Map();
+    let currentMsg = null;
+
+    for (const line of dbcText.split(/\r?\n/)) {
+      const boM = line.match(boRe);
+      if (boM) {
+        const rawId = Number(boM[1]);
+        const msgName = boM[2];
+        const dlc = Number(boM[3]);
+        const txNode = boM[4];
+        if (msgName === "VECTOR__INDEPENDENT_SIG_MSG" || rawId === 0xC0000000) {
+          currentMsg = null;
+          warnings.push(`Mensaje auxiliar omitido: ${msgName}`);
+          continue;
+        }
+        const { canIdHex, canIdInt, extended } = _formatDbcCanId(rawId);
+        currentMsg = {
+          raw_id: rawId,
+          can_id: canIdHex,
+          can_id_int: canIdInt,
+          extended,
+          name: msgName,
+          dlc,
+          transmitter: txNode,
+        };
+        messages.push(currentMsg);
+        continue;
+      }
+
+      const sgM = line.match(sgRe);
+      if (sgM) {
+        if (!currentMsg) continue;
+        const sigName = sgM[1];
+        const mux = sgM[2];
+        const startBit = Number(sgM[3]);
+        const bitLen = Math.max(1, Number(sgM[4]));
+        const byteOrder = sgM[5];
+        const signChar = sgM[6];
+        const factor = Number(sgM[7]);
+        const offset = Number(sgM[8]);
+        let minVal = Number(sgM[9]);
+        let maxVal = Number(sgM[10]);
+        const unit = sgM[11].trim();
+
+        if (mux) {
+          warnings.push(`Señal ${sigName} (${currentMsg.can_id}) usa multiplexor '${mux}'; importada con layout directo.`);
+        }
+        const endian = byteOrder === "0" ? "big" : "little";
+        const bix = byteOrder === "0"
+          ? Math.floor(startBit / 8) * 8 + (7 - (startBit % 8))
+          : startBit;
+
+        if (minVal === 0 && maxVal === 0) maxVal = 100;
+        const dlcCap = currentMsg.dlc > 0 ? currentMsg.dlc : 8;
+        const minBytes = Math.max(1, Math.min(dlcCap, Math.ceil((bix + bitLen) / 8)));
+        const cleanKey = sigName.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "SIG";
+        const signalKey = `CAN_${currentMsg.can_id}_${cleanKey}`;
+
+        const sigObj = {
+          signal_key: signalKey,
+          module_code: moduleCode,
+          command: `CAN:${currentMsg.can_id}`,
+          response_prefix: currentMsg.can_id,
+          name: sigName,
+          short_name: sigName.slice(0, 18),
+          unit,
+          category: _inferDbcCategory(sigName, unit),
+          min_val: minVal,
+          max_val: maxVal,
+          description: `DBC ${currentMsg.name} (0x${currentMsg.can_id})`,
+          bix,
+          bit_len: bitLen,
+          endian,
+          signed: signChar === "-" ? 1 : 0,
+          mul: factor,
+          div: 1.0,
+          add_offset: offset,
+          round_digits: null,
+          min_bytes: minBytes,
+          enum_map: null,
+          validation_status: "community",
+          access_mode: "read_only",
+          source: "dbc",
+        };
+        signals.push(sigObj);
+        lookup.set(`${currentMsg.raw_id}|${sigName}`, sigObj);
+        continue;
+      }
+
+      if (currentMsg && !line.trim()) {
+        currentMsg = null;
+      }
+    }
+
+    for (const vm of dbcText.matchAll(valBlockRe)) {
+      const target = lookup.get(`${Number(vm[1])}|${vm[2]}`);
+      if (!target) continue;
+      const enumMap = {};
+      for (const pm of vm[3].matchAll(valPairRe)) {
+        enumMap[String(Number(pm[1]))] = pm[2];
+      }
+      if (Object.keys(enumMap).length) target.enum_map = enumMap;
+    }
+
+    for (const cm of dbcText.matchAll(cmSgRe)) {
+      const target = lookup.get(`${Number(cm[1])}|${cm[2]}`);
+      if (!target) continue;
+      const desc = cm[3].replace(/\\"/g, '"').trim();
+      if (desc) target.description = desc;
+    }
+
+    return {
+      ok: true,
+      messages_parsed: messages.length,
+      signals_parsed: signals.length,
+      messages,
+      signals,
+      warnings,
+    };
+  }
+
   function extractResponsePayload(rawText, expectedPrefixHex = null) {
     const parsed = parseElmFrames(rawText);
     let prefixBytes = [];
@@ -2908,6 +3063,65 @@
       return { ok: true, signal: nextSig, vehicle: v };
     },
 
+    async importDbcSignals(slug, dbcText, opts = {}) {
+      const targetSlug = String(slug || this.activeSlug || "").trim();
+      if (!targetSlug) return { ok: false, error: "Debe especificar un vehicle_slug." };
+      let parsed;
+      try {
+        parsed = parseDbc(dbcText, opts);
+      } catch (e) {
+        return { ok: false, error: e?.message || String(e) };
+      }
+
+      if (this.backendAvailable) {
+        try {
+          const res = await this._apiRequest(
+            `/api/vehicles/${encodeURIComponent(targetSlug)}/import-dbc`,
+            "POST",
+            {
+              dbc_text: dbcText,
+              module_code: opts.moduleCode || opts.module_code || "CAN_MON",
+              base_slug: opts.baseSlug || null,
+              vehicle_name: opts.vehicleName || null,
+            }
+          );
+          if (!res.ok) {
+            return { ok: false, error: res.data?.error || "Error importando archivo DBC." };
+          }
+          await this.refreshVehicle(targetSlug);
+          return { ...res.data, ok: true, vehicle: this.getVehicle(targetSlug) };
+        } catch (e) {
+          return { ok: false, error: `Error de red importando DBC: ${e.message}` };
+        }
+      }
+
+      const v = this.getVehicle(targetSlug);
+      if (!v) return { ok: false, error: `Perfil '${targetSlug}' no encontrado.` };
+      const modCode = String(opts.moduleCode || opts.module_code || "CAN_MON").trim().toUpperCase() || "CAN_MON";
+      if (parsed.signals.length && typeof this.upsertModule === "function") {
+        await this.upsertModule(targetSlug, {
+          code: modCode,
+          name: "Monitor Pasivo CAN (DBC)",
+          tx_id: "7DF",
+          rx_id: "",
+          protocol: "can_passive",
+          discovery_status: "community",
+        });
+      }
+      for (const sig of parsed.signals) {
+        this._upsertOfflineSignal(targetSlug, sig.signal_key, sig);
+      }
+      return {
+        ok: true,
+        vehicle_slug: targetSlug,
+        messages_parsed: parsed.messages_parsed,
+        signals_imported: parsed.signals.length,
+        signals: parsed.signals,
+        warnings: parsed.warnings,
+        vehicle: this.getVehicle(targetSlug),
+      };
+    },
+
     async deleteSignal(slug, signalRef) {
       const refStr = String(signalRef || "").trim();
       if (!refStr) return { ok: false, error: "Identificador de señal inválido." };
@@ -4052,6 +4266,7 @@
     parseSlcanFrame,
     encodeSlcanFrame,
     parseElmMonitorLine,
+    parseDbc,
     ISO14229_IDENT_DIDS,
     resolveDpfConfig,
     DpfRegenMonitor,

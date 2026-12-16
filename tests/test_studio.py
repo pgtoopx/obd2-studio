@@ -3748,5 +3748,87 @@ class TestSlcanAndPassiveMonitor(unittest.TestCase):
             self.assertTrue(any(s.startswith("C") for s in fake_sock.sent[1:]))
 
 
+class TestDbcImporterAndReDecoder(unittest.TestCase):
+    SAMPLE_DBC = '''VERSION ""
+NS_ :
+BS_:
+BU_: ECM TCM
+
+BO_ 207 ENGINE_DATA: 8 ECM
+ SG_ EngineRPM : 7|16@0+ (0.25,0) [0|8000] "rpm" Vector__XXX
+ SG_ OilTemp : 16|8@1- (1,-40) [-40|215] "C" Vector__XXX
+ SG_ GearState : 31|4@0+ (1,0) [0|15] "" Vector__XXX
+
+BO_ 2566844926 J1939_EEC1: 8 ECM
+ SG_ EngSpeed29 : 24|16@1+ (0.125,0) [0|8031.875] "rpm" Vector__XXX
+
+CM_ SG_ 207 EngineRPM "Engine rotational speed from CAN bus";
+VAL_ 207 GearState 0 "Park" 3 "Drive" 4 "Reverse" ;
+'''
+
+    def test_dbc_parser_importer_and_http_endpoint(self):
+        from dbc_importer import import_dbc_signalset, parse_dbc
+        from protocol_engine import decode_signal
+        from server import StudioHandler
+
+        parsed = parse_dbc(self.SAMPLE_DBC)
+        self.assertTrue(parsed["ok"])
+        self.assertEqual(parsed["messages_parsed"], 2)
+        by_key = {s["signal_key"]: s for s in parsed["signals"]}
+        self.assertIn("CAN_0CF_ENGINERPM", by_key)
+        self.assertIn("CAN_0CF_OILTEMP", by_key)
+        self.assertIn("CAN_0CF_GEARSTATE", by_key)
+        self.assertIn("CAN_18FEF1FE_ENGSPEED29", by_key)
+
+        rpm_sig = by_key["CAN_0CF_ENGINERPM"]
+        self.assertEqual(rpm_sig["command"], "CAN:0CF")
+        self.assertEqual(rpm_sig["bix"], 0)
+        self.assertEqual(rpm_sig["bit_len"], 16)
+        self.assertEqual(rpm_sig["endian"], "big")
+        self.assertEqual(rpm_sig["mul"], 0.25)
+        self.assertEqual(rpm_sig["description"], "Engine rotational speed from CAN bus")
+
+        gear_sig = by_key["CAN_0CF_GEARSTATE"]
+        self.assertEqual(gear_sig["bix"], 24)
+        self.assertEqual(gear_sig["bit_len"], 4)
+        self.assertEqual(gear_sig["enum_map"], {"0": "Park", "3": "Drive", "4": "Reverse"})
+
+        # Frame bytes: RPM 0x1770 = 6000 -> *0.25 = 1500 rpm; OilTemp byte[2]=0xEC (-20 signed) - 40 = -60C; GearState upper nibble byte[3]=0x35 -> 3 -> "Drive"
+        frame_bytes = [0x17, 0x70, 0xEC, 0x35, 0x00, 0x00, 0x00, 0x00]
+        self.assertEqual(decode_signal(rpm_sig, frame_bytes), 1500)
+        self.assertEqual(decode_signal(by_key["CAN_0CF_OILTEMP"], frame_bytes), -60)
+        self.assertEqual(decode_signal(gear_sig, frame_bytes), "Drive")
+
+        with tempfile.TemporaryDirectory() as td:
+            db = StudioDB(os.path.join(td, "studio.db"))
+            cat_path = os.path.join(td, "catalog.json")
+            res = import_dbc_signalset(db, "generic_obd2", self.SAMPLE_DBC)
+            self.assertGreaterEqual(res["signals_imported"], 4)
+
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+            srv.studio_db = db
+            srv.studio_bridge = OBDBridge(db=db)
+            srv.catalog_path = cat_path
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            try:
+                code, out = _http_json(
+                    f"{base}/api/vehicles/generic_obd2/import-dbc",
+                    method="POST",
+                    payload={"dbc_text": self.SAMPLE_DBC},
+                )
+                self.assertEqual(code, 201)
+                self.assertTrue(out["ok"])
+                self.assertEqual(out["signals_imported"], 4)
+                _, sigs_resp = _http_json(f"{base}/api/vehicles/generic_obd2/signals")
+                keys = {s["signal_key"] for s in sigs_resp["signals"]}
+                self.assertIn("CAN_0CF_ENGINERPM", keys)
+                self.assertIn("CAN_18FEF1FE_ENGSPEED29", keys)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

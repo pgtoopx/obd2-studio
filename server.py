@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 
 from db import DEFAULT_CATALOG_PATH, DEFAULT_CUSTOM_VIEWS, get_db
+from dbc_importer import import_dbc_signalset
 from mcp_server import (
     OBDMcpServer,
     SUPPORTED_PROTOCOL_VERSIONS,
@@ -1186,6 +1187,24 @@ class StudioHandler(SimpleHTTPRequestHandler):
                         signalset,
                         base_slug=body.get("base_slug"),
                         vehicle_name=body.get("vehicle_name"),
+                    )
+                    self._refresh_catalog()
+                    return self._send_json({"ok": True, **res}, 201)
+                except Exception as e:
+                    return self._send_json({"ok": False, "error": str(e)}, 400)
+
+            if sub == "import-dbc":
+                dbc_text = body.get("dbc_text")
+                if dbc_text is None:
+                    dbc_text = body.get("content", body.get("dbc"))
+                try:
+                    res = import_dbc_signalset(
+                        self._db,
+                        slug,
+                        dbc_text,
+                        base_slug=body.get("base_slug"),
+                        vehicle_name=body.get("vehicle_name"),
+                        module_code=body.get("module_code", "CAN_MON"),
                     )
                     self._refresh_catalog()
                     return self._send_json({"ok": True, **res}, 201)

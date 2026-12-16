@@ -18,6 +18,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from db import DEFAULT_CATALOG_PATH, DEFAULT_CUSTOM_VIEWS, get_db
+from dbc_importer import import_dbc_signalset
 from obd_bridge import (
     OBDBridge,
     connect_wifi_ssid,
@@ -750,6 +751,24 @@ class OBDMcpServer:
         self._refresh_catalog()
         return {"ok": True, **res}
 
+    def _t_import_dbc(self, args):
+        slug = str(args.get("vehicle_slug") or "").strip()
+        if not slug or not self._db.get_vehicle(slug):
+            raise LookupError(f"Vehicle '{slug}' not found")
+        dbc_text = args.get("dbc_text")
+        if not isinstance(dbc_text, str) or not dbc_text.strip():
+            raise ValueError("'dbc_text' is required")
+        res = import_dbc_signalset(
+            self._db,
+            slug,
+            dbc_text,
+            base_slug=args.get("base_slug"),
+            vehicle_name=args.get("vehicle_name"),
+            module_code=args.get("module_code", "CAN_MON"),
+        )
+        self._refresh_catalog()
+        return {"ok": True, **res}
+
     def _t_autofill_vin(self, args):
         vin = str(args.get("vin") or "").strip()
         res = autofill_vehicle_from_vin(vin, catalog=self._reference_catalog)
@@ -1338,6 +1357,23 @@ _TOOL_SPECS = [
             "required": ["vehicle_slug", "signalset"],
         },
         "handler": OBDMcpServer._t_import_obdb_signalset,
+    },
+    {
+        "name": "import_dbc",
+        "description": "Parse a Vector .dbc file/text and import passive CAN bus signals into a vehicle profile.",
+        "annotations": _ro_ann(read_only=False, idempotent=False),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "vehicle_slug": {"type": "string"},
+                "dbc_text": {"type": "string"},
+                "module_code": {"type": "string", "default": "CAN_MON"},
+                "base_slug": {"type": "string"},
+                "vehicle_name": {"type": "string"},
+            },
+            "required": ["vehicle_slug", "dbc_text"],
+        },
+        "handler": OBDMcpServer._t_import_dbc,
     },
     {
         "name": "autofill_vin",

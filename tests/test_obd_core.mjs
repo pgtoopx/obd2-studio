@@ -1936,6 +1936,59 @@ test("Etapa 2: OBDStorage incremental raw_chunks >2000 rows, SLCANTransport, and
   assert.equal(createdStores.get("recordings").rows.length, 1);
 });
 
+test("Etapa 3: OBDCore.parseDbc parity (Intel/Motorola/VAL_/CM_/29-bit) and ProfileStore.importDbcSignals", async () => {
+  const sampleDbc = `VERSION ""
+BO_ 207 ENGINE_DATA: 8 ECM
+ SG_ EngineRPM : 7|16@0+ (0.25,0) [0|8000] "rpm" Vector__XXX
+ SG_ OilTemp : 16|8@1- (1,-40) [-40|215] "C" Vector__XXX
+ SG_ GearState : 31|4@0+ (1,0) [0|15] "" Vector__XXX
+
+BO_ 2566844926 J1939_EEC1: 8 ECM
+ SG_ EngSpeed29 : 24|16@1+ (0.125,0) [0|8031.875] "rpm" Vector__XXX
+
+CM_ SG_ 207 EngineRPM "Engine rotational speed from CAN bus";
+VAL_ 207 GearState 0 "Park" 3 "Drive" 4 "Reverse" ;
+`;
+
+  assert.equal(typeof OBDCore.parseDbc, "function");
+  const parsed = OBDCore.parseDbc(sampleDbc);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.messages_parsed, 2);
+  const byKey = Object.fromEntries(parsed.signals.map((s) => [s.signal_key, s]));
+  assert.equal(byKey.CAN_0CF_ENGINERPM.command, "CAN:0CF");
+  assert.equal(byKey.CAN_0CF_ENGINERPM.bix, 0);
+  assert.equal(byKey.CAN_0CF_ENGINERPM.endian, "big");
+  assert.equal(byKey.CAN_0CF_ENGINERPM.description, "Engine rotational speed from CAN bus");
+  assert.equal(byKey.CAN_0CF_OILTEMP.endian, "little");
+  assert.equal(byKey.CAN_0CF_OILTEMP.signed, 1);
+  assert.equal(byKey.CAN_0CF_GEARSTATE.bix, 24);
+  assert.deepEqual(JSON.parse(JSON.stringify(byKey.CAN_0CF_GEARSTATE.enum_map)), { 0: "Park", 3: "Drive", 4: "Reverse" });
+  assert.ok(byKey.CAN_18FEF1FE_ENGSPEED29);
+
+  const bytes = [0x17, 0x70, 0xEC, 0x35, 0x00, 0x00, 0x00, 0x00];
+  assert.equal(OBDCore.decodeSignal(byKey.CAN_0CF_ENGINERPM, bytes), 1500);
+  assert.equal(OBDCore.decodeSignal(byKey.CAN_0CF_OILTEMP, bytes), -60);
+  assert.equal(OBDCore.decodeSignal(byKey.CAN_0CF_GEARSTATE, bytes), "Drive");
+
+  // Offline ProfileStore.importDbcSignals on fresh sandbox
+  const obd = loadOBDCore();
+  obd.ProfileStore.backendAvailable = false;
+  obd.ProfileStore.vehicles = {
+    generic_obd2: {
+      slug: "generic_obd2",
+      name: "Universal OBD-II",
+      modules: [],
+      signals: [],
+    },
+  };
+  obd.ProfileStore.activeSlug = "generic_obd2";
+  const imp = await obd.ProfileStore.importDbcSignals("generic_obd2", sampleDbc);
+  assert.equal(imp.ok, true);
+  assert.equal(imp.signals_imported, 4);
+  const sigs = obd.ProfileStore.getSignals("generic_obd2");
+  assert.ok(sigs.some((s) => s.signal_key === "CAN_0CF_ENGINERPM"));
+});
+
 
 
 

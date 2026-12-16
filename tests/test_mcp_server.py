@@ -285,6 +285,27 @@ class TestMcpServer(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_mcp_import_dbc_tool(self):
+        dbc = (
+            'BO_ 384 TCM_STATUS: 8 TCM\n'
+            ' SG_ TransTemp : 7|8@0+ (1,-40) [-40|215] "C" Vector__XXX\n'
+        )
+        _, res = self._call_tool("import_dbc", {
+            "vehicle_slug": "generic_obd2",
+            "dbc_text": dbc,
+        })
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["signals_imported"], 1)
+        _, listed = self._call_tool("manage_vehicle_item", {
+            "vehicle_slug": "generic_obd2",
+            "kind": "signal",
+            "action": "update",
+            "item_key": "CAN_180_TRANSTEMP",
+            "data": {"unit": "degC"},
+        })
+        self.assertTrue(listed["ok"])
+        self.assertEqual(listed["signal"]["command"], "CAN:180")
+
 
 if __name__ == "__main__":
     unittest.main()
