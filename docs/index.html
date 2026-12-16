@@ -954,10 +954,12 @@
               <p id="rawBusSessionMeta" class="text-xs text-slate-400 font-mono">Carga el buffer local o selecciona una sesión en Nube / SQLite.</p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+              <button onclick="reprocessCurrentRawBufferUI()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30">🔬 Reprocesar Buffer</button>
               <button onclick="exportRawBusJsonl()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-slate-950">⬇️ Descargar Raw</button>
               <button onclick="exportRawBusCsv()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950">⬇️ Descargar Procesado</button>
             </div>
           </div>
+          <div id="reprocessSummaryBox" class="hidden p-3 rounded-xl bg-slate-950/85 border border-purple-500/30 text-xs space-y-2"></div>
           <div class="p-3 rounded-xl bg-slate-950/75 border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
             <div class="flex flex-wrap items-center gap-2">
               <span id="monitorStatusBadge" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700">Monitor: Inactivo</span>
@@ -1081,6 +1083,9 @@
             <div class="flex flex-wrap items-center gap-2">
               <button onclick="openSignalModal()" class="min-h-[36px] sm:min-h-0 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition">
                 + Nueva Señal
+              </button>
+              <button onclick="openDbcImportModal()" class="min-h-[36px] sm:min-h-0 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/40 transition">
+                📥 Importar .DBC
               </button>
               <button onclick="scanAllSensors()" id="btnScanAll" class="min-h-[36px] sm:min-h-0 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition">
                 ⚡ Barrido Completo
@@ -1693,6 +1698,35 @@
       <div class="px-5 py-3.5 border-t border-slate-800 flex justify-end gap-2">
         <button onclick="closeSignalModal()" class="min-h-[40px] px-4 py-2 rounded-xl text-xs bg-slate-800 text-slate-200">Cancelar</button>
         <button onclick="saveSignalFromModal()" class="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500 text-slate-950">Guardar Señal</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL IMPORTADOR .DBC VECTOR CAN -->
+  <div id="dbcImportModal" class="hidden fixed inset-0 z-[52] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="dbcModalTitle">
+    <div class="fixed inset-0" onclick="closeDbcImportModal()" aria-hidden="true"></div>
+    <div class="relative bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl z-10">
+      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
+        <h3 id="dbcModalTitle" class="text-base font-bold text-white">📥 Importar Definiciones CAN (.DBC)</h3>
+        <button type="button" onclick="closeDbcImportModal()" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+      <div class="p-5 overflow-y-auto space-y-4 text-xs">
+        <p class="text-slate-300">Carga un archivo Vector <code class="text-sky-300">.dbc</code> o pega definiciones <code class="text-sky-300">BO_ / SG_ / VAL_</code>. Las señales se vinculan por ID CAN para decodificación pasiva (SLCAN / STM / ATMA) y reprocesamiento offline.</p>
+        <div class="flex flex-wrap items-center gap-2">
+          <input id="inpDbcFile" type="file" accept=".dbc,.txt" onchange="loadDbcFileToModal(event)" class="text-xs text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-sky-500/20 file:text-sky-300 hover:file:bg-sky-500/30" />
+          <button type="button" onclick="previewDbcImport()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">👁️ Previsualizar</button>
+        </div>
+        <div>
+          <label for="inpDbcText" class="block text-slate-300 mb-1 font-semibold">Contenido .DBC</label>
+          <textarea id="inpDbcText" rows="8" placeholder="BO_ 207 ENGINE_DATA: 8 ECM&#10; SG_ EngineRPM : 7|16@0+ (0.25,0) [0|8000] &quot;rpm&quot; Vector__XXX" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100 focus:border-sky-500 focus:outline-none"></textarea>
+        </div>
+        <div id="dbcPreviewBox" class="hidden p-3 rounded-xl bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300 space-y-1"></div>
+      </div>
+      <div class="px-5 py-3.5 border-t border-slate-800 flex justify-end gap-2">
+        <button type="button" onclick="closeDbcImportModal()" class="min-h-[40px] px-4 py-2 rounded-xl text-xs bg-slate-800 text-slate-200">Cancelar</button>
+        <button type="button" onclick="importDbcFromModal()" class="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-purple-500 hover:bg-purple-400 text-slate-950">Importar Señales</button>
       </div>
     </div>
   </div>

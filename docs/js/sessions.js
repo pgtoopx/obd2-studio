@@ -67,6 +67,9 @@ async function refreshSqliteSessions() {
           <button onclick="inspectSqliteSession(${s.id})" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">
             🔍 Inspeccionar Bus
           </button>
+          <button onclick="redecodeSqliteSession(${s.id}, this)" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30">
+            🔄 Re-decodificar
+          </button>
           <button onclick="inspectSqliteAppLogs(${s.id})" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30">
             📋 App Log
           </button>
@@ -948,6 +951,7 @@ async function refreshStoredRecordingsList() {
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
           <button onclick="viewStoredRecording('${escapeHtml(rec.id)}')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">👁️ Ver gráfica</button>
+          <button onclick="reprocessStoredRecording('${escapeHtml(rec.id)}', this)" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30">🔄 Reprocesar</button>
           <button onclick="downloadStoredCsv('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">⬇️ Descargar procesado</button>
           <button onclick="downloadStoredRaw('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">⬇️ Descargar raw</button>
           <button onclick="inspectStoredAppLogs('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30">📋 App Log</button>
@@ -1319,6 +1323,107 @@ async function stopPassiveBusMonitorUI(quiet = false) {
   if (!quiet) {
     renderRawBusInspector("Monitor Pasivo CAN (Detenido)", `${currentRawBusRows.length} tramas capturadas en buffer`);
     showConnAlert("Monitor pasivo detenido.", "info");
+  }
+}
+
+function _renderReprocessSummary(title, summary, signals = {}, passiveCan = {}) {
+  const box = document.getElementById("reprocessSummaryBox");
+  if (!box) return;
+  const sigEntries = Object.values(signals || {});
+  const passiveEntries = Object.values(passiveCan || {});
+  const sigHtml = sigEntries.slice(0, 12).map((s) =>
+    `<span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[11px] text-emerald-300">${escapeHtml(s.signal_key)}: ${escapeHtml(s.last)} ${escapeHtml(s.unit || "")} (${s.count})</span>`
+  ).join(" ");
+  const passiveHtml = passiveEntries.slice(0, 10).map((p) =>
+    `<span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[11px] text-sky-300">${escapeHtml(p.can_id)} (${p.count})</span>`
+  ).join(" ");
+  box.innerHTML = `
+    <div class="flex items-center justify-between gap-2">
+      <strong class="text-purple-200">${escapeHtml(title)}</strong>
+      <span class="font-mono text-slate-400">${summary?.total_entries || 0} tramas • ${summary?.total_samples_decoded || 0} muestras • ${summary?.decoded_signal_count || 0} señales</span>
+    </div>
+    ${sigHtml ? `<div class="flex flex-wrap gap-1.5">${sigHtml}</div>` : `<div class="text-slate-400">Sin señales conocidas decodificadas; importa un archivo .DBC o verifica el perfil del vehículo.</div>`}
+    ${passiveHtml ? `<div class="text-[11px] text-slate-400">IDs CAN pasivos detectados: ${passiveHtml}</div>` : ""}
+  `;
+  box.classList.remove("hidden");
+}
+
+function reprocessCurrentRawBufferUI() {
+  const source = currentRawBusRows.length ? currentRawBusRows : (OBDTransports?.rawBusBuffer?.list?.() || []);
+  if (!source.length) {
+    return showConnAlert("No hay tramas cargadas en el buffer del inspector para reprocesar.", "info");
+  }
+  const res = OBDCore.reprocessRawEntries(source, {
+    vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+  });
+  _renderReprocessSummary("Reprocesamiento Offline (Buffer Local)", res.summary, res.signals, res.passive_can);
+  showConnAlert(`Reprocesadas ${res.summary.total_entries} tramas: ${res.summary.decoded_signal_count} señales decodificadas.`, "success");
+}
+
+async function reprocessStoredRecording(id, btnEl = null) {
+  const rec = await OBDStorage.getRecording(id);
+  const rawRows = await _getFullRawRowsForRecording(rec);
+  if (!rawRows.length) {
+    return showConnAlert("Esta grabación no tiene tramas raw para reprocesar.", "info");
+  }
+  const prevText = btnEl ? btnEl.innerText : null;
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerText = "⏳ Reprocesando...";
+  }
+  try {
+    const res = OBDCore.reprocessRawEntries(rawRows, {
+      vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+    });
+    if (res.rows?.length) {
+      rec.rows = res.rows;
+      await OBDStorage.saveRecording(rec);
+    }
+    _renderReprocessSummary(`Reprocesamiento Grabación ${id}`, res.summary, res.signals, res.passive_can);
+    await refreshStoredRecordingsList();
+    if (res.rows?.length && typeof viewStoredRecording === "function") {
+      await viewStoredRecording(id);
+    }
+    showConnAlert(`Grabación reprocesada: ${res.summary.decoded_signal_count} señales y ${res.summary.total_samples_decoded} muestras.`, "success");
+  } catch (err) {
+    showConnAlert(`Error reprocesando grabación: ${err?.message || err}`, "error");
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.innerText = prevText;
+    }
+  }
+}
+
+async function redecodeSqliteSession(sessionId, btnEl = null) {
+  const prevText = btnEl ? btnEl.innerText : null;
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerText = "⏳ Re-decodificando...";
+  }
+  try {
+    const res = await apiFetchJson(`/api/sessions/${sessionId}/analyze`, {
+      method: "POST",
+      body: JSON.stringify({
+        vehicle_slug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+        persist_decode: true,
+        force_redecode: true,
+      }),
+    });
+    if (!res.ok || !res.data?.ok) {
+      return showConnAlert(res.data?.error || "Error re-decodificando sesión SQLite.", "error");
+    }
+    const report = res.data;
+    _renderReprocessSummary(`Sesión SQLite #${sessionId} Re-decodificada`, report.summary, report.signals, report.passive_can);
+    await refreshSqliteSessions();
+    showConnAlert(`Sesión #${sessionId} reprocesada: ${report.persisted_samples || 0} muestras guardadas.`, "success");
+  } catch (err) {
+    showConnAlert(`Error re-decodificando sesión: ${err?.message || err}`, "error");
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.innerText = prevText;
+    }
   }
 }
 

@@ -308,6 +308,76 @@ async function deleteSignalProfile(signalRef) {
   showConnAlert(`Señal ${removedKey} eliminada.`, "success");
 }
 
+function openDbcImportModal() {
+  const modal = document.getElementById("dbcImportModal");
+  if (!modal) return;
+  const preview = document.getElementById("dbcPreviewBox");
+  if (preview) {
+    preview.classList.add("hidden");
+    preview.innerHTML = "";
+  }
+  modal.classList.remove("hidden");
+}
+
+function closeDbcImportModal() {
+  document.getElementById("dbcImportModal")?.classList.add("hidden");
+}
+
+async function loadDbcFileToModal(ev) {
+  const file = ev?.target?.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const area = document.getElementById("inpDbcText");
+    if (area) area.value = text;
+    previewDbcImport();
+  } catch (err) {
+    showConnAlert(`Error leyendo archivo DBC: ${err?.message || err}`, "error");
+  } finally {
+    if (ev?.target) ev.target.value = "";
+  }
+}
+
+function previewDbcImport() {
+  const text = document.getElementById("inpDbcText")?.value || "";
+  const box = document.getElementById("dbcPreviewBox");
+  if (!box) return;
+  if (!text.trim()) {
+    box.classList.add("hidden");
+    return;
+  }
+  try {
+    const parsed = OBDCore.parseDbc(text);
+    const sigSample = parsed.signals.slice(0, 8).map((s) =>
+      `<div>• <span class="text-sky-300">${escapeHtml(s.signal_key)}</span> <span class="text-slate-400">(${escapeHtml(s.command)}, ${s.endian}, bix=${s.bix}, len=${s.bit_len}, mul=${s.mul})</span> ${escapeHtml(s.unit || "")}</div>`
+    ).join("");
+    box.innerHTML = `
+      <div class="font-bold text-emerald-300">Mensajes CAN: ${parsed.messages_parsed} • Señales detectadas: ${parsed.signals_parsed}</div>
+      ${sigSample}
+      ${parsed.signals.length > 8 ? `<div class="text-slate-400">...y ${parsed.signals.length - 8} señales más.</div>` : ""}
+    `;
+    box.classList.remove("hidden");
+  } catch (err) {
+    box.innerHTML = `<div class="text-red-300">${escapeHtml(err?.message || String(err))}</div>`;
+    box.classList.remove("hidden");
+  }
+}
+
+async function importDbcFromModal() {
+  const text = document.getElementById("inpDbcText")?.value || "";
+  if (!text.trim()) {
+    return showConnAlert("Pega el contenido o carga un archivo .dbc primero.", "warn");
+  }
+  const slug = OBDCore.ProfileStore.getActiveVehicleSlug();
+  const res = await OBDCore.ProfileStore.importDbcSignals(slug, text);
+  if (!res?.ok) {
+    return showConnAlert(res?.error || "No se pudo importar el DBC.", "error");
+  }
+  closeDbcImportModal();
+  refreshSignalDependentsUI();
+  showConnAlert(`Importadas ${res.signals_imported} señales DBC (${res.messages_parsed} mensajes CAN) en ${slug}.`, "success");
+}
+
 function renderCategoryPills() {
   const cats = OBDCore.ProfileStore.categories || OBDCore.CATEGORIES;
   const pills = [{ id: "all", name: "Todas", icon: "📋" }, ...cats, { id: "identification", name: "Identificación", icon: "🪪" }];
