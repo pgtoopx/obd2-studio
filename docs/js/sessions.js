@@ -1274,8 +1274,10 @@ async function startPassiveBusMonitorUI() {
     _monitorStatusPollTimer = setInterval(async () => {
       try {
         const st = await activeTransport.getBusMonitorStatus();
-        if (st && typeof st.count === "number") {
-          _updateMonitorUiState(Boolean(st.active), st.count);
+        const remoteCount = typeof st?.total_count === "number" ? st.total_count : st?.count;
+        if (st && typeof remoteCount === "number") {
+          monUiCount = Math.max(monUiCount, remoteCount);
+          _updateMonitorUiState(Boolean(st.active), monUiCount);
         }
       } catch {}
     }, 750);
@@ -1302,7 +1304,13 @@ async function stopPassiveBusMonitorUI(quiet = false) {
       res = await activeTransport.stopBusMonitor();
     } catch {}
   }
-  const finalCount = res?.status?.count ?? activeTransport?.getBusMonitorStatus?.()?.count ?? null;
+  let finalCount = res?.total_count ?? res?.count ?? res?.status?.count ?? null;
+  if (finalCount === null && activeTransport && typeof activeTransport.getBusMonitorStatus === "function" && transportType !== "wifi") {
+    try {
+      const st = await Promise.resolve(activeTransport.getBusMonitorStatus());
+      finalCount = st?.total_count ?? st?.count ?? null;
+    } catch {}
+  }
   _updateMonitorUiState(false, finalCount);
   if (!quiet && _monitorWasPolling && activeTransport && transportType !== "disconnected" && typeof startPolling === "function") {
     startPolling();

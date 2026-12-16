@@ -340,9 +340,12 @@ class OBDBridge:
         self._slcan_cp = "18"
         self._slcan_can_baud = 500
         self._monitor_lock = threading.RLock()
+        self._monitor_lifecycle_lock = threading.RLock()
         self._monitor_stop_event = threading.Event()
         self._monitor_thread = None
         self._monitor_active = False
+        self._disconnecting = False
+        self._poller_paused = False
         self._monitor_mode = None
         self._monitor_frames = deque(maxlen=2000)
         self._monitor_total_count = 0
@@ -426,6 +429,8 @@ class OBDBridge:
             return True, f"Vehículo activo cambiado a {profile['name']}"
 
     def _raw_cmd(self, cmd, delay=0.05):
+        if self._monitor_active:
+            raise RuntimeError("Monitor pasivo activo; detenlo antes de enviar comandos al bus")
         sock = self.sock
         if not sock:
             raise RuntimeError("Socket OBD no conectado")
@@ -1055,6 +1060,8 @@ class OBDBridge:
     def _transact_logged(self, cmd, delay=0.06, module_code=None, tx_id=None, rx_id=None):
         """Ejecuta comando en vivo, demo o replay y registra automáticamente en raw_bus_logs."""
         clean_cmd = cmd.strip()
+        if self._monitor_active:
+            raise RuntimeError("Monitor pasivo activo; detenlo antes de enviar comandos al bus")
         if self.mode == "demo":
             raw = self._simulate_elm_command(clean_cmd)
             eff_tx = tx_id or self._demo_tx
@@ -1499,61 +1506,63 @@ class OBDBridge:
                 self.supported_ids = matched
 
     def disconnect(self):
-        self.stop_bus_monitor()
-        if self.mode == "slcan" and self.sock:
-            try:
-                self.sock.sendall(b"C\r")
-            except Exception:
-                pass
-        self._stop_poller()
-        self.stop_log()
-        with self._bus_lock, self.lock:
-            prev_mode = self.mode
-            prev_sid = self.active_session_id
-            prev_polls = self.poll_count
-            if prev_mode != "disconnected" or prev_sid:
-                self.app_logger.info(
-                    "bridge",
-                    "disconnect",
-                    f"Desconectando puente ({prev_mode})",
-                    data={"mode": prev_mode, "poll_count": prev_polls, "session_id": prev_sid},
-                    session_id=prev_sid,
-                )
-            if self.sock:
-                try:
-                    if prev_mode == "slcan":
+        with self._monitor_lifecycle_lock:
+            self._disconnecting = True
+            self._poller_paused = False
+            self.stop_bus_monitor()
+        try:
+            with self._bus_lock:
+                if self.mode == "slcan" and self.sock:
+                    try:
                         self.sock.sendall(b"C\r")
-                except Exception:
-                    pass
-                try:
-                    self.sock.close()
-                except Exception as exc:
-                    self.app_logger.warn("bridge", "socket_close_error", f"Error cerrando socket: {exc}", session_id=prev_sid)
-                self.sock = None
-            if self.active_session_id:
-                try:
-                    self.db.close_session(
-                        self.active_session_id,
-                        status="closed",
-                        summary={"poll_count": self.poll_count},
+                    except Exception:
+                        pass
+            self._stop_poller()
+            self.stop_log()
+            with self._bus_lock, self.lock:
+                prev_mode = self.mode
+                prev_sid = self.active_session_id
+                prev_polls = self.poll_count
+                if prev_mode != "disconnected" or prev_sid:
+                    self.app_logger.info(
+                        "bridge",
+                        "disconnect",
+                        f"Desconectando puente ({prev_mode})",
+                        data={"mode": prev_mode, "poll_count": prev_polls, "session_id": prev_sid},
+                        session_id=prev_sid,
                     )
-                except Exception as exc:
-                    self.app_logger.error("bridge", "close_session_error", f"Error cerrando sesión #{self.active_session_id}: {exc}", session_id=prev_sid)
-                self.active_session_id = None
-            self._replay_session_id = None
-            self._replay_readonly = True
-            self._replay_logs = []
-            self._replay_samples = []
-            self._replay_by_mod_cmd = {}
-            self._replay_by_cmd = {}
-            self._replay_cursors = {}
-            self._replay_sample_streams = {}
-            self._replay_sample_cursors = {}
-            self.mode = "disconnected"
-            self.connected_at = None
-            self.bus_protocol = None
-            self.dialect = "elm"
-            self.adapter_capabilities = {}
+                if self.sock:
+                    try:
+                        self.sock.close()
+                    except Exception as exc:
+                        self.app_logger.warn("bridge", "socket_close_error", f"Error cerrando socket: {exc}", session_id=prev_sid)
+                    self.sock = None
+                if self.active_session_id:
+                    try:
+                        self.db.close_session(
+                            self.active_session_id,
+                            status="closed",
+                            summary={"poll_count": self.poll_count},
+                        )
+                    except Exception as exc:
+                        self.app_logger.error("bridge", "close_session_error", f"Error cerrando sesión #{self.active_session_id}: {exc}", session_id=prev_sid)
+                    self.active_session_id = None
+                self._replay_session_id = None
+                self._replay_readonly = True
+                self._replay_logs = []
+                self._replay_samples = []
+                self._replay_by_mod_cmd = {}
+                self._replay_by_cmd = {}
+                self._replay_cursors = {}
+                self._replay_sample_streams = {}
+                self._replay_sample_cursors = {}
+                self.mode = "disconnected"
+                self.connected_at = None
+                self.bus_protocol = None
+                self.dialect = "elm"
+                self.adapter_capabilities = {}
+        finally:
+            self._disconnecting = False
 
     def _start_poller(self):
         self._stop_event.clear()
@@ -2541,178 +2550,206 @@ class OBDBridge:
             self._flush_monitor_db_pending()
 
     def _pause_poller_keep_socket(self):
-        self._stop_event.set()
         with self.lock:
             thread = self._thread
+            was_running = bool(thread and thread.is_alive())
+        self._stop_event.set()
         if thread and thread.is_alive():
             thread.join(timeout=2.5)
         with self.lock:
             self._thread = None
+            if was_running:
+                self._poller_paused = True
 
     def start_bus_monitor(self, filter_ids=None, use_stm=True, can_baud=None):
         """Inicia captura pasiva continua del bus CAN (`SLCAN`, `STM` en STN o `ATMA` en ELM327)."""
-        if not self._is_connected():
-            return {"ok": False, "error": "Adaptador no conectado"}
-        self.stop_bus_monitor()
-        self._pause_poller_keep_socket()
+        with self._monitor_lifecycle_lock:
+            if self._disconnecting or not self._is_connected():
+                return {"ok": False, "error": "Adaptador no conectado"}
+            self.stop_bus_monitor()
+            self._pause_poller_keep_socket()
 
-        norm_filters = {
-            re.sub(r"\s+", "", str(fid or "").strip().upper())
-            for fid in (filter_ids or [])
-            if str(fid or "").strip()
-        }
-        with self._monitor_lock:
-            self._monitor_frames.clear()
-            self._monitor_total_count = 0
-            self._monitor_db_pending = []
-            self._monitor_last_flush = time.time()
-            self._monitor_filter_ids = norm_filters
-            self._monitor_hw_filtered = False
-            self._monitor_error = None
-            self._monitor_stop_event.clear()
-
-        with self._bus_lock:
-            if self.mode == "slcan":
-                if can_baud and int(can_baud) in SLCAN_BAUD_CMDS and int(can_baud) != self._slcan_can_baud:
-                    eff_baud = int(can_baud)
-                    self._slcan_send_line("C")
-                    time.sleep(0.02)
-                    self._slcan_send_line(SLCAN_BAUD_CMDS[eff_baud])
-                    time.sleep(0.02)
-                    self._slcan_send_line("O")
-                    self._slcan_can_baud = eff_baud
-                mon_mode = "slcan"
-            elif self.mode == "demo":
-                mon_mode = "demo"
-            elif self.mode in ("live", "relay") and self.sock:
-                is_stn = bool(self.adapter_capabilities.get("supports_stn"))
-                mon_mode = "stm" if (use_stm and is_stn) else "atma"
-                if is_stn:
-                    self._raw_cmd("STFAC", delay=0.04)
-                    if norm_filters:
-                        for fid in sorted(norm_filters):
-                            mask = "1FFFFFFF" if len(fid) == 8 else "7FF"
-                            self._raw_cmd(f"STFAP {fid},{mask}", delay=0.04)
-                        self._monitor_hw_filtered = True
-                elif len(norm_filters) == 1:
-                    only_id = next(iter(norm_filters))
-                    self._raw_cmd(f"ATCRA {only_id}", delay=0.04)
-                    self._monitor_hw_filtered = True
-                try:
-                    self.sock.sendall(f"{mon_mode.upper()}\r".encode("ascii"))
-                except Exception as exc:
-                    return {"ok": False, "error": f"Error iniciando {mon_mode.upper()}: {exc}"}
-            else:
-                return {"ok": False, "error": f"Monitor pasivo no soportado en modo {self.mode}"}
-
+            norm_filters = {
+                re.sub(r"\s+", "", str(fid or "").strip().upper())
+                for fid in (filter_ids or [])
+                if str(fid or "").strip()
+            }
             with self._monitor_lock:
-                self._monitor_mode = mon_mode
-                self._monitor_active = True
-                self._monitor_started_at = time.time()
-                self._monitor_thread = threading.Thread(target=self._monitor_loop, daemon=True)
-                self._monitor_thread.start()
+                self._monitor_frames.clear()
+                self._monitor_total_count = 0
+                self._monitor_db_pending = []
+                self._monitor_last_flush = time.time()
+                self._monitor_filter_ids = norm_filters
+                self._monitor_hw_filtered = False
+                self._monitor_error = None
+                self._monitor_stop_event.clear()
 
-        return {
-            "ok": True,
-            "active": True,
-            "mode": mon_mode,
-            "dialect": self.dialect,
-            "filter_ids": sorted(norm_filters),
-        }
+            with self._bus_lock:
+                if self._disconnecting or not self._is_connected():
+                    return {"ok": False, "error": "Adaptador desconectado"}
+                if self.mode == "slcan":
+                    if not self.sock:
+                        return {"ok": False, "error": "Socket SLCAN no conectado"}
+                    if can_baud and int(can_baud) in SLCAN_BAUD_CMDS and int(can_baud) != self._slcan_can_baud:
+                        eff_baud = int(can_baud)
+                        self._slcan_send_line("C")
+                        time.sleep(0.02)
+                        self._slcan_send_line(SLCAN_BAUD_CMDS[eff_baud])
+                        time.sleep(0.02)
+                        self._slcan_send_line("O")
+                        self._slcan_can_baud = eff_baud
+                    mon_mode = "slcan"
+                elif self.mode == "demo":
+                    mon_mode = "demo"
+                elif self.mode in ("live", "relay") and self.sock:
+                    is_stn = bool(self.adapter_capabilities.get("supports_stn"))
+                    mon_mode = "stm" if (use_stm and is_stn) else "atma"
+                    if is_stn:
+                        self._raw_cmd("STFAC", delay=0.04)
+                        if norm_filters:
+                            for fid in sorted(norm_filters):
+                                mask = "1FFFFFFF" if len(fid) == 8 else "7FF"
+                                self._raw_cmd(f"STFAP {fid},{mask}", delay=0.04)
+                            self._monitor_hw_filtered = True
+                    elif len(norm_filters) == 1:
+                        only_id = next(iter(norm_filters))
+                        self._raw_cmd(f"ATCRA {only_id}", delay=0.04)
+                        self._monitor_hw_filtered = True
+                    try:
+                        self.sock.sendall(f"{mon_mode.upper()}\r".encode("ascii"))
+                    except Exception as exc:
+                        return {"ok": False, "error": f"Error iniciando {mon_mode.upper()}: {exc}"}
+                else:
+                    return {"ok": False, "error": f"Monitor pasivo no soportado en modo {self.mode}"}
+
+                with self._monitor_lock:
+                    self._monitor_mode = mon_mode
+                    self._monitor_active = True
+                    self._monitor_started_at = time.time()
+                    self._monitor_thread = threading.Thread(target=self._monitor_loop, daemon=True)
+                    self._monitor_thread.start()
+
+            return {
+                "ok": True,
+                "active": True,
+                "mode": mon_mode,
+                "dialect": self.dialect,
+                "filter_ids": sorted(norm_filters),
+            }
 
     def _monitor_loop(self):
         buf = ""
         demo_seq = 0
-        while not self._monitor_stop_event.is_set():
-            if self._monitor_mode == "demo":
-                demo_seq += 1
-                sample_frames = (
-                    ("0CF", ["80", f"{(demo_seq * 7) & 0xFF:02X}", "34", "00", "FF", "1A", "2B", "3C"]),
-                    ("180", ["00", "01", f"{(100 + (demo_seq % 40)) & 0xFF:02X}", "00", "00", "00", "00", "00"]),
-                    ("240", ["45", "12", "00", "00", "88", "00", "00", "00"]),
-                )
-                cid, data = sample_frames[demo_seq % len(sample_frames)]
-                self._record_passive_frame({
-                    "can_id": cid,
-                    "extended": False,
-                    "dlc": len(data),
-                    "data": data,
-                    "payload_hex": " ".join(data),
-                    "raw": f"{cid} {' '.join(data)}",
-                })
-                time.sleep(0.05)
-                continue
-
-            sock = self.sock
-            if not sock:
-                break
-            try:
-                sock.setblocking(True)
-                sock.settimeout(0.15)
-                chunk = sock.recv(2048)
-                if not chunk:
-                    time.sleep(0.02)
+        try:
+            while not self._monitor_stop_event.is_set() and not self._disconnecting and self.mode != "disconnected":
+                if self._monitor_mode == "demo":
+                    demo_seq += 1
+                    sample_frames = (
+                        ("0CF", ["80", f"{(demo_seq * 7) & 0xFF:02X}", "34", "00", "FF", "1A", "2B", "3C"]),
+                        ("180", ["00", "01", f"{(100 + (demo_seq % 40)) & 0xFF:02X}", "00", "00", "00", "00", "00"]),
+                        ("240", ["45", "12", "00", "00", "88", "00", "00", "00"]),
+                    )
+                    cid, data = sample_frames[demo_seq % len(sample_frames)]
+                    self._record_passive_frame({
+                        "can_id": cid,
+                        "extended": False,
+                        "dlc": len(data),
+                        "data": data,
+                        "payload_hex": " ".join(data),
+                        "raw": f"{cid} {' '.join(data)}",
+                    })
+                    time.sleep(0.05)
                     continue
-                buf += chunk.decode("ascii", errors="replace")
-                while "\r" in buf or "\n" in buf:
-                    idx_r = buf.find("\r")
-                    idx_n = buf.find("\n")
-                    sep = min([i for i in (idx_r, idx_n) if i >= 0])
-                    ln = buf[:sep].strip()
-                    buf = buf[sep + 1 :]
-                    if not ln:
-                        continue
-                    parsed = parse_slcan_frame(ln) if self._monitor_mode == "slcan" else parse_elm_monitor_line(ln)
-                    if parsed:
-                        self._record_passive_frame(parsed)
-                if (time.time() - self._monitor_last_flush) >= 0.25:
-                    self._flush_monitor_db_pending()
-            except socket.timeout:
-                if (time.time() - self._monitor_last_flush) >= 0.25:
-                    self._flush_monitor_db_pending()
-                continue
-            except Exception as exc:
-                with self._monitor_lock:
-                    self._monitor_error = str(exc)
-                break
-        self._flush_monitor_db_pending()
+
+                sock = self.sock
+                if not sock:
+                    break
+                try:
+                    sock.setblocking(True)
+                    sock.settimeout(0.15)
+                    chunk = sock.recv(2048)
+                    if not chunk:
+                        with self._monitor_lock:
+                            if not self._monitor_stop_event.is_set():
+                                self._monitor_error = "Socket del monitor cerrado por el adaptador (EOF)"
+                        break
+                    buf += chunk.decode("ascii", errors="replace")
+                    while "\r" in buf or "\n" in buf:
+                        idx_r = buf.find("\r")
+                        idx_n = buf.find("\n")
+                        sep = min([i for i in (idx_r, idx_n) if i >= 0])
+                        ln = buf[:sep].strip()
+                        buf = buf[sep + 1 :]
+                        if not ln:
+                            continue
+                        parsed = parse_slcan_frame(ln) if self._monitor_mode == "slcan" else parse_elm_monitor_line(ln)
+                        if parsed:
+                            self._record_passive_frame(parsed)
+                    if (time.time() - self._monitor_last_flush) >= 0.25:
+                        self._flush_monitor_db_pending()
+                except socket.timeout:
+                    if (time.time() - self._monitor_last_flush) >= 0.25:
+                        self._flush_monitor_db_pending()
+                    continue
+                except Exception as exc:
+                    with self._monitor_lock:
+                        self._monitor_error = str(exc)
+                    break
+        finally:
+            self._flush_monitor_db_pending()
+            with self._monitor_lock:
+                self._monitor_active = False
 
     def stop_bus_monitor(self):
-        with self._monitor_lock:
-            was_active = self._monitor_active
-            mon_mode = self._monitor_mode
-            hw_filtered = self._monitor_hw_filtered
-            th = self._monitor_thread
-            self._monitor_stop_event.set()
-            self._monitor_active = False
+        with self._monitor_lifecycle_lock:
+            with self._monitor_lock:
+                was_active = self._monitor_active
+                mon_mode = self._monitor_mode
+                hw_filtered = self._monitor_hw_filtered
+                th = self._monitor_thread
+                self._monitor_stop_event.set()
+                self._monitor_active = False
 
-        if was_active and mon_mode in ("atma", "stm") and self.sock:
-            try:
-                self.sock.sendall(b"\r")
-                time.sleep(0.05)
-            except Exception:
-                pass
-
-        if th and th.is_alive():
-            th.join(timeout=1.5)
-
-        if was_active and mon_mode in ("atma", "stm") and self.sock:
-            with self._bus_lock:
+            if was_active and mon_mode in ("atma", "stm") and self.sock:
                 try:
-                    self._raw_cmd("", delay=0.05)
-                    if hw_filtered:
-                        if self.adapter_capabilities.get("supports_stn"):
-                            self._raw_cmd("STFAC", delay=0.04)
-                        else:
-                            self._raw_cmd("ATAR", delay=0.04)
+                    self.sock.sendall(b"\r")
+                    time.sleep(0.05)
                 except Exception:
                     pass
 
-        self._flush_monitor_db_pending()
-        with self._monitor_lock:
-            self._monitor_thread = None
-            self._monitor_hw_filtered = False
-        return self.get_bus_monitor_status(limit=50)
+            if th and th.is_alive():
+                th.join(timeout=1.5)
+
+            if was_active and mon_mode in ("atma", "stm") and self.sock and not self._disconnecting:
+                with self._bus_lock:
+                    try:
+                        self._raw_cmd("", delay=0.05)
+                        if hw_filtered:
+                            if self.adapter_capabilities.get("supports_stn"):
+                                self._raw_cmd("STFAC", delay=0.04)
+                            else:
+                                self._raw_cmd("ATAR", delay=0.04)
+                    except Exception:
+                        pass
+
+            self._flush_monitor_db_pending()
+            with self._monitor_lock:
+                self._monitor_thread = None
+                self._monitor_hw_filtered = False
+
+            should_resume_poller = (
+                self._poller_paused
+                and not self._disconnecting
+                and self.mode == "live"
+                and self._is_connected()
+                and self.sock is not None
+                and self._thread is None
+            )
+            if should_resume_poller:
+                self._poller_paused = False
+                self._start_poller()
+
+            return self.get_bus_monitor_status(limit=50)
 
     def get_bus_monitor_status(self, since=0, limit=200):
         with self._monitor_lock:
@@ -2771,6 +2808,8 @@ class OBDBridge:
 
     def send_raw(self, cmd, delay=0.08):
         with self._bus_lock:
+            if self._monitor_active:
+                return {"ok": False, "error": "Monitor pasivo activo; detenlo antes de enviar comandos al bus.", "raw": ""}
             if not self._is_connected():
                 return {"ok": False, "error": "Adaptador no conectado", "raw": ""}
             try:
@@ -2808,6 +2847,8 @@ class OBDBridge:
     def send_batch(self, cmds, delay=0.06, watch_ids=None, module_code=None):
         t0 = time.monotonic()
         with self._bus_lock:
+            if self._monitor_active:
+                return {"ok": False, "error": "Monitor pasivo activo; detenlo antes de consultar comandos en lote.", "results": {}}
             if not self._is_connected():
                 self.app_logger.warn("batch", "send_batch_error", "send_batch rechazado: adaptador no conectado")
                 return {"ok": False, "error": "Adaptador no conectado", "results": {}}

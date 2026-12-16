@@ -3701,12 +3701,23 @@ class TestSlcanAndPassiveMonitor(unittest.TestCase):
                     self.assertTrue(res_start["active"])
 
                     time.sleep(0.15)
+                    # Concurrent /api/raw while monitor is active must be rejected cleanly without racing on sock
+                    code_raw_busy, res_raw_busy = _http_json(
+                        f"{base}/api/raw",
+                        method="POST",
+                        payload={"cmd": "010C"},
+                    )
+                    self.assertEqual(code_raw_busy, 200)
+                    self.assertFalse(res_raw_busy["ok"])
+                    self.assertIn("Monitor pasivo activo", res_raw_busy["error"])
+
                     code_st, res_st = _http_json(f"{base}/api/monitor/status?limit=50")
                     self.assertEqual(code_st, 200)
                     self.assertTrue(res_st["active"])
                     self.assertGreaterEqual(res_st["total_count"], 1)
                     self.assertTrue(all(f["can_id"] == "0CF" for f in res_st["frames"]))
 
+                    # disconnect() while monitor active stops monitor thread cleanly (demo + socket lifecycle)
                     code_stop, res_stop = _http_json(f"{base}/api/monitor/stop", method="POST", payload={})
                     self.assertEqual(code_stop, 200)
                     self.assertTrue(res_stop["ok"])
@@ -3717,6 +3728,18 @@ class TestSlcanAndPassiveMonitor(unittest.TestCase):
                     self.assertGreaterEqual(len(passive_rows), 1)
                     self.assertEqual(passive_rows[0]["dialect"], "slcan")
                     self.assertEqual(passive_rows[0]["rx_id"], "0CF")
+
+                    # Verify demo monitor stops cleanly on disconnect() without leaking thread
+                    bridge.disconnect()
+                    ok_demo, _ = bridge.connect(mode="demo")
+                    self.assertTrue(ok_demo)
+                    demo_mon = bridge.start_bus_monitor(filter_ids=["0CF"])
+                    self.assertTrue(demo_mon["ok"])
+                    th_demo = bridge._monitor_thread
+                    time.sleep(0.08)
+                    bridge.disconnect()
+                    self.assertFalse(bridge._monitor_active)
+                    self.assertFalse(th_demo.is_alive())
                 finally:
                     srv.shutdown()
                     srv.server_close()

@@ -2772,18 +2772,75 @@
       }
     }
 
+    _ingestMonitorResponse(res) {
+      if (!res || !res.ok) return res;
+      const totalCount = typeof res.total_count === "number"
+        ? res.total_count
+        : (typeof res.count === "number" ? res.count : this._monitorCount);
+      const filters = Array.isArray(res.filter_ids)
+        ? res.filter_ids
+        : (Array.isArray(res.filters) ? res.filters : this._monitorFilters);
+      this._monitoring = Boolean(res.active);
+      this._monitorFilters = filters;
+      const frames = Array.isArray(res.frames) ? res.frames : [];
+      let prevSeq = Number(this._monitorSinceSeq || 0);
+      for (const fr of frames) {
+        const seq = typeof fr.seq === "number" ? fr.seq : null;
+        if (seq !== null && seq <= prevSeq) continue;
+        if (seq !== null) prevSeq = seq;
+        const cid = String(fr.can_id || "--").trim().toUpperCase();
+        const payloadHex = fr.payload_hex || (Array.isArray(fr.data)
+          ? fr.data.map((b) => (typeof b === "number" ? b.toString(16).toUpperCase().padStart(2, "0") : String(b).toUpperCase().padStart(2, "0"))).join(" ")
+          : "");
+        const item = this.rawBusBuffer.push({
+          ts: fr.ts,
+          iso_time: fr.iso_time,
+          module_code: "MON",
+          tx_id: "MON",
+          rx_id: cid,
+          cmd: "MONITOR",
+          raw: fr.raw || `${cid} ${payloadHex}`.trim(),
+          assembled_hex: payloadHex,
+          latency_ms: 0,
+          bus_protocol: res.bus_protocol || this.busProtocol || null,
+          dialect: res.dialect || this.dialect || "monitor",
+        });
+        if (typeof this._monitorOnFrame === "function") {
+          try {
+            this._monitorOnFrame(fr, item);
+          } catch {
+            // Ignore callback error
+          }
+        }
+      }
+      this._monitorSinceSeq = prevSeq;
+      this._monitorCount = totalCount;
+      return {
+        ...res,
+        count: totalCount,
+        total_count: totalCount,
+        filters,
+        filter_ids: filters,
+      };
+    }
+
     async startBusMonitor(opts = {}) {
       const filters = opts.filterIds || opts.filter_ids || [];
+      this._monitorSinceSeq = 0;
+      this._monitorCount = 0;
+      this._monitorOnFrame = typeof opts.onFrame === "function" ? opts.onFrame : null;
       const res = await this._api("/api/monitor/start", {
         method: "POST",
         body: JSON.stringify({
           filter_ids: filters,
-          protocol: opts.protocol || null,
+          use_stm: opts.useStm !== false,
+          can_baud: opts.canBaud || opts.can_baud || null,
         }),
       });
       if (res?.ok) {
         this._monitoring = true;
-        this._monitorFilters = filters.map((x) => String(x || "").trim().toUpperCase());
+        this._monitorFilters = (Array.isArray(res.filter_ids) ? res.filter_ids : filters)
+          .map((x) => String(x || "").trim().toUpperCase());
         this._monitorStartedAt = Date.now() / 1000;
       }
       return res;
@@ -2794,22 +2851,31 @@
         method: "POST",
         body: JSON.stringify({}),
       });
+      const normalized = this._ingestMonitorResponse(res) || res;
       this._monitoring = false;
-      if (res?.status && typeof res.status.count === "number") {
-        this._monitorCount = res.status.count;
-      }
-      return res;
+      this._monitorOnFrame = null;
+      const totalCount = typeof normalized?.count === "number"
+        ? normalized.count
+        : (typeof normalized?.total_count === "number" ? normalized.total_count : this._monitorCount);
+      return {
+        ...(normalized || {}),
+        ok: normalized?.ok !== false,
+        count: totalCount,
+        total_count: totalCount,
+        status: {
+          active: false,
+          count: totalCount,
+          filters: this._monitorFilters,
+        },
+      };
     }
 
-    async getBusMonitorStatus() {
+    async getBusMonitorStatus(since = null, limit = 200) {
       try {
-        const res = await this._api("/api/monitor/status");
-        if (res?.ok) {
-          this._monitoring = Boolean(res.active);
-          if (typeof res.count === "number") this._monitorCount = res.count;
-          if (Array.isArray(res.filters)) this._monitorFilters = res.filters;
-        }
-        return res;
+        const effSince = since !== null && since !== undefined ? Number(since) : Number(this._monitorSinceSeq || 0);
+        const effLimit = Number(limit) || 200;
+        const res = await this._api(`/api/monitor/status?since=${effSince}&limit=${effLimit}`);
+        return this._ingestMonitorResponse(res) || res;
       } catch {
         return super.getBusMonitorStatus();
       }

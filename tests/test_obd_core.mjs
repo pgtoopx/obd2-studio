@@ -1804,6 +1804,136 @@ test("Etapa 2: OBDStorage incremental raw_chunks >2000 rows, SLCANTransport, and
   assert.ok(stnSent.includes("STM"));
   assert.equal(stnFrames.length, 1);
   assert.equal(stnFrames[0].can_id, "0CF");
+
+  // 4. WiFiBridgeTransport passive monitor ingests frames & normalizes total_count/filter_ids
+  const bridgeUrls = [];
+  const wfSandbox = loadTransportsSandbox({
+    fetch: async (url) => {
+      bridgeUrls.push(String(url));
+      if (String(url).includes("/api/monitor/start")) {
+        return {
+          ok: true,
+          async json() {
+            return { ok: true, active: true, mode: "slcan", dialect: "slcan", filter_ids: ["0CF"] };
+          },
+        };
+      }
+      if (String(url).includes("/api/monitor/status")) {
+        const sinceMatch = String(url).match(/since=(\d+)/);
+        const sinceVal = sinceMatch ? Number(sinceMatch[1]) : 0;
+        const frames = sinceVal < 2
+          ? [
+              { seq: 1, ts: 10.1, iso_time: "2026-12-15T00:00:01Z", can_id: "0CF", payload_hex: "80 12 34", raw: "0CF 80 12 34" },
+              { seq: 2, ts: 10.2, iso_time: "2026-12-15T00:00:02Z", can_id: "0CF", payload_hex: "80 56 78", raw: "0CF 80 56 78" },
+            ]
+          : [];
+        return {
+          ok: true,
+          async json() {
+            return { ok: true, active: true, dialect: "slcan", bus_protocol: "SLCAN", total_count: 2, filter_ids: ["0CF"], frames };
+          },
+        };
+      }
+      if (String(url).includes("/api/monitor/stop")) {
+        return {
+          ok: true,
+          async json() {
+            return { ok: true, active: false, total_count: 2, filter_ids: ["0CF"], frames: [] };
+          },
+        };
+      }
+      return { ok: true, async json() { return { ok: true }; } };
+    },
+  });
+  const wf = new wfSandbox.OBDTransports.WiFiBridgeTransport("http://127.0.0.1:8080");
+  await wf.startBusMonitor({ filterIds: ["0CF"] });
+  const st1 = await wf.getBusMonitorStatus();
+  assert.equal(st1.count, 2);
+  assert.equal(st1.total_count, 2);
+  assert.deepEqual(st1.filters, ["0CF"]);
+  assert.ok(bridgeUrls.some((u) => u.includes("since=0")));
+  await wf.getBusMonitorStatus();
+  assert.ok(bridgeUrls.some((u) => u.includes("since=2")));
+  assert.equal(wf.rawBusBuffer.list().length, 2);
+  const stopWf = await wf.stopBusMonitor();
+  assert.equal(stopWf.status.count, 2);
+
+  // 5. OBDStorage IndexedDB v1 -> v2 upgrade creates raw_chunks store + recId index preserving v1 recordings
+  const createdStores = new Map();
+  createdStores.set("recordings", { keyPath: "id", indexes: {}, rows: [{ id: "rec_legacy_v1", rawRows: [{ raw: "41 0C 10 00" }] }] });
+  let nextChunkId = 1;
+  const fakeDb = {
+    objectStoreNames: {
+      contains: (name) => createdStores.has(name),
+    },
+    createObjectStore(name, opts) {
+      const store = { keyPath: opts.keyPath, indexes: {}, rows: [] };
+      createdStores.set(name, store);
+      return {
+        createIndex(idxName) {
+          store.indexes[idxName] = true;
+        },
+      };
+    },
+    transaction(storeNames) {
+      const names = Array.isArray(storeNames) ? storeNames : [storeNames];
+      const tx = {
+        oncomplete: null,
+        onerror: null,
+        objectStore(name) {
+          if (!names.includes(name) || !createdStores.has(name)) throw new Error(`Missing store ${name}`);
+          const st = createdStores.get(name);
+          return {
+            add(val) {
+              const rec = { ...val };
+              if (st.keyPath === "chunkId" && rec.chunkId === undefined) rec.chunkId = nextChunkId++;
+              st.rows.push(rec);
+              const req = { onsuccess: null, onerror: null };
+              queueMicrotask(() => { req.onsuccess?.({}); });
+              return req;
+            },
+            index() {
+              return {
+                getAll(recIdVal) {
+                  const req = { result: null, onsuccess: null, onerror: null };
+                  queueMicrotask(() => {
+                    req.result = st.rows.filter((r) => r.recId === recIdVal);
+                    req.onsuccess?.({});
+                  });
+                  return req;
+                },
+              };
+            },
+          };
+        },
+      };
+      queueMicrotask(() => { tx.oncomplete?.({}); });
+      return tx;
+    },
+  };
+  const idbSandbox = {
+    window: null,
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    indexedDB: {
+      open(_name, version) {
+        assert.equal(version, 2);
+        const req = { result: fakeDb, onupgradeneeded: null, onsuccess: null, onerror: null };
+        queueMicrotask(() => {
+          req.onupgradeneeded?.({ target: { result: fakeDb } });
+          req.onsuccess?.({ target: { result: fakeDb } });
+        });
+        return req;
+      },
+    },
+    console, JSON, Array, Object, String, Number, Date, Promise, Error,
+  };
+  idbSandbox.window = idbSandbox;
+  vm.runInNewContext(storageCode, idbSandbox, { filename: "storage.js" });
+  await idbSandbox.OBDStorage.appendRawChunk("rec_legacy_v1", [{ raw: "t0CF811223344" }]);
+  assert.ok(createdStores.has("raw_chunks"));
+  assert.ok(createdStores.get("raw_chunks").indexes.recId);
+  assert.equal((await idbSandbox.OBDStorage.getRawChunks("rec_legacy_v1")).length, 1);
+  assert.equal(createdStores.get("recordings").rows.length, 1);
 });
 
 
