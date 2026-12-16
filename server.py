@@ -508,6 +508,14 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if path == "/api/views":
             return self._send_json({"views": load_views(self._db, self._bridge.vehicle_slug)})
 
+        if path == "/api/monitor/status":
+            try:
+                since = _parse_int_param(qs.get("since", ["0"])[0], 0, min_val=0, max_val=10_000_000, name="since")
+                limit = _parse_int_param(qs.get("limit", ["200"])[0], 200, min_val=1, max_val=2000, name="limit")
+            except _BadRequestError as exc:
+                return self._send_json({"ok": False, "error": str(exc)}, 400)
+            return self._send_json(self._bridge.get_bus_monitor_status(since=since, limit=limit))
+
         # --- Rutas Catálogo de Referencia Offline ---
         if path == "/api/reference/makes":
             ref = getattr(self.server, "reference_catalog", None) or OfflineVehicleCatalog()
@@ -734,13 +742,14 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if path == "/api/connect":
             mode = str(body.get("mode", "live") or "live").strip().lower()
             try:
-                if mode in ("live", "relay"):
+                if mode in ("live", "relay", "slcan"):
                     ip, port = _validate_connect_target(
                         body.get("ip", "192.168.0.10"), body.get("port", 35000)
                     )
                 else:
                     ip = str(body.get("ip", "192.168.0.10"))
                     port = _parse_int_param(body.get("port", 35000), 35000, min_val=1, max_val=65535, name="port")
+                can_baud = _parse_int_param(body.get("can_baud", 500), 500, min_val=10, max_val=2000, name="can_baud")
             except _BadRequestError as exc:
                 return self._send_json({"ok": False, "error": str(exc)}, 400)
             vehicle_slug = body.get("vehicle_slug")
@@ -755,6 +764,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 connection_id=connection_id,
                 replay_session_id=replay_session_id,
                 replay_readonly=replay_readonly,
+                can_baud=can_baud,
             )
             return self._send_json({"ok": ok, "message": msg, "obd": self._bridge.get_status()})
 
@@ -785,6 +795,22 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if path == "/api/log/stop":
             p = self._bridge.stop_log()
             return self._send_json({"ok": True, "file": os.path.basename(p) if p else None})
+
+        if path == "/api/monitor/start":
+            filter_ids = body.get("filter_ids")
+            use_stm = bool(body.get("use_stm", True))
+            can_baud_raw = body.get("can_baud")
+            can_baud = None
+            if can_baud_raw is not None:
+                try:
+                    can_baud = _parse_int_param(can_baud_raw, 500, min_val=10, max_val=2000, name="can_baud")
+                except _BadRequestError as exc:
+                    return self._send_json({"ok": False, "error": str(exc)}, 400)
+            res = self._bridge.start_bus_monitor(filter_ids=filter_ids, use_stm=use_stm, can_baud=can_baud)
+            return self._send_json(res, status=200 if res.get("ok") else 400)
+
+        if path == "/api/monitor/stop":
+            return self._send_json(self._bridge.stop_bus_monitor())
 
         if path == "/api/raw":
             cmd = str(body.get("cmd", "") or "")

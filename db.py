@@ -2195,6 +2195,50 @@ class StudioDB:
                 )
                 return cur.lastrowid
 
+    def log_raw_bus_batch(self, session_id, rows):
+        """Inserta un lote de tramas crudas (monitor pasivo / SLCAN) en una sola transacción."""
+        if not session_id or not rows:
+            return 0
+        now_ts = datetime.now(timezone.utc).timestamp()
+        now_iso = _utc_now()
+        payload_rows = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            parsed = r.get("parsed")
+            parsed_json = json.dumps(parsed, ensure_ascii=False, default=str) if parsed is not None else None
+            eff_bp = str(r["bus_protocol"]).strip().upper() if r.get("bus_protocol") else None
+            eff_dialect = str(r.get("dialect") or "elm").strip() or "elm"
+            payload_rows.append((
+                int(session_id),
+                float(r.get("ts") if r.get("ts") is not None else now_ts),
+                str(r.get("iso_time") or now_iso),
+                str(r.get("direction") or "rx_passive"),
+                r.get("module_code"),
+                r.get("tx_id"),
+                r.get("rx_id"),
+                str(r.get("command") or "MONITOR"),
+                str(r.get("raw_response") or ""),
+                parsed_json,
+                str(r.get("status") or "ok"),
+                eff_bp,
+                eff_dialect,
+            ))
+        if not payload_rows:
+            return 0
+        with self._lock:
+            with self._connect() as conn:
+                conn.executemany(
+                    """
+                    INSERT INTO raw_bus_logs
+                    (session_id, ts, iso_time, direction, module_code, tx_id, rx_id,
+                     command, raw_response, parsed_json, status, bus_protocol, dialect)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    payload_rows,
+                )
+        return len(payload_rows)
+
     def log_telemetry_batch(self, session_id, samples):
         """Inserta un lote de muestras de telemetría en una sola transacción."""
         if not session_id or not samples:

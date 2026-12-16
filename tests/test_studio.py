@@ -3607,5 +3607,123 @@ class TestAiMcpAndRawAnalysisHttp(unittest.TestCase):
                 srv.server_close()
 
 
+class TestSlcanAndPassiveMonitor(unittest.TestCase):
+    def test_slcan_connect_query_passive_monitor_and_http_routes(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db = StudioDB(db_path=os.path.join(tmp_dir, "slcan.db"))
+            db.seed_defaults(custom_views_path=os.path.join(tmp_dir, "no_views.json"))
+            cat_path = os.path.join(tmp_dir, "catalog.json")
+            db.export_catalog_json(cat_path)
+            bridge = OBDBridge(db=db)
+
+            class _FakeSlcanSocket:
+                def __init__(self):
+                    self.sent = []
+                    self._queue = []
+                    self.closed = False
+
+                def settimeout(self, _t):
+                    pass
+
+                def setblocking(self, _b):
+                    pass
+
+                def connect(self, _addr):
+                    pass
+
+                def sendall(self, data):
+                    txt = data.decode("ascii")
+                    self.sent.append(txt)
+                    for part in txt.split("\r"):
+                        p = part.strip()
+                        if not p:
+                            continue
+                        if p in ("C", "S6", "O"):
+                            self._queue.append(b"\r")
+                        elif p.startswith("t7DF802010C"):
+                            # 1200 RPM = 4800 = 0x12C0
+                            self._queue.append(b"t7E8804410C12C0000000\r")
+
+                def recv(self, _n):
+                    if self._queue:
+                        return self._queue.pop(0)
+                    if bridge._monitor_active and not bridge._monitor_stop_event.is_set():
+                        # Emit simulated passive SLCAN frames during monitor
+                        return b"t0CF81122334455667788\rt1808AABBCCDDEEFF0011\r"
+                    return b""
+
+                def close(self):
+                    self.closed = True
+
+            fake_sock = _FakeSlcanSocket()
+            with mock.patch("obd_bridge.socket.socket", return_value=fake_sock):
+                ok_conn, msg = bridge.connect(
+                    ip="127.0.0.1",
+                    port=23,
+                    mode="slcan",
+                    vehicle_slug="generic_obd2",
+                    can_baud=500,
+                )
+            self.assertTrue(ok_conn, msg)
+            try:
+                st = bridge.get_status()
+                self.assertEqual(st["mode"], "slcan")
+                self.assertEqual(st["dialect"], "slcan")
+                self.assertTrue(st["adapter_capabilities"]["supports_slcan"])
+                self.assertIn("C\r", fake_sock.sent)
+                self.assertIn("S6\r", fake_sock.sent)
+                self.assertIn("O\r", fake_sock.sent)
+
+                # OBD-II query transparent over SLCAN
+                raw_res = bridge.send_raw("010C", delay=0.01)
+                self.assertTrue(raw_res["ok"])
+                self.assertEqual(raw_res["parsed"]["frames"][0]["rx_id"], "7E8")
+                self.assertEqual(raw_res["parsed"]["frames"][0]["payload"], ["41", "0C", "12", "C0"])
+
+                # Start passive monitor via HTTP API + verify /api/monitor/* routes & SQLite persistence
+                srv = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+                srv.studio_db = db
+                srv.studio_bridge = bridge
+                srv.studio_catalog_path = cat_path
+                t = threading.Thread(target=srv.serve_forever, daemon=True)
+                t.start()
+                base = f"http://127.0.0.1:{srv.server_address[1]}"
+                try:
+                    code_start, res_start = _http_json(
+                        f"{base}/api/monitor/start",
+                        method="POST",
+                        payload={"filter_ids": ["0CF"]},
+                    )
+                    self.assertEqual(code_start, 200)
+                    self.assertTrue(res_start["ok"])
+                    self.assertTrue(res_start["active"])
+
+                    time.sleep(0.15)
+                    code_st, res_st = _http_json(f"{base}/api/monitor/status?limit=50")
+                    self.assertEqual(code_st, 200)
+                    self.assertTrue(res_st["active"])
+                    self.assertGreaterEqual(res_st["total_count"], 1)
+                    self.assertTrue(all(f["can_id"] == "0CF" for f in res_st["frames"]))
+
+                    code_stop, res_stop = _http_json(f"{base}/api/monitor/stop", method="POST", payload={})
+                    self.assertEqual(code_stop, 200)
+                    self.assertTrue(res_stop["ok"])
+                    self.assertFalse(res_stop["active"])
+
+                    logs = db.get_session_raw_logs(bridge.active_session_id, limit=200)
+                    passive_rows = [r for r in logs if r["direction"] == "rx_passive"]
+                    self.assertGreaterEqual(len(passive_rows), 1)
+                    self.assertEqual(passive_rows[0]["dialect"], "slcan")
+                    self.assertEqual(passive_rows[0]["rx_id"], "0CF")
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+            finally:
+                bridge.disconnect()
+            self.assertTrue(any(s.startswith("C") for s in fake_sock.sent[1:]))
+
+
 if __name__ == "__main__":
     unittest.main()
