@@ -844,17 +844,25 @@ async function connectMode(mode, savedConn = null) {
         showConnAlert(res.message, "success");
       }
     } else if (mode === "serial") {
-      const baud = document.getElementById("inpBaud")?.value || 38400;
-      const t = new OBDTransports.WebSerialTransport();
-      const res = await t.connect(baud);
+      const baud = Number(document.getElementById("inpBaud")?.value || 38400);
+      const serialDialect = document.getElementById("inpSerialDialect")?.value || "elm";
+      const canBaud = Number(document.getElementById("inpSerialCanBaud")?.value || 500);
+      const t = serialDialect === "slcan"
+        ? new OBDTransports.SLCANTransport()
+        : new OBDTransports.WebSerialTransport();
+      const res = serialDialect === "slcan"
+        ? await t.connect({ interfaceType: "serial", baudRate: baud || 115200, canBaud })
+        : await t.connect(baud);
       if (!res.ok) return failConn(res.message, "error");
       activeTransport = t;
-      transportType = "serial";
+      transportType = serialDialect === "slcan" ? "slcan" : "serial";
       showConnAlert(res.message, "success");
     } else if (mode === "wifi") {
       const ip = savedConn?.host || document.getElementById("inpIp")?.value?.trim() || "192.168.0.10";
       const port = parseInt(savedConn?.port || document.getElementById("inpPort")?.value || "35000", 10);
-      if (window.OBDTransports?.isCapacitorNative?.() && window.Capacitor?.Plugins?.ElmTcp) {
+      const wifiDialect = document.getElementById("inpWifiDialect")?.value || "relay";
+      const wifiCanBaud = Number(document.getElementById("inpWifiCanBaud")?.value || 500);
+      if (window.OBDTransports?.isCapacitorNative?.() && window.Capacitor?.Plugins?.ElmTcp && wifiDialect !== "slcan") {
         const tcpOpts = {
           host: ip,
           port,
@@ -873,12 +881,16 @@ async function connectMode(mode, savedConn = null) {
         const bridgeOpts = {
           ip,
           port,
+          mode: wifiDialect,
+          canBaud: wifiCanBaud,
           bridgeUrl: getBridgeUrl(),
           vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
           connectionId: savedConn && /^\d+$/.test(String(savedConn.id)) ? Number(savedConn.id) : null,
         };
         const t = new OBDTransports.WiFiBridgeTransport(bridgeOpts.bridgeUrl);
         const res = await t.connect(ip, port, {
+          mode: bridgeOpts.mode,
+          canBaud: bridgeOpts.canBaud,
           vehicleSlug: bridgeOpts.vehicleSlug,
           connectionId: bridgeOpts.connectionId,
         });
@@ -949,6 +961,9 @@ async function disconnectOBD(silent = false) {
   const prevMode = transportType;
   if (prevMode !== "disconnected") {
     _connLog("info", "disconnect", `Disconnecting (${prevMode})`, { silent, prevMode });
+  }
+  if (typeof stopPassiveBusMonitorUI === "function") {
+    try { await stopPassiveBusMonitorUI(true); } catch {}
   }
   connectionEpoch += 1;
   stopPolling();
@@ -1387,4 +1402,18 @@ function stopPolling() {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = null;
   isPolling = false;
+}
+
+function toggleTransportDialect(channel) {
+  if (channel === "serial") {
+    const dialect = document.getElementById("inpSerialDialect")?.value || "elm";
+    document.getElementById("serialCanBaudGroup")?.classList.toggle("hidden", dialect !== "slcan");
+    const baudEl = document.getElementById("inpBaud");
+    if (dialect === "slcan" && baudEl && baudEl.value === "38400") {
+      baudEl.value = "115200";
+    }
+  } else if (channel === "wifi") {
+    const dialect = document.getElementById("inpWifiDialect")?.value || "relay";
+    document.getElementById("wifiCanBaudGroup")?.classList.toggle("hidden", dialect !== "slcan");
+  }
 }

@@ -42,11 +42,20 @@
     constructor(maxEntries = 2000) {
       this.maxEntries = maxEntries;
       this.entries = [];
+      this._seq = 0;
+      this._listeners = new Set();
+    }
+
+    addListener(fn) {
+      if (typeof fn !== "function") return () => {};
+      this._listeners.add(fn);
+      return () => this._listeners.delete(fn);
     }
 
     push(entry) {
+      this._seq += 1;
       const item = {
-        id: this.entries.length + 1,
+        id: this._seq,
         ts: entry.ts || Date.now() / 1000,
         iso_time: entry.iso_time || new Date().toISOString(),
         module_code: entry.module_code || "ECM",
@@ -63,6 +72,13 @@
       this.entries.push(item);
       if (this.entries.length > this.maxEntries) {
         this.entries.shift();
+      }
+      for (const fn of this._listeners) {
+        try {
+          fn(item);
+        } catch {
+          // Never break bus capture if a UI/storage listener throws
+        }
       }
       return item;
     }
@@ -489,6 +505,60 @@
       this.activeTxId = "7DF";
       this.activeRxId = "";
       this.rawBusBuffer = sharedRawBusBuffer;
+      this._monitoring = false;
+      this._monitorCount = 0;
+      this._monitorStartedAt = 0;
+      this._monitorFilters = [];
+      this._monitorOnFrame = null;
+    }
+
+    _pushMonitorFrame(frame, dialect = "monitor") {
+      if (!frame || frame.error) return null;
+      const cid = String(frame.can_id || "").trim().toUpperCase();
+      if (this._monitorFilters.length && !this._monitorFilters.includes(cid)) {
+        return null;
+      }
+      this._monitorCount += 1;
+      const payloadHex = frame.payload_hex || (Array.isArray(frame.data)
+        ? frame.data.map((b) => (typeof b === "number" ? b.toString(16).toUpperCase().padStart(2, "0") : String(b).toUpperCase().padStart(2, "0"))).join(" ")
+        : "");
+      const item = this.rawBusBuffer.push({
+        module_code: "MON",
+        tx_id: "MON",
+        rx_id: cid || "--",
+        cmd: "MONITOR",
+        raw: frame.raw || `${cid} ${payloadHex}`.trim(),
+        assembled_hex: payloadHex,
+        latency_ms: 0,
+        bus_protocol: this.busProtocol || null,
+        dialect,
+      });
+      if (typeof this._monitorOnFrame === "function") {
+        try {
+          this._monitorOnFrame(frame, item);
+        } catch {
+          // Ignore callback error
+        }
+      }
+      return item;
+    }
+
+    getBusMonitorStatus() {
+      return {
+        active: Boolean(this._monitoring),
+        count: this._monitorCount,
+        started_at: this._monitorStartedAt,
+        filters: [...this._monitorFilters],
+      };
+    }
+
+    async startBusMonitor() {
+      throw new Error("El monitor pasivo no está soportado en este transporte.");
+    }
+
+    async stopBusMonitor() {
+      this._monitoring = false;
+      return this.getBusMonitorStatus();
     }
 
     _enqueue(fn) {
@@ -1523,13 +1593,28 @@
             break;
           }
           if (value) {
-            this._rxBuffer += dec.decode(value, { stream: true });
-            if (this._rxBuffer.includes(">") && this._rxResolver) {
-              const out = this._rxBuffer.replace(/>/g, "").trim();
-              this._rxBuffer = "";
-              const res = this._rxResolver;
-              this._rxResolver = null;
-              res(out);
+            const chunk = dec.decode(value, { stream: true });
+            if (this._monitoring) {
+              this._monitorRxBuffer = (this._monitorRxBuffer || "") + chunk;
+              const lines = this._monitorRxBuffer.split(/[\r\n]+/);
+              this._monitorRxBuffer = lines.pop() || "";
+              for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed || trimmed === ">" || trimmed === "STOPPED" || trimmed === "SEARCHING...") continue;
+                const parsed = OBDCore.parseElmMonitorLine ? OBDCore.parseElmMonitorLine(trimmed) : null;
+                if (parsed) {
+                  this._pushMonitorFrame(parsed, this.dialect || "elm");
+                }
+              }
+            } else {
+              this._rxBuffer += chunk;
+              if (this._rxBuffer.includes(">") && this._rxResolver) {
+                const out = this._rxBuffer.replace(/>/g, "").trim();
+                this._rxBuffer = "";
+                const res = this._rxResolver;
+                this._rxResolver = null;
+                res(out);
+              }
             }
           }
         } catch (err) {
@@ -1602,7 +1687,67 @@
       });
     }
 
+    async startBusMonitor(opts = {}) {
+      if (this.mode === "disconnected" || !this.writer) {
+        return { ok: false, error: "Web Serial no está conectado" };
+      }
+      if (this._monitoring) {
+        await this.stopBusMonitor();
+      }
+      const filters = (opts.filterIds || opts.filter_ids || [])
+        .map((x) => String(x || "").trim().toUpperCase().replace(/^0X/, ""))
+        .filter(Boolean);
+      this._monitorFilters = filters;
+      this._monitorOnFrame = typeof opts.onFrame === "function" ? opts.onFrame : null;
+      const useStn = Boolean(this.adapterCapabilities?.supports_stn || this.dialect === "stn");
+
+      if (useStn) {
+        await this.sendAT("STFAC", 200);
+        for (const fid of filters) {
+          const mask = fid.length > 3 ? "1FFFFFFF" : "7FF";
+          await this.sendAT(`STFAP ${fid},${mask}`, 200);
+        }
+      } else if (filters.length === 1) {
+        await this.sendAT(`ATCRA ${filters[0]}`, 200);
+      } else {
+        await this.sendAT("ATAR", 200);
+      }
+
+      this._monitorCount = 0;
+      this._monitorStartedAt = Date.now() / 1000;
+      this._monitorRxBuffer = "";
+      this._monitoring = true;
+      const monCmd = useStn ? "STM" : "ATMA";
+      await this.writer.write(new TextEncoder().encode(monCmd + "\r"));
+      return { ok: true, command: monCmd, status: this.getBusMonitorStatus() };
+    }
+
+    async stopBusMonitor() {
+      const wasActive = Boolean(this._monitoring);
+      if (wasActive && this.writer) {
+        try {
+          await this.writer.write(new TextEncoder().encode("\r"));
+          await new Promise((r) => setTimeout(r, 40));
+        } catch {
+          // Ignore write abort errors when disconnecting
+        }
+      }
+      this._monitoring = false;
+      this._monitorRxBuffer = "";
+      this._rxBuffer = "";
+      this._monitorOnFrame = null;
+      if (wasActive && this.writer && this.mode !== "disconnected") {
+        const useStn = Boolean(this.adapterCapabilities?.supports_stn || this.dialect === "stn");
+        await this.sendAT(useStn ? "STFAC" : "ATAR", 150);
+      }
+      this._monitorFilters = [];
+      return { ok: true, status: this.getBusMonitorStatus() };
+    }
+
     async disconnect() {
+      if (this._monitoring) {
+        await this.stopBusMonitor();
+      }
       this._reading = false;
       this.mode = "disconnected";
       if (this._rxResolver) {
@@ -1610,6 +1755,325 @@
         this._rxResolver = null;
         res("");
       }
+      try { if (this.reader) { await this.reader.cancel(); this.reader.releaseLock(); } } catch (_) {}
+      try { if (this.writer) this.writer.releaseLock(); } catch (_) {}
+      try { if (this.port) await this.port.close(); } catch (_) {}
+      this.reader = null;
+      this.writer = null;
+      this.port = null;
+    }
+  }
+
+  /** Driver 2B: SLCAN (Lawicel ASCII CAN frames over USB Serial: ESP32-S3 / CANable / WiCAN) */
+  class SLCANTransport extends DirectELMEngine {
+    constructor() {
+      super();
+      this.port = null;
+      this.reader = null;
+      this.writer = null;
+      this._rxBuffer = "";
+      this._reading = false;
+      this._frameSink = null;
+      this._currentTxId = "7DF";
+      this._currentRxId = "";
+      this.baudRate = 115200;
+      this.canBaud = 500;
+      this.dialect = "slcan";
+      this.busProtocol = "SLCAN";
+      this.adapterCapabilities = {
+        supports_slcan: true,
+        supports_can_monitor: true,
+        supports_hw_filters: true,
+        max_isotp_bytes: 4095,
+      };
+    }
+
+    async _writeLine(line) {
+      if (!this.writer) return;
+      await this.writer.write(new TextEncoder().encode(String(line).trim() + "\r"));
+    }
+
+    async _readLoop() {
+      const dec = new TextDecoder();
+      let unexpectedDisconnect = false;
+      while (this._reading && this.reader) {
+        try {
+          const { value, done } = await this.reader.read();
+          if (done) {
+            unexpectedDisconnect = this._reading;
+            break;
+          }
+          if (value) {
+            this._rxBuffer += dec.decode(value, { stream: true });
+            const lines = this._rxBuffer.split(/[\r\n\x07]+/);
+            this._rxBuffer = lines.pop() || "";
+            for (const rawLine of lines) {
+              const trimmed = rawLine.trim();
+              if (!trimmed) continue;
+              const fr = OBDCore.parseSlcanFrame ? OBDCore.parseSlcanFrame(trimmed) : null;
+              if (!fr || fr.error) continue;
+              if (this._monitoring) {
+                this._pushMonitorFrame(fr, "slcan");
+              } else if (typeof this._frameSink === "function") {
+                this._frameSink(fr);
+              }
+            }
+          }
+        } catch (err) {
+          if (this._reading) {
+            unexpectedDisconnect = true;
+            this.lastError = err?.message || String(err);
+            _tlog("error", "transports", "slcan_read_error", this.lastError, { error: err });
+          }
+          break;
+        }
+      }
+      if (unexpectedDisconnect || this._reading) {
+        this._reading = false;
+        this._monitoring = false;
+        this.mode = "disconnected";
+        try { if (this.reader) this.reader.releaseLock(); } catch (_) {}
+        try { if (this.writer) this.writer.releaseLock(); } catch (_) {}
+        try { if (this.port) await this.port.close(); } catch (_) {}
+        this.reader = null;
+        this.writer = null;
+        this.port = null;
+      }
+    }
+
+    async connect(opts = {}) {
+      const optsObj = typeof opts === "object" && opts !== null ? opts : { baudRate: Number(opts) || 115200 };
+      const interfaceType = optsObj.interfaceType || "serial";
+      if (interfaceType !== "serial") {
+        return { ok: false, message: "SLCAN directo usa Web Serial; para TCP/Wi-Fi seleccione Modo SLCAN en Wi-Fi Bridge." };
+      }
+      const nav = global.navigator || (typeof navigator !== "undefined" ? navigator : null);
+      if (!nav?.serial) {
+        return { ok: false, message: "Su navegador no soporta Web Serial. Use Chrome o Edge." };
+      }
+      const baudRate = Number(optsObj.baudRate) || 115200;
+      const canBaud = Number(optsObj.canBaud) || 500;
+      const baudCmd = OBDCore.SLCAN_BAUD_CMDS?.[canBaud] || "S6";
+      try {
+        this.port = await nav.serial.requestPort();
+        await this.port.open({ baudRate });
+        this.writer = this.port.writable.getWriter();
+        this.reader = this.port.readable.getReader();
+        this._rxBuffer = "";
+        this._reading = true;
+        this._readLoop();
+
+        await this._writeLine("C");
+        await new Promise((r) => setTimeout(r, 10));
+        await this._writeLine(baudCmd);
+        await new Promise((r) => setTimeout(r, 10));
+        await this._writeLine("O");
+        await new Promise((r) => setTimeout(r, 10));
+
+        this.mode = "slcan";
+        this.dialect = "slcan";
+        this.baudRate = baudRate;
+        this.canBaud = canBaud;
+        this.busProtocol = "SLCAN";
+        this.adapterVersion = "SLCAN (Lawicel)";
+        this.protocol = `SLCAN ${canBaud} kbps`;
+        return {
+          ok: true,
+          dialect: "slcan",
+          message: `Conectado SLCAN (${canBaud} kbps @ ${baudRate} baud)`,
+        };
+      } catch (err) {
+        this._reading = false;
+        this.mode = "disconnected";
+        return { ok: false, message: `Error SLCAN Serial: ${err?.message || err}` };
+      }
+    }
+
+    _matchesExpectedRx(rxId, txId) {
+      const rxUp = String(rxId || "").toUpperCase();
+      if (this._currentRxId) return rxUp === this._currentRxId;
+      if (txId === "7DF") {
+        const n = parseInt(rxUp, 16);
+        return !Number.isNaN(n) && n >= 0x7E8 && n <= 0x7EF;
+      }
+      if (txId === "18DB33F1") {
+        return rxUp.startsWith("18DAF1");
+      }
+      const txNum = parseInt(txId, 16);
+      const rxNum = parseInt(rxUp, 16);
+      if (!Number.isNaN(txNum) && !Number.isNaN(rxNum) && txId.length <= 3) {
+        return rxNum === txNum + 8;
+      }
+      return rxUp !== txId;
+    }
+
+    _derivePhysicalTxForRx(rxId, txId) {
+      if (txId !== "7DF" && txId !== "18DB33F1") return txId;
+      if (rxId.length === 8 && rxId.startsWith("18DAF1")) {
+        return `18DA${rxId.slice(6, 8)}F1`;
+      }
+      const n = parseInt(rxId, 16);
+      if (!Number.isNaN(n) && n >= 0x7E8 && n <= 0x7EF) {
+        return (n - 8).toString(16).toUpperCase().padStart(3, "0");
+      }
+      return txId;
+    }
+
+    async sendAT(cmd, timeoutMs = 1500) {
+      if (this.mode === "disconnected" || !this.writer) return "";
+      const rawCmd = String(cmd || "").trim().toUpperCase();
+      if (!rawCmd) return "";
+
+      if (rawCmd.startsWith("AT") || rawCmd.startsWith("ST")) {
+        if (rawCmd.startsWith("ATSH")) {
+          this._currentTxId = rawCmd.slice(4).trim().replace(/^0X/i, "") || "7DF";
+          return "OK";
+        }
+        if (rawCmd.startsWith("ATCRA")) {
+          this._currentRxId = rawCmd.slice(5).trim().replace(/^0X/i, "");
+          return "OK";
+        }
+        if (rawCmd === "ATAR") {
+          this._currentRxId = "";
+          return "OK";
+        }
+        if (rawCmd === "ATZ" || rawCmd === "ATI") return this.adapterVersion || "SLCAN (Lawicel)";
+        if (rawCmd === "ATDP") return this.protocol || `SLCAN ${this.canBaud} kbps`;
+        if (rawCmd === "ATDPN") return this._currentTxId.length > 3 ? "7" : "6";
+        if (rawCmd === "ATRV") return "";
+        if (rawCmd.startsWith("ATSP") || rawCmd.startsWith("STP")) {
+          this.busProtocol = OBDCore.normalizeBusProtocol ? (OBDCore.normalizeBusProtocol(rawCmd) || this.busProtocol) : rawCmd;
+          return "OK";
+        }
+        return "OK";
+      }
+
+      const compact = rawCmd.replace(/\s+/g, "");
+      if (!/^[0-9A-F]+$/.test(compact) || compact.length < 2 || compact.length % 2 !== 0) {
+        return "";
+      }
+      const reqBytes = [];
+      for (let i = 0; i < compact.length; i += 2) {
+        reqBytes.push(parseInt(compact.slice(i, i + 2), 16));
+      }
+
+      const txId = (this._currentTxId || this.activeTxId || "7DF").replace(/^0X/i, "").toUpperCase();
+      const extended = txId.length > 3;
+      const padded = [reqBytes.length, ...reqBytes.slice(0, 7)];
+      while (padded.length < 8) padded.push(0x00);
+      const encodedTx = OBDCore.encodeSlcanFrame(txId, padded, extended);
+
+      const collected = [];
+      const activeMultiframe = new Map();
+      const effTimeout = Math.max(80, Math.min(timeoutMs || 500, 3000));
+
+      return new Promise(async (resolve) => {
+        let settled = false;
+        let idleTimer = null;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(overallTimer);
+          if (idleTimer) clearTimeout(idleTimer);
+          this._frameSink = null;
+          if (!collected.length) {
+            resolve("NO DATA");
+            return;
+          }
+          const outLines = collected.map((fr) => {
+            const hex = fr.payload_hex || (fr.data || []).map((b) => (
+              typeof b === "number" ? b.toString(16).toUpperCase().padStart(2, "0") : String(b).toUpperCase().padStart(2, "0")
+            )).join(" ");
+            return `${fr.can_id} ${hex}`;
+          });
+          resolve(outLines.join("\n"));
+        };
+
+        const overallTimer = setTimeout(finish, effTimeout);
+        const scheduleIdleFinish = (delayMs) => {
+          if (idleTimer) clearTimeout(idleTimer);
+          idleTimer = setTimeout(finish, delayMs);
+        };
+
+        this._frameSink = (fr) => {
+          if (!this._matchesExpectedRx(fr.can_id, txId)) return;
+          const d = (fr.data || []).map((b) => (typeof b === "number" ? b : parseInt(String(b), 16)));
+          if (!d.length || Number.isNaN(d[0])) return;
+          collected.push(fr);
+
+          const pci = d[0] & 0xF0;
+          if (pci === 0x10 && d.length >= 2) {
+            const totalLen = ((d[0] & 0x0F) << 8) | d[1];
+            const received = d.length - 2;
+            activeMultiframe.set(fr.can_id, { totalLen, received });
+            const fcTxId = this._derivePhysicalTxForRx(fr.can_id, txId);
+            const fcFrame = OBDCore.encodeSlcanFrame(fcTxId, [0x30, 0x00, 0x00, 0, 0, 0, 0, 0], fcTxId.length > 3);
+            this._writeLine(fcFrame).catch(() => {});
+            scheduleIdleFinish(Math.min(180, effTimeout));
+            return;
+          }
+          if (pci === 0x20 && activeMultiframe.has(fr.can_id)) {
+            const st = activeMultiframe.get(fr.can_id);
+            st.received += Math.max(0, d.length - 1);
+            if (st.received >= st.totalLen) {
+              activeMultiframe.delete(fr.can_id);
+              if (activeMultiframe.size === 0) {
+                scheduleIdleFinish(txId === "7DF" ? 15 : 4);
+                return;
+              }
+            }
+            scheduleIdleFinish(Math.min(150, effTimeout));
+            return;
+          }
+
+          if (activeMultiframe.size === 0) {
+            scheduleIdleFinish(txId === "7DF" ? 15 : 4);
+          }
+        };
+
+        try {
+          await this._writeLine(encodedTx);
+        } catch {
+          finish();
+        }
+      });
+    }
+
+    async startBusMonitor(opts = {}) {
+      if (this.mode === "disconnected" || !this.writer) {
+        return { ok: false, error: "SLCAN no está conectado" };
+      }
+      this._monitorFilters = (opts.filterIds || opts.filter_ids || [])
+        .map((x) => String(x || "").trim().toUpperCase().replace(/^0X/, ""))
+        .filter(Boolean);
+      this._monitorOnFrame = typeof opts.onFrame === "function" ? opts.onFrame : null;
+      this._monitorCount = 0;
+      this._monitorStartedAt = Date.now() / 1000;
+      this._monitoring = true;
+      return { ok: true, status: this.getBusMonitorStatus() };
+    }
+
+    async stopBusMonitor() {
+      this._monitoring = false;
+      this._monitorOnFrame = null;
+      this._monitorFilters = [];
+      return { ok: true, status: this.getBusMonitorStatus() };
+    }
+
+    async disconnect() {
+      this._monitoring = false;
+      this._monitorOnFrame = null;
+      if (this.writer) {
+        try {
+          await this._writeLine("C");
+          await new Promise((r) => setTimeout(r, 10));
+        } catch {
+          // Ignore close write errors
+        }
+      }
+      this._reading = false;
+      this.mode = "disconnected";
+      this._frameSink = null;
       try { if (this.reader) { await this.reader.cancel(); this.reader.releaseLock(); } } catch (_) {}
       try { if (this.writer) this.writer.releaseLock(); } catch (_) {}
       try { if (this.port) await this.port.close(); } catch (_) {}
@@ -2258,6 +2722,7 @@
             ip,
             port,
             mode: opts.mode || "relay",
+            can_baud: opts.canBaud || opts.can_baud || 500,
             vehicle_slug: opts.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug(),
             connection_id: opts.connectionId || null,
           }),
@@ -2304,6 +2769,49 @@
       } catch (err) {
         _tlogOnce(`bridge_at_err:${cmd}`, "warn", "transports", "wifi_bridge_at_error", err?.message || String(err), { cmd, error: err });
         return "";
+      }
+    }
+
+    async startBusMonitor(opts = {}) {
+      const filters = opts.filterIds || opts.filter_ids || [];
+      const res = await this._api("/api/monitor/start", {
+        method: "POST",
+        body: JSON.stringify({
+          filter_ids: filters,
+          protocol: opts.protocol || null,
+        }),
+      });
+      if (res?.ok) {
+        this._monitoring = true;
+        this._monitorFilters = filters.map((x) => String(x || "").trim().toUpperCase());
+        this._monitorStartedAt = Date.now() / 1000;
+      }
+      return res;
+    }
+
+    async stopBusMonitor() {
+      const res = await this._api("/api/monitor/stop", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      this._monitoring = false;
+      if (res?.status && typeof res.status.count === "number") {
+        this._monitorCount = res.status.count;
+      }
+      return res;
+    }
+
+    async getBusMonitorStatus() {
+      try {
+        const res = await this._api("/api/monitor/status");
+        if (res?.ok) {
+          this._monitoring = Boolean(res.active);
+          if (typeof res.count === "number") this._monitorCount = res.count;
+          if (Array.isArray(res.filters)) this._monitorFilters = res.filters;
+        }
+        return res;
+      } catch {
+        return super.getBusMonitorStatus();
       }
     }
 
@@ -3310,6 +3818,7 @@
     DirectELMEngine,
     WebBluetoothTransport,
     WebSerialTransport,
+    SLCANTransport,
     DemoTransport,
     WiFiBridgeTransport,
     CapacitorTcpTransport,

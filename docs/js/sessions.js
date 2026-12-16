@@ -659,21 +659,58 @@ function _appLogEntryKey(e) {
   return `sig:${e?.iso_time || ""}|${e?.layer || ""}|${e?.scope || ""}|${e?.event || ""}|${e?.message || ""}`;
 }
 
+let _pendingRawChunkRows = [];
+let _rawChunkFlushChain = Promise.resolve();
+let _rawBufferUnsubscribe = null;
+let _monitorUiUnsubscribe = null;
+let _monitorStatusPollTimer = null;
+let _monitorWasPolling = false;
+let _monitorRenderTimer = null;
+
+function _enqueueRawChunkFlush(recId, force = false) {
+  if (!recId || typeof OBDStorage?.appendRawChunk !== "function") return _rawChunkFlushChain;
+  if (!force && _pendingRawChunkRows.length < 250) return _rawChunkFlushChain;
+  if (!_pendingRawChunkRows.length) return _rawChunkFlushChain;
+  const batch = _pendingRawChunkRows.splice(0, _pendingRawChunkRows.length);
+  _rawChunkFlushChain = _rawChunkFlushChain
+    .then(() => OBDStorage.appendRawChunk(recId, batch))
+    .catch((err) => {
+      _sessLog("error", "storage_chunk_error", err?.message || String(err), { recordingId: recId, count: batch.length });
+    });
+  return _rawChunkFlushChain;
+}
+
+async function _getFullRawRowsForRecording(rec) {
+  if (!rec) return [];
+  const chunks = typeof OBDStorage?.getRawChunks === "function"
+    ? await OBDStorage.getRawChunks(rec.id)
+    : [];
+  if (Array.isArray(chunks) && chunks.length) return chunks;
+  return Array.isArray(rec.rawRows) ? rec.rawRows : [];
+}
+
 function _syncActiveRecordingBuffers() {
   if (!activeRecording) return;
   if (!Array.isArray(activeRecording.rawRows)) activeRecording.rawRows = [];
   if (!Array.isArray(activeRecording.appLogs)) activeRecording.appLogs = [];
 
-  const allRaw = OBDTransports?.rawBusBuffer?.list() || [];
   const startIso = activeRecording.startedAt || "";
-  const seenRaw = new Set(activeRecording.rawRows.map((r) => `${r.iso_time || ""}|${r.cmd || ""}|${r.raw || ""}`));
-  for (const entry of allRaw) {
-    if (startIso && entry.iso_time && entry.iso_time < startIso) continue;
-    const key = `${entry.iso_time || ""}|${entry.cmd || ""}|${entry.raw || ""}`;
-    if (!seenRaw.has(key)) {
-      seenRaw.add(key);
-      activeRecording.rawRows.push(entry);
+
+  // Fallback sync when rawBusBuffer has no live listener (e.g. pre-existing buffer entries)
+  if (!_rawBufferUnsubscribe) {
+    const allRaw = OBDTransports?.rawBusBuffer?.list() || [];
+    const seenRaw = new Set(activeRecording.rawRows.map((r) => `${r.iso_time || ""}|${r.cmd || ""}|${r.raw || ""}`));
+    for (const entry of allRaw) {
+      if (startIso && entry.iso_time && entry.iso_time < startIso) continue;
+      const key = `${entry.iso_time || ""}|${entry.cmd || ""}|${entry.raw || ""}`;
+      if (!seenRaw.has(key)) {
+        seenRaw.add(key);
+        activeRecording.rawRows.push(entry);
+        activeRecording.rawChunkedCount = (activeRecording.rawChunkedCount || 0) + 1;
+        _pendingRawChunkRows.push(entry);
+      }
     }
+    _enqueueRawChunkFlush(activeRecording.id, false);
   }
 
   if (typeof OBDAppLogger !== "undefined" && OBDAppLogger?.list) {
@@ -714,8 +751,23 @@ async function startCsvLogging() {
     vin: vehicleInfo?.vin || "--",
     rows: [],
     rawRows: [],
+    rawChunkedCount: 0,
     appLogs: [],
   };
+  _pendingRawChunkRows = [];
+  if (typeof OBDTransports?.rawBusBuffer?.addListener === "function") {
+    const recRef = activeRecording;
+    _rawBufferUnsubscribe = OBDTransports.rawBusBuffer.addListener((entry) => {
+      if (!isRecordingCsv || activeRecording !== recRef) return;
+      recRef.rawChunkedCount = (recRef.rawChunkedCount || 0) + 1;
+      recRef.rawRows.push(entry);
+      if (recRef.rawRows.length > 2000) {
+        recRef.rawRows.shift();
+      }
+      _pendingRawChunkRows.push(entry);
+      _enqueueRawChunkFlush(recRef.id, false);
+    });
+  }
   _sessLog("info", "recording_started", `Started session recording ${activeRecording.id}`, {
     recordingId: activeRecording.id,
     transport: transportType,
@@ -757,6 +809,11 @@ async function stopCsvLogging() {
       rawCount: activeRecording.rawRows?.length || 0,
     });
     _syncActiveRecordingBuffers();
+    await _enqueueRawChunkFlush(activeRecording.id, true);
+    if (typeof _rawBufferUnsubscribe === "function") {
+      _rawBufferUnsubscribe();
+      _rawBufferUnsubscribe = null;
+    }
     activeRecording.endedAt = new Date().toISOString();
     try {
       await OBDStorage.saveRecording(activeRecording);
@@ -870,7 +927,7 @@ async function refreshStoredRecordingsList() {
   container.innerHTML = list.map((rec, idx) => {
     const recNum = list.length - idx;
     const rows = rec.rows || [];
-    const rawCount = rec.rawRows?.length || 0;
+    const rawCount = rec.rawChunkedCount || rec.rawRows?.length || 0;
     const appLogCount = rec.appLogs?.length || 0;
     const dt = rec.startedAt ? new Date(rec.startedAt).toLocaleString() : rec.id;
     const isCurrent = activeRecording && activeRecording.id === rec.id;
@@ -945,7 +1002,7 @@ async function downloadStoredCsv(id) {
 
 async function downloadStoredRaw(id) {
   const rec = await OBDStorage.getRecording(id);
-  const rawRows = rec?.rawRows || [];
+  const rawRows = await _getFullRawRowsForRecording(rec);
   if (!rawRows.length) return showConnAlert("Esta grabación no tiene tramas raw registradas.", "info");
   const stamp = (rec.startedAt || id).replace(/[:.]/g, "-").slice(0, 19);
   const jsonl = rawRows.map((r) => JSON.stringify(r)).join("\n");
@@ -992,7 +1049,7 @@ async function _uploadAppLogsBatched(sessionId, appLogs) {
 async function uploadStoredRecordingToCloud(id, btnEl = null) {
   if (_activeCloudUploads.has(id)) return;
   const rec = await OBDStorage.getRecording(id);
-  const rawRows = rec?.rawRows || [];
+  const rawRows = await _getFullRawRowsForRecording(rec);
   if (!rawRows.length) {
     return showConnAlert("Esta grabación no tiene tramas raw para subir a la nube.", "info");
   }
@@ -1038,7 +1095,8 @@ async function uploadStoredRecordingToCloud(id, btnEl = null) {
 async function downloadStoredJson(id) {
   const rec = await OBDStorage.getRecording(id);
   if (!rec) return;
-  const payload = { ...rec, appLogs: Array.isArray(rec.appLogs) ? rec.appLogs : [] };
+  const rawRows = await _getFullRawRowsForRecording(rec);
+  const payload = { ...rec, rawRows, appLogs: Array.isArray(rec.appLogs) ? rec.appLogs : [] };
   const stamp = (rec.startedAt || id).replace(/[:.]/g, "-").slice(0, 19);
   await shareOrDownloadFile(`obd2_log_${stamp}.json`, JSON.stringify(payload, null, 2), "application/json", "Grabación OBD2 JSON", `VIN: ${rec.vin || "--"}`);
 }
@@ -1149,6 +1207,111 @@ async function exportDiagnosticReport() {
 
   const filename = `reporte_obd2_${new Date().toISOString().slice(0, 10)}.html`;
   await shareOrDownloadFile(filename, html, "text/html", "Reporte de Diagnóstico OBD2 Studio", `Reporte OBD-II - VIN: ${vehicleInfo?.vin || "--"}`);
+}
+
+function _updateMonitorUiState(active, count = null) {
+  const badge = document.getElementById("monitorStatusBadge");
+  const countEl = document.getElementById("monitorFrameCount");
+  const startBtn = document.getElementById("btnMonitorStart");
+  const stopBtn = document.getElementById("btnMonitorStop");
+  if (badge) {
+    badge.innerText = active ? "Monitor: Activo" : "Monitor: Inactivo";
+    badge.className = active
+      ? "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+      : "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700";
+  }
+  if (countEl && count !== null && count !== undefined) {
+    countEl.innerText = `${count} tramas`;
+  }
+  if (startBtn) startBtn.disabled = Boolean(active);
+  if (stopBtn) stopBtn.disabled = !active;
+}
+
+async function startPassiveBusMonitorUI() {
+  if (!activeTransport || transportType === "disconnected" || typeof activeTransport.startBusMonitor !== "function") {
+    return showConnAlert("Conecta un adaptador ELM/STN, SLCAN o Wi-Fi Bridge antes de iniciar el monitor.", "warn");
+  }
+  const rawFilter = document.getElementById("inpMonitorFilters")?.value || "";
+  const filterIds = rawFilter.split(/[\s,;]+/).map((s) => s.trim().toUpperCase()).filter(Boolean);
+
+  _monitorWasPolling = typeof pollTimer !== "undefined" && Boolean(pollTimer);
+  if (typeof stopPolling === "function") stopPolling();
+
+  const res = await activeTransport.startBusMonitor({ filterIds });
+  if (!res?.ok) {
+    if (_monitorWasPolling && typeof startPolling === "function") startPolling();
+    _monitorWasPolling = false;
+    return showConnAlert(res?.error || "No se pudo iniciar el monitor pasivo.", "error");
+  }
+
+  currentRawBusRows = [];
+  let monUiCount = 0;
+  _updateMonitorUiState(true, 0);
+
+  if (typeof _monitorUiUnsubscribe === "function") {
+    _monitorUiUnsubscribe();
+    _monitorUiUnsubscribe = null;
+  }
+  if (typeof OBDTransports?.rawBusBuffer?.addListener === "function") {
+    _monitorUiUnsubscribe = OBDTransports.rawBusBuffer.addListener((entry) => {
+      if (entry?.cmd !== "MONITOR") return;
+      monUiCount += 1;
+      currentRawBusRows.push(entry);
+      if (currentRawBusRows.length > 2000) currentRawBusRows.shift();
+      const countEl = document.getElementById("monitorFrameCount");
+      if (countEl) countEl.innerText = `${monUiCount} tramas`;
+      if (!_monitorRenderTimer) {
+        _monitorRenderTimer = setTimeout(() => {
+          _monitorRenderTimer = null;
+          renderRawBusInspector("Monitor Pasivo CAN (En vivo)", `${currentRawBusRows.length} tramas recientes (buffer ${monUiCount})`);
+        }, 250);
+      }
+    });
+  }
+
+  if (_monitorStatusPollTimer) clearInterval(_monitorStatusPollTimer);
+  if (transportType === "wifi" && typeof activeTransport.getBusMonitorStatus === "function") {
+    _monitorStatusPollTimer = setInterval(async () => {
+      try {
+        const st = await activeTransport.getBusMonitorStatus();
+        if (st && typeof st.count === "number") {
+          _updateMonitorUiState(Boolean(st.active), st.count);
+        }
+      } catch {}
+    }, 750);
+  }
+  showConnAlert(`Monitor pasivo iniciado${filterIds.length ? ` (filtros: ${filterIds.join(", ")})` : ""}.`, "success");
+}
+
+async function stopPassiveBusMonitorUI(quiet = false) {
+  if (typeof _monitorUiUnsubscribe === "function") {
+    _monitorUiUnsubscribe();
+    _monitorUiUnsubscribe = null;
+  }
+  if (_monitorStatusPollTimer) {
+    clearInterval(_monitorStatusPollTimer);
+    _monitorStatusPollTimer = null;
+  }
+  if (_monitorRenderTimer) {
+    clearTimeout(_monitorRenderTimer);
+    _monitorRenderTimer = null;
+  }
+  let res = null;
+  if (activeTransport && typeof activeTransport.stopBusMonitor === "function" && transportType !== "disconnected") {
+    try {
+      res = await activeTransport.stopBusMonitor();
+    } catch {}
+  }
+  const finalCount = res?.status?.count ?? activeTransport?.getBusMonitorStatus?.()?.count ?? null;
+  _updateMonitorUiState(false, finalCount);
+  if (!quiet && _monitorWasPolling && activeTransport && transportType !== "disconnected" && typeof startPolling === "function") {
+    startPolling();
+  }
+  _monitorWasPolling = false;
+  if (!quiet) {
+    renderRawBusInspector("Monitor Pasivo CAN (Detenido)", `${currentRawBusRows.length} tramas capturadas en buffer`);
+    showConnAlert("Monitor pasivo detenido.", "info");
+  }
 }
 
 function triggerDownload(filename, content, mime) {

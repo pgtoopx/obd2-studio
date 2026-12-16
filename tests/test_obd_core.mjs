@@ -1633,5 +1633,179 @@ test("Etapa 2: SLCAN and passive ATMA/STM frame codecs match Python parity", () 
   assert.equal(core.parseElmMonitorLine("STOPPED"), null);
 });
 
+test("Etapa 2: OBDStorage incremental raw_chunks >2000 rows, SLCANTransport, and ELM/STN passive monitor", async () => {
+  // 1. OBDStorage incremental chunk persistence (>2000 rows without RAM ring cap loss)
+  const storageCode = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "storage.js"), "utf8");
+  const lsMap = new Map();
+  const stSandbox = {
+    window: null,
+    indexedDB: null,
+    localStorage: {
+      getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null),
+      setItem: (k, v) => lsMap.set(k, String(v)),
+      removeItem: (k) => lsMap.delete(k),
+    },
+    console,
+    JSON,
+    Array,
+    Object,
+    String,
+    Number,
+    Date,
+    Promise,
+    Error,
+  };
+  stSandbox.window = stSandbox;
+  vm.runInNewContext(storageCode, stSandbox, { filename: "storage.js" });
+  assert.equal(typeof stSandbox.OBDStorage.appendRawChunk, "function");
+  assert.equal(typeof stSandbox.OBDStorage.getRawChunks, "function");
+  assert.equal(typeof stSandbox.OBDStorage.deleteRawChunks, "function");
+
+  const recId = "rec_chunk_test";
+  const batchA = Array.from({ length: 1200 }, (_, i) => ({ cmd: "MON", raw: `0CF ${i}`, iso_time: `2026-12-15T00:00:${String(i % 60).padStart(2, "0")}Z` }));
+  const batchB = Array.from({ length: 1300 }, (_, i) => ({ cmd: "MON", raw: `180 ${i}`, iso_time: `2026-12-15T00:01:${String(i % 60).padStart(2, "0")}Z` }));
+  await stSandbox.OBDStorage.appendRawChunk(recId, batchA);
+  await stSandbox.OBDStorage.appendRawChunk(recId, batchB);
+  const allChunks = await stSandbox.OBDStorage.getRawChunks(recId);
+  assert.equal(allChunks.length, 2500);
+  await stSandbox.OBDStorage.deleteRawChunks(recId);
+  assert.equal((await stSandbox.OBDStorage.getRawChunks(recId)).length, 0);
+
+  // 2. SLCANTransport over Web Serial: C/S6/O init, 010C query, and passive monitor
+  const slcanSent = [];
+  const slcanQueue = [];
+  let slcanCancelled = false;
+  const fakeSlcanPort = {
+    async open() {
+      slcanQueue.length = 0;
+      slcanCancelled = false;
+    },
+    async close() {
+      slcanCancelled = true;
+    },
+    writable: {
+      getWriter() {
+        return {
+          async write(chunk) {
+            const line = new TextDecoder().decode(chunk).trim();
+            slcanSent.push(line);
+            if (line.startsWith("t7DF802010C")) {
+              slcanQueue.push("t7E8804410C12C0000000\r");
+            }
+          },
+          releaseLock() {},
+        };
+      },
+    },
+    readable: {
+      getReader() {
+        return {
+          async read() {
+            while (!slcanQueue.length && !slcanCancelled) {
+              await new Promise((r) => setTimeout(r, 2));
+            }
+            if (slcanCancelled) return { value: undefined, done: true };
+            return { value: new TextEncoder().encode(slcanQueue.shift()), done: false };
+          },
+          async cancel() {
+            slcanCancelled = true;
+          },
+          releaseLock() {},
+        };
+      },
+    },
+  };
+
+  const slSandbox = loadTransportsSandbox({
+    navigator: { serial: { async requestPort() { return fakeSlcanPort; } } },
+  });
+  assert.equal(typeof slSandbox.OBDTransports.SLCANTransport, "function");
+  const slcan = new slSandbox.OBDTransports.SLCANTransport();
+  const cRes = await slcan.connect({ interfaceType: "serial", baudRate: 115200, canBaud: 500 });
+  assert.equal(cRes.ok, true, cRes.message);
+  assert.deepEqual(slcanSent.slice(0, 3), ["C", "S6", "O"]);
+  assert.equal(slcan.dialect, "slcan");
+
+  await slcan.pollIds(["010C"]);
+  assert.equal(slcan.latest["010C"]?.value, 1200);
+
+  const monFrames = [];
+  await slcan.startBusMonitor({ filterIds: ["0CF"], onFrame: (fr) => monFrames.push(fr) });
+  slcanQueue.push("t0CF81122334455667788\rt1808AABBCCDDEEFF0011\r");
+  await new Promise((r) => setTimeout(r, 30));
+  await slcan.stopBusMonitor();
+  assert.equal(monFrames.length, 1);
+  assert.equal(monFrames[0].can_id, "0CF");
+  await slcan.disconnect();
+  assert.ok(slcanSent.includes("C"));
+
+  // 3. WebSerialTransport STN passive monitor (STFAC / STFAP / STM -> parsed frames -> abort \r)
+  const stnSent = [];
+  const stnQueue = [];
+  let stnCancelled = false;
+  const fakeStnPort = {
+    async open() {
+      stnQueue.length = 0;
+      stnCancelled = false;
+    },
+    async close() {
+      stnCancelled = true;
+    },
+    writable: {
+      getWriter() {
+        return {
+          async write(chunk) {
+            const rawStr = new TextDecoder().decode(chunk);
+            const cmd = rawStr.trim();
+            if (cmd) stnSent.push(cmd);
+            if (cmd === "ATZ") stnQueue.push("ELM327 v1.5\r\n>");
+            else if (cmd === "STI") stnQueue.push("STN2120 v5.6.1\r\n>");
+            else if (cmd === "ATDP") stnQueue.push("ISO 15765-4 CAN\r\n>");
+            else if (cmd === "ATDPN") stnQueue.push("6\r\n>");
+            else if (cmd === "ATRV") stnQueue.push("12.6V\r\n>");
+            else if (cmd === "STM") stnQueue.push("0CF 11 22 33 44 55 66 77 88\r\n>");
+            else if (rawStr === "\r") stnQueue.push("STOPPED\r\n>");
+            else stnQueue.push("OK\r\n>");
+          },
+          releaseLock() {},
+        };
+      },
+    },
+    readable: {
+      getReader() {
+        return {
+          async read() {
+            while (!stnQueue.length && !stnCancelled) {
+              await new Promise((r) => setTimeout(r, 2));
+            }
+            if (stnCancelled) return { value: undefined, done: true };
+            return { value: new TextEncoder().encode(stnQueue.shift()), done: false };
+          },
+          async cancel() { stnCancelled = true; },
+          releaseLock() {},
+        };
+      },
+    },
+  };
+  const stnSandbox = loadTransportsSandbox({
+    navigator: { serial: { async requestPort() { return fakeStnPort; } } },
+  });
+  const ser = new stnSandbox.OBDTransports.WebSerialTransport();
+  await ser.connect(115200);
+  const stnFrames = [];
+  const monRes = await ser.startBusMonitor({ filterIds: ["0CF"], onFrame: (fr) => stnFrames.push(fr) });
+  assert.equal(monRes.ok, true);
+  assert.equal(monRes.command, "STM");
+  await new Promise((r) => setTimeout(r, 25));
+  await ser.stopBusMonitor();
+  await ser.disconnect();
+  assert.ok(stnSent.includes("STFAC"));
+  assert.ok(stnSent.includes("STFAP 0CF,7FF"));
+  assert.ok(stnSent.includes("STM"));
+  assert.equal(stnFrames.length, 1);
+  assert.equal(stnFrames[0].can_id, "0CF");
+});
+
+
 
 
