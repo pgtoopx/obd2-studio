@@ -533,6 +533,20 @@
         bus_protocol: this.busProtocol || null,
         dialect,
       });
+      if (OBDCore.ProfileStore?.getSignals && OBDCore.decodeSignal && Array.isArray(frame.data) && frame.data.length) {
+        const sigs = OBDCore.ProfileStore.getSignals(this.vehicleSlug || OBDCore.ProfileStore.getActiveVehicleSlug?.());
+        const targetCmd = `CAN:${cid}`;
+        for (const sig of sigs) {
+          const sCmd = String(sig.command || "").trim().toUpperCase();
+          const sPref = String(sig.response_prefix || "").trim().toUpperCase();
+          if (sCmd === targetCmd || (sCmd === "MONITOR" && sPref === cid)) {
+            const val = OBDCore.decodeSignal(sig, frame.data, item.raw);
+            if (val !== null && val !== undefined && sig.signal_key) {
+              this._record(sig.signal_key, val, payloadHex);
+            }
+          }
+        }
+      }
       if (typeof this._monitorOnFrame === "function") {
         try {
           this._monitorOnFrame(frame, item);

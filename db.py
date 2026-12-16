@@ -2239,7 +2239,7 @@ class StudioDB:
                 )
         return len(payload_rows)
 
-    def log_telemetry_batch(self, session_id, samples):
+    def log_telemetry_batch(self, session_id, samples, replace=False):
         """Inserta un lote de muestras de telemetría en una sola transacción."""
         if not session_id or not samples:
             return 0
@@ -2262,6 +2262,8 @@ class StudioDB:
             ))
         with self._lock:
             with self._connect() as conn:
+                if replace:
+                    conn.execute("DELETE FROM telemetry_samples WHERE session_id = ?", (session_id,))
                 conn.executemany(
                     """
                     INSERT INTO telemetry_samples

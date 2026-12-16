@@ -29,7 +29,7 @@ from protocol_engine import (
     decode_uds_snapshot,
     match_vehicle_profile,
 )
-from protocol_frames import parse_elm_frames
+from protocol_frames import parse_elm_frames, parse_elm_monitor_line, parse_slcan_frame
 from vehicle_catalog import lookup_wmi
 
 
@@ -106,13 +106,64 @@ def _normalize_raw_entry(obj, idx, default_ts=0.0):
         "index": idx,
         "ts": ts_val,
         "iso_time": str(obj.get("iso_time") or "").strip() or None,
+        "direction": str(obj.get("direction") or "").strip().lower() or None,
         "command": cmd,
         "raw_response": raw_response,
+        "assembled_hex": str(obj.get("assembled_hex") or "").strip() or None,
         "module_code": str(obj.get("module_code") or "").strip() or None,
         "tx_id": str(obj.get("tx_id") or "").strip().upper() or None,
         "rx_id": str(obj.get("rx_id") or "").strip().upper() or None,
+        "dialect": str(obj.get("dialect") or "").strip().lower() or None,
+        "bus_protocol": str(obj.get("bus_protocol") or "").strip().upper() or None,
         "status": str(obj.get("status") or "").strip().lower() or None,
         "latency_ms": obj.get("latency_ms"),
+    }
+
+
+def _parse_passive_can_entry(entry, cmd_compact):
+    """Parse raw passive CAN monitor or Lawicel SLCAN frames without ISO-TP PCI assumptions."""
+    raw_resp = (entry.get("raw_response") or "").strip()
+    is_explicit_passive = entry.get("direction") == "rx_passive" or cmd_compact == "MONITOR"
+    lines = [ln.strip() for ln in raw_resp.splitlines() if ln.strip()]
+
+    # Also recognize plain Lawicel SLCAN stream dumps pasted as raw text
+    slcan_first = parse_slcan_frame(lines[0]) if len(lines) == 1 else None
+    if not is_explicit_passive and not (cmd_compact in ("", "RAW") and slcan_first):
+        return None
+
+    frames = []
+    for ln in lines:
+        fr = parse_slcan_frame(ln)
+        if not fr:
+            fr = parse_elm_monitor_line(ln)
+        if fr and not fr.get("error"):
+            frames.append({
+                "rx_id": fr["can_id"],
+                "payload": list(fr.get("data") or []),
+                "is_negative": False,
+                "nrc": None,
+                "passive": True,
+                "raw": fr.get("raw") or ln,
+            })
+    if not frames and is_explicit_passive and entry.get("rx_id") and entry.get("assembled_hex"):
+        hex_tokens = [tok.upper() for tok in entry["assembled_hex"].split() if _is_hex_token(tok.upper())]
+        if hex_tokens:
+            frames.append({
+                "rx_id": entry["rx_id"],
+                "payload": hex_tokens,
+                "is_negative": False,
+                "nrc": None,
+                "passive": True,
+                "raw": raw_resp,
+            })
+
+    if not frames and not is_explicit_passive:
+        return None
+    return {
+        "frames": frames,
+        "negative_responses": [],
+        "errors": [],
+        "passive": True,
     }
 
 
@@ -457,8 +508,9 @@ def _analyze_entries(
 
     for entry in raw_entries:
         raw_resp = entry.get("raw_response") or ""
-        parsed = parse_elm_frames(raw_resp)
         cmd_compact = _compact_cmd(entry.get("command"))
+        passive_parsed = _parse_passive_can_entry(entry, cmd_compact)
+        parsed = passive_parsed if passive_parsed is not None else parse_elm_frames(raw_resp)
         parsed_records.append((entry, cmd_compact, parsed))
 
         if not detected_vin:
@@ -571,6 +623,8 @@ def _analyze_entries(
     decoded_samples_to_persist = []
     entry_summaries = []
     parsed_updates = []
+    passive_can_summary = {}
+    passive_frame_count = 0
 
     for entry, cmd_compact, parsed in parsed_records:
         raw_resp = entry.get("raw_response") or ""
@@ -627,6 +681,46 @@ def _analyze_entries(
             if frame.get("is_negative"):
                 continue
             payload = frame["payload"]
+            if frame.get("passive"):
+                passive_frame_count += 1
+                cid_up = str(rx_id).upper()
+                p_rec = passive_can_summary.get(cid_up)
+                if p_rec is None:
+                    p_rec = {
+                        "can_id": cid_up,
+                        "count": 0,
+                        "dlc": len(payload),
+                        "last_hex": " ".join(payload),
+                        "known_signals": set(),
+                    }
+                    passive_can_summary[cid_up] = p_rec
+                p_rec["count"] += 1
+                p_rec["last_hex"] = " ".join(payload)
+
+                passive_sigs = list(signals_by_cmd.get(f"CAN:{cid_up}", []))
+                for mon_sig in signals_by_cmd.get("MONITOR", []):
+                    if str(mon_sig.get("response_prefix") or "").strip().upper() == cid_up:
+                        passive_sigs.append(mon_sig)
+                for sig in passive_sigs:
+                    val = _decode_signal_value(sig, payload, raw_resp)
+                    if val is None:
+                        continue
+                    p_rec["known_signals"].add(sig["signal_key"])
+                    raw_hex = " ".join(payload)
+                    _record_signal_stat(signal_stats, alerts_seen, sig, val, entry, raw_hex)
+                    entry_decoded.append({
+                        "signal_key": sig["signal_key"],
+                        "value": val,
+                        "unit": sig.get("unit", ""),
+                    })
+                    decoded_samples_to_persist.append({
+                        "ts": entry["ts"],
+                        "signal_key": sig["signal_key"],
+                        "value": val,
+                        "unit": sig.get("unit", ""),
+                        "raw_hex": raw_hex,
+                    })
+                continue
             if not payload:
                 continue
 
@@ -817,6 +911,7 @@ def _analyze_entries(
             "total_entries": len(raw_entries),
             "decoded_signal_count": len(signal_stats),
             "total_samples_decoded": len(decoded_samples_to_persist),
+            "passive_frame_count": passive_frame_count,
             "obd_dtc_count": sum(len(v) for v in obd_dtcs.values()),
             "uds_dtc_count": len(uds_dtcs),
             "alert_count": len(alerts_seen),
@@ -828,6 +923,10 @@ def _analyze_entries(
         },
         "findings": [],
         "signals": signal_stats,
+        "passive_can": {
+            k: {**v, "known_signals": sorted(v["known_signals"])}
+            for k, v in sorted(passive_can_summary.items())
+        },
         "alerts": list(alerts_seen.values()),
         "dtcs": obd_dtcs,
         "freeze_frame": freeze_frame if (freeze_frame["dtc"] or freeze_frame["signals"]) else None,
@@ -1038,11 +1137,11 @@ def analyze_session(
         existing_samples = db.get_session_samples(sid, limit=1, offset=0)
         decoded_samples = report["_decoded_samples"]
         if decoded_samples and (force_redecode or not existing_samples):
-            with db._lock:
-                with db._connect() as conn:
-                    if force_redecode and existing_samples:
-                        conn.execute("DELETE FROM telemetry_samples WHERE session_id = ?", (sid,))
-            persisted_samples = db.log_telemetry_batch(sid, decoded_samples)
+            persisted_samples = db.log_telemetry_batch(
+                sid,
+                decoded_samples,
+                replace=bool(force_redecode and existing_samples),
+            )
 
         updates = []
         for row, (_, parsed_obj, status_val) in zip(raw_rows, report["_parsed_updates"]):

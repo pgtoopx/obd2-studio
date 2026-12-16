@@ -1128,6 +1128,208 @@
     };
   }
 
+  function _stripHexPrefix(payloadHex, prefixHex) {
+    if (!prefixHex) return payloadHex;
+    const prefTokens = String(prefixHex).replace(/\s+/g, "").toUpperCase().match(/.{2}/g) || [];
+    if (!prefTokens.length) return payloadHex;
+    if (payloadHex.length < prefTokens.length) return null;
+    for (let i = 0; i < prefTokens.length; i++) {
+      if (String(payloadHex[i] || "").toUpperCase() !== prefTokens[i]) return null;
+    }
+    return payloadHex.slice(prefTokens.length);
+  }
+
+  /**
+   * Reprocesa offline tramas crudas (OBD/UDS + Monitor pasivo ELM/STM/SLCAN) contra
+   * el catálogo de señales/DBC vigente, sin conexión al adaptador.
+   */
+  function reprocessRawEntries(rawEntries, opts = {}) {
+    const entries = Array.isArray(rawEntries) ? rawEntries : [];
+    const activeSlug = opts.vehicleSlug || ProfileStore?.getActiveVehicleSlug?.();
+    const profSignals = Array.isArray(opts.signals)
+      ? opts.signals
+      : (ProfileStore?.getSignals ? ProfileStore.getSignals(activeSlug) : []);
+
+    const byCmd = new Map();
+    const registerSig = (sig) => {
+      const cmd = String(sig.command || sig.pid || "").replace(/\s+/g, "").toUpperCase();
+      if (!cmd) return;
+      if (!byCmd.has(cmd)) byCmd.set(cmd, []);
+      byCmd.get(cmd).push(sig);
+    };
+    for (const sig of profSignals) registerSig(sig);
+    for (const catSig of SENSOR_CATALOG) {
+      const pid = String(catSig.pid || "").replace(/\s+/g, "").toUpperCase();
+      if (pid && !byCmd.has(pid)) {
+        registerSig({
+          signal_key: catSig.id,
+          id: catSig.id,
+          command: pid,
+          response_prefix: pid.startsWith("01") && pid.length === 4 ? `41${pid.slice(2)}` : null,
+          name: catSig.name,
+          unit: catSig.unit || "",
+          min_bytes: catSig.min_bytes || 1,
+          special_decoder: pid === "ATRV" ? "atrv" : null,
+          legacy_decoder: catSig.decoder,
+        });
+      }
+    }
+
+    const signalStats = {};
+    const passiveCan = {};
+    const rows = [];
+    let rowMapByTime = new Map();
+    let totalSamples = 0;
+    let passiveFrameCount = 0;
+
+    const recordStatAndRow = (sigDef, value, entry) => {
+      if (value === null || value === undefined || Number.isNaN(value)) return;
+      totalSamples += 1;
+      const key = sigDef.signal_key || sigDef.id;
+      const isNum = typeof value === "number" && !Number.isNaN(value);
+      let st = signalStats[key];
+      if (!st) {
+        st = {
+          signal_key: key,
+          name: sigDef.name || key,
+          unit: sigDef.unit || "",
+          command: sigDef.command || "",
+          count: 0,
+          first: value,
+          last: value,
+          min: isNum ? value : null,
+          max: isNum ? value : null,
+          avg: isNum ? value : null,
+          _sum: isNum ? value : 0,
+          _numCount: isNum ? 1 : 0,
+        };
+        signalStats[key] = st;
+      } else {
+        st.last = value;
+        if (isNum) {
+          st.min = st.min === null ? value : Math.min(st.min, value);
+          st.max = st.max === null ? value : Math.max(st.max, value);
+          st._sum += value;
+          st._numCount += 1;
+          st.avg = Math.round((st._sum / st._numCount) * 1000) / 1000;
+        }
+      }
+      st.count += 1;
+
+      const tsKey = entry.iso_time || (entry.ts !== undefined ? String(entry.ts) : `row_${rows.length}`);
+      let row = rowMapByTime.get(tsKey);
+      if (!row) {
+        row = { Timestamp: entry.iso_time || new Date((entry.ts || 0) * 1000).toISOString() };
+        rowMapByTime.set(tsKey, row);
+        rows.push(row);
+      }
+      row[key] = value;
+    };
+
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object") continue;
+      const rawText = String(entry.raw_response ?? entry.raw ?? "").trim();
+      const cmdRaw = String(entry.command ?? entry.cmd ?? "").trim().toUpperCase();
+      const cmdCompact = cmdRaw.replace(/\s+/g, "");
+      const isExplicitPassive = entry.direction === "rx_passive" || cmdCompact === "MONITOR";
+      const lines = rawText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const slcanOne = lines.length === 1 ? parseSlcanFrame(lines[0]) : null;
+      const isPassive = isExplicitPassive || ((cmdCompact === "" || cmdCompact === "RAW") && Boolean(slcanOne));
+
+      if (isPassive) {
+        let frames = [];
+        for (const ln of lines) {
+          const fr = parseSlcanFrame(ln) || parseElmMonitorLine(ln);
+          if (fr && !fr.error) frames.push(fr);
+        }
+        if (!frames.length && isExplicitPassive && entry.rx_id && entry.assembled_hex) {
+          const data = String(entry.assembled_hex).trim().split(/\s+/).filter(_isHexByte).map((x) => x.toUpperCase());
+          if (data.length) frames.push({ can_id: String(entry.rx_id).toUpperCase(), data });
+        }
+        for (const fr of frames) {
+          passiveFrameCount += 1;
+          const cid = String(fr.can_id || "").toUpperCase();
+          if (!passiveCan[cid]) {
+            passiveCan[cid] = { can_id: cid, count: 0, dlc: (fr.data || []).length, last_hex: "", known_signals: new Set() };
+          }
+          const pRec = passiveCan[cid];
+          pRec.count += 1;
+          pRec.last_hex = (fr.data || []).join(" ");
+          const sigs = [...(byCmd.get(`CAN:${cid}`) || [])];
+          for (const ms of (byCmd.get("MONITOR") || [])) {
+            if (String(ms.response_prefix || "").trim().toUpperCase() === cid) sigs.push(ms);
+          }
+          for (const sig of sigs) {
+            const val = decodeSignal(sig, fr.data || [], rawText);
+            if (val !== null && val !== undefined) {
+              pRec.known_signals.add(sig.signal_key || sig.id);
+              recordStatAndRow(sig, val, entry);
+            }
+          }
+        }
+        continue;
+      }
+
+      if (cmdCompact === "ATRV") {
+        const atrvSig = (byCmd.get("ATRV") || [])[0] || { signal_key: "ATRV", name: "Battery Voltage", unit: "V", special_decoder: "atrv" };
+        const val = typeof atrvSig.legacy_decoder === "function"
+          ? atrvSig.legacy_decoder([], rawText)
+          : decodeSignal(atrvSig, [], rawText);
+        recordStatAndRow(atrvSig, val, entry);
+        continue;
+      }
+
+      const parsed = parseElmFrames(rawText);
+      const matched = [...(byCmd.get(cmdCompact) || [])];
+      for (const fr of parsed.frames || []) {
+        if (fr.is_negative || !fr.payload?.length) continue;
+        let frameSigs = matched;
+        if (!frameSigs.length && (!cmdCompact || cmdCompact === "RAW")) {
+          frameSigs = [];
+          for (const arr of byCmd.values()) {
+            for (const s of arr) {
+              if (s.response_prefix && _stripHexPrefix(fr.payload, s.response_prefix) !== null) {
+                frameSigs.push(s);
+              }
+            }
+          }
+        }
+        for (const sig of frameSigs) {
+          const cmdStr = String(sig.command || "").toUpperCase();
+          const pref = sig.response_prefix || (cmdStr.startsWith("01") && cmdStr.length === 4 ? `41${cmdStr.slice(2)}` : null);
+          const dataBytes = pref ? _stripHexPrefix(fr.payload, pref) : fr.payload;
+          if (!dataBytes) continue;
+          const val = typeof sig.legacy_decoder === "function"
+            ? sig.legacy_decoder(dataBytes, rawText)
+            : decodeSignal(sig, dataBytes, rawText);
+          recordStatAndRow(sig, val, entry);
+        }
+      }
+    }
+
+    for (const st of Object.values(signalStats)) {
+      delete st._sum;
+      delete st._numCount;
+    }
+    const cleanPassiveCan = {};
+    for (const [cid, info] of Object.entries(passiveCan)) {
+      cleanPassiveCan[cid] = { ...info, known_signals: [...info.known_signals].sort() };
+    }
+
+    return {
+      ok: true,
+      summary: {
+        total_entries: entries.length,
+        total_samples_decoded: totalSamples,
+        decoded_signal_count: Object.keys(signalStats).length,
+        passive_frame_count: passiveFrameCount,
+      },
+      rows,
+      signals: signalStats,
+      passive_can: cleanPassiveCan,
+    };
+  }
+
   function extractResponsePayload(rawText, expectedPrefixHex = null) {
     const parsed = parseElmFrames(rawText);
     let prefixBytes = [];
@@ -4267,6 +4469,7 @@
     encodeSlcanFrame,
     parseElmMonitorLine,
     parseDbc,
+    reprocessRawEntries,
     ISO14229_IDENT_DIDS,
     resolveDpfConfig,
     DpfRegenMonitor,

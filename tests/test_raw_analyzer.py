@@ -198,6 +198,68 @@ class TestRawAnalyzer(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertIn("error", res)
 
+    def test_analyze_passive_slcan_and_monitor_frames_with_dbc_and_force_redecode(self):
+        from dbc_importer import import_dbc_signalset
+
+        dbc_text = (
+            'BO_ 207 ENGINE_DATA: 8 ECM\n'
+            ' SG_ EngineRPM : 7|16@0+ (0.25,0) [0|8000] "rpm" Vector__XXX\n'
+            ' SG_ OilTemp : 16|8@1- (1,-40) [-40|215] "C" Vector__XXX\n'
+            ' SG_ GearState : 31|4@0+ (1,0) [0|15] "" Vector__XXX\n'
+            'VAL_ 207 GearState 0 "Park" 3 "Drive" ;\n'
+        )
+        import_dbc_signalset(self.db, "generic_obd2", dbc_text)
+
+        # 1. Plain Lawicel SLCAN passive stream text
+        slcan_dump = "t0CF81770EC3500000000\rt1804AABBCCDD\r"
+        raw_res = analyze_raw(slcan_dump, db=self.db, vehicle_slug="generic_obd2")
+        self.assertTrue(raw_res["ok"])
+        self.assertEqual(raw_res["summary"]["bus_error_count"], 0)
+        self.assertEqual(raw_res["summary"]["passive_frame_count"], 2)
+        self.assertEqual(raw_res["signals"]["CAN_0CF_ENGINERPM"]["last"], 1500)
+        self.assertEqual(raw_res["signals"]["CAN_0CF_OILTEMP"]["last"], -60)
+        self.assertEqual(raw_res["signals"]["CAN_0CF_GEARSTATE"]["last"], "Drive")
+        self.assertIn("0CF", raw_res["passive_can"])
+        self.assertIn("180", raw_res["passive_can"])
+
+        # 2. Existing SQLite session with rx_passive MONITOR rows + atomic force_redecode
+        sid = self.db.create_session(vehicle_slug="generic_obd2", mode="slcan", adapter_version="SLCAN")
+        self.db.log_raw_bus_batch(sid, [
+            {
+                "ts": 100.1,
+                "iso_time": "2026-12-15T10:00:01Z",
+                "direction": "rx_passive",
+                "module_code": "CAN_MON",
+                "tx_id": None,
+                "rx_id": "0CF",
+                "command": "MONITOR",
+                "raw_response": "0CF 17 70 EC 35 00 00 00 00",
+                "dialect": "slcan",
+            },
+            {
+                "ts": 100.2,
+                "iso_time": "2026-12-15T10:00:02Z",
+                "direction": "rx_passive",
+                "module_code": "CAN_MON",
+                "tx_id": None,
+                "rx_id": "180",
+                "command": "MONITOR",
+                "raw_response": "180 AA BB CC DD",
+                "dialect": "slcan",
+            },
+        ])
+        # Seed stale telemetry row to prove force_redecode replaces atomically without duplicating
+        self.db.log_telemetry_batch(sid, [{"ts": 99.0, "signal_key": "STALE_PID", "value": 1, "unit": "", "raw_hex": ""}])
+
+        re_res = analyze_session(self.db, sid, vehicle_slug="generic_obd2", persist_decode=True, force_redecode=True)
+        self.assertTrue(re_res["ok"])
+        self.assertEqual(re_res["summary"]["bus_error_count"], 0)
+        self.assertEqual(re_res["persisted_samples"], 3)
+        samples = self.db.get_session_samples(sid)
+        keys = {s["signal_key"] for s in samples}
+        self.assertNotIn("STALE_PID", keys)
+        self.assertEqual(keys, {"CAN_0CF_ENGINERPM", "CAN_0CF_OILTEMP", "CAN_0CF_GEARSTATE"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1989,6 +1989,62 @@ VAL_ 207 GearState 0 "Park" 3 "Drive" 4 "Reverse" ;
   assert.ok(sigs.some((s) => s.signal_key === "CAN_0CF_ENGINERPM"));
 });
 
+test("Etapa 3: OBDCore.reprocessRawEntries passive+OBD and DirectELMEngine live passive DBC decoding", async () => {
+  const obd = loadOBDCore();
+  obd.ProfileStore.backendAvailable = false;
+  obd.ProfileStore.vehicles = {
+    generic_obd2: {
+      slug: "generic_obd2",
+      name: "Universal OBD-II",
+      modules: [],
+      signals: [],
+    },
+  };
+  obd.ProfileStore.activeSlug = "generic_obd2";
+  const dbc = `BO_ 207 ENGINE_DATA: 8 ECM
+ SG_ EngineRPM : 7|16@0+ (0.25,0) [0|8000] "rpm" Vector__XXX
+ SG_ OilTemp : 16|8@1- (1,-40) [-40|215] "C" Vector__XXX
+ SG_ GearState : 31|4@0+ (1,0) [0|15] "" Vector__XXX
+VAL_ 207 GearState 3 "Drive" ;
+`;
+  await obd.ProfileStore.importDbcSignals("generic_obd2", dbc);
+  assert.equal(typeof obd.reprocessRawEntries, "function");
+
+  const re = obd.reprocessRawEntries([
+    { iso_time: "2026-12-15T10:00:00Z", cmd: "0105", raw: "7E8 03 41 05 5A" },
+    { iso_time: "2026-12-15T10:00:01Z", cmd: "MONITOR", rx_id: "0CF", raw: "0CF 17 70 EC 35 00 00 00 00", dialect: "slcan" },
+    { iso_time: "2026-12-15T10:00:02Z", cmd: "MONITOR", rx_id: "180", raw: "180 AA BB", dialect: "slcan" },
+  ], { vehicleSlug: "generic_obd2" });
+
+  assert.equal(re.ok, true);
+  assert.equal(re.summary.passive_frame_count, 2);
+  assert.equal(re.signals["0105"].last, 50);
+  assert.equal(re.signals.CAN_0CF_ENGINERPM.last, 1500);
+  assert.equal(re.signals.CAN_0CF_OILTEMP.last, -60);
+  assert.equal(re.signals.CAN_0CF_GEARSTATE.last, "Drive");
+  assert.equal(re.passive_can["180"].count, 1);
+  assert.ok(re.rows.some((r) => r.CAN_0CF_ENGINERPM === 1500 && r.CAN_0CF_OILTEMP === -60));
+
+  // Live passive DBC decoding via DirectELMEngine._pushMonitorFrame inside transports sandbox
+  const trSandbox = loadTransportsSandbox();
+  trSandbox.OBDCore.ProfileStore.backendAvailable = false;
+  trSandbox.OBDCore.ProfileStore.vehicles = {
+    generic_obd2: {
+      slug: "generic_obd2",
+      name: "Universal OBD-II",
+      modules: [],
+      signals: [],
+    },
+  };
+  trSandbox.OBDCore.ProfileStore.activeSlug = "generic_obd2";
+  await trSandbox.OBDCore.ProfileStore.importDbcSignals("generic_obd2", dbc);
+  const eng = new trSandbox.OBDTransports.DirectELMEngine();
+  eng.vehicleSlug = "generic_obd2";
+  eng._pushMonitorFrame({ can_id: "0CF", data: ["17", "70", "EC", "35", "00", "00", "00", "00"], payload_hex: "17 70 EC 35 00 00 00 00", raw: "t0CF81770EC3500000000" }, "slcan");
+  assert.equal(eng.latest.CAN_0CF_ENGINERPM?.value, 1500);
+  assert.equal(eng.latest.CAN_0CF_OILTEMP?.value, -60);
+});
+
 
 
 
