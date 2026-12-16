@@ -535,3 +535,161 @@ def extract_response_payload(raw_text, expected_prefix_hex=None):
 
     first_nrc = parsed["negative_responses"][0] if parsed["negative_responses"] else None
     return [], first_nrc, parsed
+
+
+SLCAN_BAUD_CMDS = {
+    10: "S0",
+    20: "S1",
+    50: "S2",
+    100: "S3",
+    125: "S4",
+    250: "S5",
+    500: "S6",
+    800: "S7",
+    1000: "S8",
+}
+
+_SLCAN_HEX_RE = re.compile(r"^[0-9A-F]+$")
+
+
+def parse_slcan_frame(line):
+    """
+    Parsea una trama Lawicel SLCAN (`t<III><L><D...>`, `T<IIIIIIII><L><D...>`, `r`, `R`)
+    con timestamp opcional de 4 dígitos hex (`Z1`). Devuelve dict o None si no es una trama CAN.
+    """
+    raw = str(line or "").strip().replace("\r", "").replace("\n", "")
+    if len(raw) < 5:
+        return None
+    kind = raw[0]
+    if kind not in ("t", "T", "r", "R"):
+        return None
+    extended = kind in ("T", "R")
+    rtr = kind in ("r", "R")
+    id_len = 8 if extended else 3
+    if len(raw) < 1 + id_len + 1:
+        return None
+
+    can_id = raw[1 : 1 + id_len].upper()
+    if not _SLCAN_HEX_RE.match(can_id):
+        return None
+    dlc_ch = raw[1 + id_len]
+    if dlc_ch not in "012345678":
+        return None
+    dlc = int(dlc_ch)
+
+    rest = raw[1 + id_len + 1 :].upper()
+    if rest and not _SLCAN_HEX_RE.match(rest):
+        return None
+
+    if rtr:
+        if len(rest) not in (0, 4):
+            return None
+        ts_hex = rest if len(rest) == 4 else None
+        return {
+            "kind": kind,
+            "can_id": can_id,
+            "extended": extended,
+            "rtr": True,
+            "dlc": dlc,
+            "data": [],
+            "payload_hex": "",
+            "timestamp_hex": ts_hex,
+            "raw": raw,
+        }
+
+    expected_hex_len = dlc * 2
+    if len(rest) == expected_hex_len:
+        ts_hex = None
+    elif len(rest) == expected_hex_len + 4:
+        ts_hex = rest[expected_hex_len:]
+    else:
+        return None
+
+    data_hex = rest[:expected_hex_len]
+    data = [data_hex[i : i + 2] for i in range(0, expected_hex_len, 2)]
+    return {
+        "kind": kind,
+        "can_id": can_id,
+        "extended": extended,
+        "rtr": False,
+        "dlc": dlc,
+        "data": data,
+        "payload_hex": " ".join(data),
+        "timestamp_hex": ts_hex,
+        "raw": raw,
+    }
+
+
+def encode_slcan_frame(can_id, data_bytes=None, extended=None, rtr=False):
+    """Codifica una trama CAN al formato Lawicel SLCAN (`t`/`T`/`r`/`R`)."""
+    cid_clean = re.sub(r"\s+", "", str(can_id or "").strip().upper())
+    if cid_clean.startswith("0X"):
+        cid_clean = cid_clean[2:]
+    if not cid_clean or not _SLCAN_HEX_RE.match(cid_clean):
+        raise ValueError(f"CAN ID inválido para SLCAN: {can_id!r}")
+
+    is_ext = (len(cid_clean) > 3) if extended is None else bool(extended)
+    cid_fmt = cid_clean.zfill(8) if is_ext else cid_clean.zfill(3)
+    if len(cid_fmt) != (8 if is_ext else 3):
+        raise ValueError(f"CAN ID fuera de rango para SLCAN: {can_id!r}")
+
+    raw_items = list(data_bytes or [])
+    if len(raw_items) > 8:
+        raise ValueError(f"DLC CAN máximo es 8 bytes (recibido {len(raw_items)})")
+    dlc = len(raw_items)
+
+    if rtr:
+        kind = "R" if is_ext else "r"
+        return f"{kind}{cid_fmt}{dlc}"
+
+    hex_bytes = []
+    for item in raw_items:
+        if isinstance(item, int):
+            if not (0 <= item <= 255):
+                raise ValueError(f"Byte fuera de rango: {item}")
+            hex_bytes.append(f"{item:02X}")
+        else:
+            b_str = str(item).strip().upper()
+            if len(b_str) == 1:
+                b_str = f"0{b_str}"
+            if not _is_hex_byte(b_str):
+                raise ValueError(f"Byte hex inválido para SLCAN: {item!r}")
+            hex_bytes.append(b_str)
+
+    kind = "T" if is_ext else "t"
+    return f"{kind}{cid_fmt}{dlc}{''.join(hex_bytes)}"
+
+
+def parse_elm_monitor_line(line):
+    """
+    Parsea una línea cruda de monitor pasivo ELM/STN (`ATMA` / `STM` con `ATH1`),
+    ej. `0CF 80 12 34 00 FF 1A 2B 3C` o `18FEF100 FF 00 4A ...`.
+    Devuelve dict o None si la línea es un marcador de control/error.
+    """
+    raw = str(line or "").strip().replace(">", "").strip()
+    if not raw:
+        return None
+    upper = raw.upper()
+    if upper in _ELM_IGNORE_LINES or any(upper == m or upper.startswith(m) for m in _ELM_ERROR_MARKERS):
+        return None
+
+    has_data_error = "<DATA ERROR>" in upper
+    clean_upper = upper.replace("<DATA ERROR>", "").strip()
+    tokens = clean_upper.split()
+    if not tokens or not _is_can_id(tokens[0]):
+        return None
+
+    can_id = tokens[0]
+    data = [t for t in tokens[1:] if _is_hex_byte(t)]
+    if len(data) != len(tokens) - 1 or len(data) > 8:
+        return None
+
+    return {
+        "can_id": can_id,
+        "extended": len(can_id) == 8,
+        "dlc": len(data),
+        "data": data,
+        "payload_hex": " ".join(data),
+        "error": "DATA ERROR" if has_data_error else None,
+        "raw": raw,
+    }

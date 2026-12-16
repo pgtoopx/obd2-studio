@@ -682,6 +682,71 @@ class TestProtocolEngine(unittest.TestCase):
         self.assertEqual(res_iso["ecus"][0]["rx_id"], "10")
         self.assertEqual(res_iso["ecus"][0]["bus_protocol"], "ATSP3")
 
+    def test_etapa2_slcan_and_monitor_line_codecs(self):
+        from protocol_frames import (
+            SLCAN_BAUD_CMDS,
+            encode_slcan_frame,
+            parse_elm_monitor_line,
+            parse_slcan_frame,
+        )
+
+        self.assertEqual(SLCAN_BAUD_CMDS[500], "S6")
+        self.assertEqual(SLCAN_BAUD_CMDS[250], "S5")
+        self.assertEqual(SLCAN_BAUD_CMDS[125], "S4")
+
+        f11 = parse_slcan_frame("t7E8804410C0FA0000000")
+        self.assertEqual(f11["can_id"], "7E8")
+        self.assertFalse(f11["extended"])
+        self.assertFalse(f11["rtr"])
+        self.assertEqual(f11["dlc"], 8)
+        self.assertEqual(f11["data"], ["04", "41", "0C", "0F", "A0", "00", "00", "00"])
+        self.assertIsNone(f11["timestamp_hex"])
+
+        f_ts = parse_slcan_frame("t1232AABB01A4")
+        self.assertEqual(f_ts["can_id"], "123")
+        self.assertEqual(f_ts["dlc"], 2)
+        self.assertEqual(f_ts["data"], ["AA", "BB"])
+        self.assertEqual(f_ts["timestamp_hex"], "01A4")
+
+        f29 = parse_slcan_frame("T18DAF1108037F2231AAAAAAAA")
+        self.assertEqual(f29["can_id"], "18DAF110")
+        self.assertTrue(f29["extended"])
+        self.assertEqual(f29["data"][:4], ["03", "7F", "22", "31"])
+
+        frtr = parse_slcan_frame("r1234")
+        self.assertEqual(frtr["can_id"], "123")
+        self.assertTrue(frtr["rtr"])
+        self.assertEqual(frtr["dlc"], 4)
+        self.assertEqual(frtr["data"], [])
+
+        self.assertIsNone(parse_slcan_frame("OK"))
+        self.assertIsNone(parse_slcan_frame("t7E8Z"))
+
+        self.assertEqual(
+            encode_slcan_frame("7DF", ["02", "01", "0C", "00", "00", "00", "00", "00"]),
+            "t7DF802010C0000000000",
+        )
+        self.assertEqual(
+            encode_slcan_frame("18DB33F1", ["02", "09", "02"]),
+            "T18DB33F13020902",
+        )
+        self.assertEqual(encode_slcan_frame("123", [0, 0, 0, 0], rtr=True), "r1234")
+
+        m11 = parse_elm_monitor_line("0CF 80 12 34 00 FF 1A 2B 3C")
+        self.assertEqual(m11["can_id"], "0CF")
+        self.assertFalse(m11["extended"])
+        self.assertEqual(m11["dlc"], 8)
+        self.assertEqual(m11["data"], ["80", "12", "34", "00", "FF", "1A", "2B", "3C"])
+
+        m29 = parse_elm_monitor_line("18FEF100 FF 00 4A FF FF FF FF FF")
+        self.assertEqual(m29["can_id"], "18FEF100")
+        self.assertTrue(m29["extended"])
+        self.assertEqual(m29["dlc"], 8)
+
+        self.assertIsNone(parse_elm_monitor_line("STOPPED"))
+        self.assertIsNone(parse_elm_monitor_line("BUFFER FULL"))
+
+
 
 
 class TestDatabaseAndInheritance(unittest.TestCase):

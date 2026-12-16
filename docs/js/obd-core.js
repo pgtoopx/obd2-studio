@@ -836,6 +836,143 @@
     return result;
   }
 
+  const SLCAN_BAUD_CMDS = {
+    10: "S0",
+    20: "S1",
+    50: "S2",
+    100: "S3",
+    125: "S4",
+    250: "S5",
+    500: "S6",
+    800: "S7",
+    1000: "S8",
+  };
+
+  const _SLCAN_HEX_RE = /^[0-9A-F]+$/;
+
+  function parseSlcanFrame(line) {
+    const raw = String(line || "").trim().replace(/[\r\n]+/g, "");
+    if (raw.length < 5) return null;
+    const kind = raw[0];
+    if (!["t", "T", "r", "R"].includes(kind)) return null;
+    const extended = kind === "T" || kind === "R";
+    const rtr = kind === "r" || kind === "R";
+    const idLen = extended ? 8 : 3;
+    if (raw.length < 1 + idLen + 1) return null;
+
+    const canId = raw.slice(1, 1 + idLen).toUpperCase();
+    if (!_SLCAN_HEX_RE.test(canId)) return null;
+    const dlcCh = raw[1 + idLen];
+    if (!/^[0-8]$/.test(dlcCh)) return null;
+    const dlc = parseInt(dlcCh, 10);
+
+    const rest = raw.slice(1 + idLen + 1).toUpperCase();
+    if (rest && !_SLCAN_HEX_RE.test(rest)) return null;
+
+    if (rtr) {
+      if (rest.length !== 0 && rest.length !== 4) return null;
+      return {
+        kind,
+        can_id: canId,
+        extended,
+        rtr: true,
+        dlc,
+        data: [],
+        payload_hex: "",
+        timestamp_hex: rest.length === 4 ? rest : null,
+        raw,
+      };
+    }
+
+    const expectedHexLen = dlc * 2;
+    let tsHex = null;
+    if (rest.length === expectedHexLen + 4) {
+      tsHex = rest.slice(expectedHexLen);
+    } else if (rest.length !== expectedHexLen) {
+      return null;
+    }
+
+    const dataHex = rest.slice(0, expectedHexLen);
+    const data = [];
+    for (let i = 0; i < expectedHexLen; i += 2) {
+      data.push(dataHex.slice(i, i + 2));
+    }
+    return {
+      kind,
+      can_id: canId,
+      extended,
+      rtr: false,
+      dlc,
+      data,
+      payload_hex: data.join(" "),
+      timestamp_hex: tsHex,
+      raw,
+    };
+  }
+
+  function encodeSlcanFrame(canId, dataBytes = [], extended = null, rtr = false) {
+    let cidClean = String(canId || "").trim().toUpperCase().replace(/\s+/g, "");
+    if (cidClean.startsWith("0X")) cidClean = cidClean.slice(2);
+    if (!cidClean || !_SLCAN_HEX_RE.test(cidClean)) {
+      throw new Error(`Invalid CAN ID for SLCAN: ${canId}`);
+    }
+    const isExt = extended === null || extended === undefined ? cidClean.length > 3 : Boolean(extended);
+    const cidFmt = isExt ? cidClean.padStart(8, "0") : cidClean.padStart(3, "0");
+    if (cidFmt.length !== (isExt ? 8 : 3)) {
+      throw new Error(`CAN ID out of range for SLCAN: ${canId}`);
+    }
+
+    const rawItems = Array.isArray(dataBytes) ? dataBytes : Array.from(dataBytes || []);
+    if (rawItems.length > 8) {
+      throw new Error(`Max CAN DLC is 8 bytes (got ${rawItems.length})`);
+    }
+    const dlc = rawItems.length;
+    if (rtr) {
+      return `${isExt ? "R" : "r"}${cidFmt}${dlc}`;
+    }
+
+    const hexBytes = rawItems.map((item) => {
+      if (typeof item === "number") {
+        if (!Number.isInteger(item) || item < 0 || item > 255) {
+          throw new Error(`Byte out of range: ${item}`);
+        }
+        return item.toString(16).toUpperCase().padStart(2, "0");
+      }
+      const bStr = String(item).trim().toUpperCase().padStart(2, "0");
+      if (!_isHexByte(bStr)) {
+        throw new Error(`Invalid hex byte for SLCAN: ${item}`);
+      }
+      return bStr;
+    });
+
+    return `${isExt ? "T" : "t"}${cidFmt}${dlc}${hexBytes.join("")}`;
+  }
+
+  function parseElmMonitorLine(line) {
+    const raw = String(line || "").trim().replace(/>/g, "").trim();
+    if (!raw) return null;
+    const upper = raw.toUpperCase();
+    if (_ELM_IGNORE_LINES.has(upper) || _ELM_ERROR_MARKERS.some((m) => upper === m || upper.startsWith(m))) {
+      return null;
+    }
+    const hasDataError = upper.includes("<DATA ERROR>");
+    const cleanUpper = upper.replace(/<DATA ERROR>/g, "").trim();
+    const tokens = cleanUpper.split(/\s+/);
+    if (!tokens.length || !_isCanId(tokens[0])) return null;
+    const canId = tokens[0];
+    const data = tokens.slice(1).filter(_isHexByte);
+    if (data.length !== tokens.length - 1 || data.length > 8) return null;
+    return {
+      can_id: canId,
+      extended: canId.length === 8,
+      dlc: data.length,
+      data,
+      payload_hex: data.join(" "),
+      error: hasDataError ? "DATA ERROR" : null,
+      raw,
+    };
+  }
+
   function extractResponsePayload(rawText, expectedPrefixHex = null) {
     const parsed = parseElmFrames(rawText);
     let prefixBytes = [];
@@ -3909,8 +4046,12 @@
     DTC_DESCRIPTIONS,
     NRC_DESCRIPTIONS,
     BUS_PROTOCOLS,
+    SLCAN_BAUD_CMDS,
     normalizeBusProtocol,
     formatBusProtocolCmd,
+    parseSlcanFrame,
+    encodeSlcanFrame,
+    parseElmMonitorLine,
     ISO14229_IDENT_DIDS,
     resolveDpfConfig,
     DpfRegenMonitor,

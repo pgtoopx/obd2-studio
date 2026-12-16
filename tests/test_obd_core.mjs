@@ -1598,4 +1598,40 @@ test("Etapa 1: DirectELMEngine.initELM fingerprints STN/ATH1/ATDPN, RawBusBuffer
   await ser.disconnect();
 });
 
+test("Etapa 2: SLCAN and passive ATMA/STM frame codecs match Python parity", () => {
+  const core = loadOBDCore();
+  assert.equal(core.SLCAN_BAUD_CMDS[500], "S6");
+  assert.equal(core.SLCAN_BAUD_CMDS[250], "S5");
+
+  const f11 = core.parseSlcanFrame("t7E8804410C0FA0000000");
+  assert.equal(f11.can_id, "7E8");
+  assert.equal(f11.extended, false);
+  assert.equal(f11.dlc, 8);
+  assert.deepEqual(Array.from(f11.data), ["04", "41", "0C", "0F", "A0", "00", "00", "00"]);
+
+  const fTs = core.parseSlcanFrame("t1232AABB01A4");
+  assert.equal(fTs.can_id, "123");
+  assert.equal(fTs.timestamp_hex, "01A4");
+  assert.deepEqual(Array.from(fTs.data), ["AA", "BB"]);
+
+  const f29 = core.parseSlcanFrame("T18DAF1108037F2231AAAAAAAA");
+  assert.equal(f29.can_id, "18DAF110");
+  assert.equal(f29.extended, true);
+  assert.deepEqual(Array.from(f29.data.slice(0, 4)), ["03", "7F", "22", "31"]);
+
+  assert.equal(core.parseSlcanFrame("OK"), null);
+  assert.equal(
+    core.encodeSlcanFrame("7DF", ["02", "01", "0C", "00", "00", "00", "00", "00"]),
+    "t7DF802010C0000000000"
+  );
+  assert.equal(core.encodeSlcanFrame("18DB33F1", ["02", "09", "02"]), "T18DB33F13020902");
+
+  const m11 = core.parseElmMonitorLine("0CF 80 12 34 00 FF 1A 2B 3C");
+  assert.equal(m11.can_id, "0CF");
+  assert.equal(m11.extended, false);
+  assert.equal(m11.dlc, 8);
+  assert.equal(core.parseElmMonitorLine("STOPPED"), null);
+});
+
+
 
