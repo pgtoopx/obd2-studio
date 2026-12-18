@@ -128,6 +128,9 @@ const DEFAULT_APP_SETTINGS = {
   keepScreenAwake: false,
   compactUi: false,
   showMinMaxBadges: true,
+  monitorViewMode: "list",
+  monitorThermalExpanded: false,
+  monitorDpfExpanded: false,
   audioEnabled: false,
   audioVolume: 0.25,
   audioTone: "soft",
@@ -255,6 +258,9 @@ const AppSettings = {
     d.keepScreenAwake = Boolean(d.keepScreenAwake);
     d.compactUi = Boolean(d.compactUi);
     d.showMinMaxBadges = d.showMinMaxBadges !== false;
+    d.monitorViewMode = d.monitorViewMode === "cards" ? "cards" : "list";
+    d.monitorThermalExpanded = Boolean(d.monitorThermalExpanded);
+    d.monitorDpfExpanded = Boolean(d.monitorDpfExpanded);
     d.audioEnabled = Boolean(d.audioEnabled);
     d.audioVolume = Math.round(_clampNum(d.audioVolume, 0.05, 1.0, 0.25) * 100) / 100;
     d.audioTone = ["soft", "workshop", "critical"].includes(d.audioTone) ? d.audioTone : "soft";
@@ -574,6 +580,12 @@ function applyAppSettingsRuntime(changedKey = null) {
   if ((changedKey === "alertEctWarn" || changedKey === "alertEctCrit") && activeTab === "monitor" && typeof updatePostAssemblyUI === "function") {
     updatePostAssemblyUI();
   }
+  if (changedKey === "monitorViewMode" && typeof renderPostAssemblySkeleton === "function") {
+    renderPostAssemblySkeleton();
+  }
+  if ((!changedKey || changedKey === "monitorThermalExpanded" || changedKey === "monitorDpfExpanded") && typeof syncMonitorSectionCollapseUI === "function") {
+    syncMonitorSectionCollapseUI();
+  }
   syncSettingsControlsFromStore();
 }
 
@@ -768,13 +780,17 @@ function getSignalMeta(id) {
       ...fromProfile,
       id: fromProfile.signal_key,
       pid: fromProfile.command,
+      module_code: fromProfile.module_code || "ECM",
       short: fromProfile.short_name || fromCatalog?.short || fromProfile.signal_key,
       min: fromProfile.min_val ?? fromCatalog?.min ?? 0,
       max: fromProfile.max_val ?? fromCatalog?.max ?? 100,
       decoder: fromCatalog?.decoder || null,
     };
   }
-  return fromCatalog || { id, pid: id, name: id, short: id, unit: "", min: 0, max: 100, description: "" };
+  if (fromCatalog) {
+    return { ...fromCatalog, module_code: fromCatalog.module_code || "ECM" };
+  }
+  return { id, pid: id, module_code: "ECM", name: id, short: id, unit: "", min: 0, max: 100, description: "" };
 }
 
 function getSupportedIds() {

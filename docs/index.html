@@ -274,102 +274,151 @@
         </div>
       </div>
 
-      <!-- Control Térmico -->
-      <div class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl border-t-2 border-t-amber-500/60">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
-          <div>
-            <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-              <span>🌡️</span> Control Térmico
-            </h2>
-            <p class="text-xs text-slate-400">Refrigerante, aceite y temperaturas auxiliares en tiempo real.</p>
-          </div>
-          <div class="flex items-center gap-2">
-            <div id="thermalPhasePill" class="px-3 py-1 rounded-full text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700">
-              Esperando datos...
-            </div>
-            <button onclick="resetMinMax()" class="px-2.5 py-1 rounded-lg text-[11px] bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300" title="Reiniciar picos mínimos y máximos">
-              ↺ Reiniciar picos
-            </button>
-          </div>
-        </div>
-
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div id="coolantMainCard" class="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between">
-            <div class="flex justify-between items-start">
-              <div>
-                <div class="text-xs text-slate-300 font-semibold uppercase tracking-wider">Refrigerante (ECT)</div>
-                <div class="text-[11px] text-slate-400 font-mono">PID 0105 • Alerta &ge; 96°C</div>
-              </div>
-              <span id="coolantStatusTag" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-300">--</span>
-            </div>
-            <div class="my-3 flex items-baseline justify-between">
-              <div class="flex items-baseline gap-2">
-                <span id="val_0105" class="text-4xl sm:text-5xl font-black font-mono text-white">--</span>
-                <span class="text-xl text-slate-400 font-bold">°C</span>
-              </div>
-              <div id="mm_0105" class="text-[11px] font-mono text-slate-400 text-right">Mín -- / Máx --</div>
-            </div>
-            <div class="space-y-1.5">
-              <div class="w-full h-3 bg-slate-800 rounded-full overflow-hidden flex">
-                <div id="coolantBar" class="h-full bg-sky-400 transition-all duration-300" style="width: 0%"></div>
-              </div>
-              <div class="flex justify-between text-[11px] font-mono text-slate-400">
-                <span>0°C</span>
-                <span class="text-emerald-400">85°C (Óptimo)</span>
-                <span class="text-amber-400">96°C</span>
-                <span class="text-red-400">110°C</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="lg:col-span-2 bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col">
-            <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-              <span class="text-xs font-bold text-slate-300">Evolución Térmica</span>
-              <div class="flex items-center gap-3 text-[11px]">
-                <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-400 inline-block"></span> Refrigerante (0105)</span>
-                <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block"></span> Gas EGR (016B)</span>
-                <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block"></span> Aceite (015C)</span>
-              </div>
-            </div>
-            <div class="relative flex-1 min-h-[160px]">
-              <canvas id="thermalChart" class="w-full h-full"></canvas>
-            </div>
-          </div>
-        </div>
-
-        <div id="thermalMiniGrid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5 mt-4"></div>
-      </div>
-
-      <!-- Telemetría de Motor, Admisión y Eléctrica -->
+      <!-- Telemetría en Vivo (Listado simple línea a línea / Tarjetas) -->
       <div id="intakeTelemetryCard" class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
           <div>
             <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
               <span>🌀</span> Telemetría en Vivo
             </h2>
-            <p class="text-xs text-slate-400">Motor, admisión, alimentación eléctrica y picos de sesión.</p>
+            <p class="text-xs text-slate-400">Valores capturados en tiempo real, línea a línea o en tarjetas.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
+            <div class="inline-flex rounded-xl bg-slate-900 border border-slate-700 p-0.5" role="group" aria-label="Modo de vista de sensores">
+              <button type="button" id="btnMonitorViewList" onclick="setMonitorViewMode('list')" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-sky-500 text-slate-950 transition">
+                ☰ Lista
+              </button>
+              <button type="button" id="btnMonitorViewCards" onclick="setMonitorViewMode('cards')" class="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-300 hover:text-white transition">
+                ▦ Tarjetas
+              </button>
+            </div>
+            <button type="button" onclick="resetMinMax()" class="px-2.5 py-1 rounded-xl text-xs bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300" title="Reiniciar picos mínimos y máximos">
+              ↺ Picos
+            </button>
             <button type="button" id="btnToggleEmptySkeletons" onclick="toggleEmptySkeletons()" class="hidden min-h-[36px] px-3 py-1 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition" aria-expanded="false">
-              Ver tarjetas en espera ▾
+              Ver sensores en espera ▾
             </button>
             <div id="boostDeltaPill" class="self-start sm:self-auto px-3 py-1 rounded-full text-xs font-mono font-bold bg-slate-800 text-slate-300 border border-slate-700">
               Boost neto: -- bar
             </div>
           </div>
         </div>
+
+        <div id="monitorFilterBar" class="grid grid-cols-1 sm:grid-cols-12 gap-2 mb-3 items-center">
+          <div class="sm:col-span-3">
+            <select id="monitorFilterModule" aria-label="Filtrar por módulo ECU" onchange="onMonitorFilterChange()" class="w-full px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-sky-500">
+              <option value="all">Todos los módulos</option>
+            </select>
+          </div>
+          <div class="sm:col-span-5">
+            <input id="monitorFilterSearch" type="text" aria-label="Filtrar sensor por nombre o PID" oninput="onMonitorFilterChange()" placeholder="Filtrar sensor, PID o unidad..." class="w-full px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-sky-500" />
+          </div>
+          <div class="sm:col-span-4 flex items-center justify-between gap-2">
+            <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
+              <input id="monitorFilterOnlyData" type="checkbox" onchange="onMonitorFilterChange()" class="accent-sky-400 w-3.5 h-3.5 rounded" />
+              <span>Solo con datos</span>
+            </label>
+            <span id="monitorVisibleCount" class="text-[11px] font-mono text-slate-400 shrink-0">0 / 0</span>
+          </div>
+        </div>
+
         <div id="intakeLevelsEmptyNote" class="hidden text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
-          <span>Las tarjetas en espera están ocultas sin conexión activa.</span>
+          <span>Los sensores en espera están ocultos sin conexión activa.</span>
           <button type="button" onclick="toggleEmptySkeletons()" class="text-sky-300 hover:underline font-semibold shrink-0">Mostrar</button>
         </div>
         <div id="intakeLevelsCollapseWrap">
-          <div id="intakeLevelsGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3"></div>
+          <div id="intakeLevelsListWrap" class="overflow-x-auto rounded-xl border border-slate-800/80 bg-slate-950/60">
+            <table class="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr class="text-[11px] text-slate-400 border-b border-slate-800 bg-slate-900/60">
+                  <th class="hidden sm:table-cell py-2 px-2.5 font-medium w-20">Módulo</th>
+                  <th class="py-2 px-2.5 font-medium">Sensor</th>
+                  <th class="hidden sm:table-cell py-2 px-2.5 font-medium w-24">PID</th>
+                  <th class="py-2 px-2.5 text-right font-medium">Valor en vivo</th>
+                  <th class="py-2 px-2.5 text-right font-medium whitespace-nowrap">Mín / Máx</th>
+                </tr>
+              </thead>
+              <tbody id="intakeLevelsTableBody" class="divide-y divide-slate-800/60"></tbody>
+            </table>
+          </div>
+          <div id="intakeLevelsGrid" class="hidden grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3"></div>
         </div>
       </div>
 
-      <!-- DPF & Regeneración Térmica (Unificado al vehículo activo) -->
+      <!-- Control Térmico (Colapsable) -->
+      <div id="thermalControlCard" class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl border-t-2 border-t-amber-500/60">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+              <span>🌡️</span> Control Térmico
+            </h2>
+            <p class="text-xs text-slate-400">Refrigerante, aceite y gráfica térmica en tiempo real.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <div id="thermalPhasePill" class="px-3 py-1 rounded-full text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700">
+              Esperando datos...
+            </div>
+            <button onclick="resetMinMax()" class="px-2.5 py-1 rounded-lg text-[11px] bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300" title="Reiniciar picos mínimos y máximos">
+              ↺ Reiniciar picos
+            </button>
+            <button type="button" id="btnToggleThermalSection" onclick="toggleMonitorSection('thermal')" aria-expanded="false" aria-controls="thermalControlBody" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">
+              Mostrar ▾
+            </button>
+          </div>
+        </div>
+
+        <div id="thermalControlBody" class="hidden mt-4">
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div id="coolantMainCard" class="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between">
+              <div class="flex justify-between items-start">
+                <div>
+                  <div class="text-xs text-slate-300 font-semibold uppercase tracking-wider">Refrigerante (ECT)</div>
+                  <div class="text-[11px] text-slate-400 font-mono">PID 0105 • Alerta &ge; 96°C</div>
+                </div>
+                <span id="coolantStatusTag" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-300">--</span>
+              </div>
+              <div class="my-3 flex items-baseline justify-between">
+                <div class="flex items-baseline gap-2">
+                  <span id="val_0105" class="text-4xl sm:text-5xl font-black font-mono text-white">--</span>
+                  <span class="text-xl text-slate-400 font-bold">°C</span>
+                </div>
+                <div id="mm_0105" class="text-[11px] font-mono text-slate-400 text-right">Mín -- / Máx --</div>
+              </div>
+              <div class="space-y-1.5">
+                <div class="w-full h-3 bg-slate-800 rounded-full overflow-hidden flex">
+                  <div id="coolantBar" class="h-full bg-sky-400 transition-all duration-300" style="width: 0%"></div>
+                </div>
+                <div class="flex justify-between text-[11px] font-mono text-slate-400">
+                  <span>0°C</span>
+                  <span class="text-emerald-400">85°C (Óptimo)</span>
+                  <span class="text-amber-400">96°C</span>
+                  <span class="text-red-400">110°C</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="lg:col-span-2 bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col">
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <span class="text-xs font-bold text-slate-300">Evolución Térmica</span>
+                <div class="flex items-center gap-3 text-[11px]">
+                  <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-400 inline-block"></span> Refrigerante (0105)</span>
+                  <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block"></span> Gas EGR (016B)</span>
+                  <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block"></span> Aceite (015C)</span>
+                </div>
+              </div>
+              <div class="relative flex-1 min-h-[160px]">
+                <canvas id="thermalChart" class="w-full h-full"></canvas>
+              </div>
+            </div>
+          </div>
+
+          <div id="thermalMiniGrid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5 mt-4"></div>
+        </div>
+      </div>
+
+      <!-- DPF & Regeneración Térmica (Unificado al vehículo activo, colapsable) -->
       <div id="dpfMonitorCard" class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl border-t-2 border-t-red-500/60">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
               <span>🛡️</span> Monitor DPF
@@ -383,10 +432,14 @@
             <div id="dpfStatusBadge" class="px-3 py-1 rounded-full text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700 flex items-center gap-1.5">
               <span id="dpfStatusIcon">⚪</span> <span id="dpfStatusLabel">Inactivo</span>
             </div>
+            <button type="button" id="btnToggleDpfSection" onclick="toggleMonitorSection('dpf')" aria-expanded="false" aria-controls="dpfMonitorBody" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">
+              Mostrar ▾
+            </button>
           </div>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
+        <div id="dpfMonitorBody" class="hidden pt-4 mt-4 border-t border-slate-800">
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div class="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between">
             <div class="flex justify-between items-start">
               <div>
@@ -461,6 +514,7 @@
               <span class="font-bold text-sky-400">💡 Consejo:</span> Si hay regeneración activa, mantén marcha estable sobre 2000 RPM hasta finalizar el ciclo.
             </div>
           </div>
+        </div>
         </div>
       </div>
 

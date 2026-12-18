@@ -316,7 +316,8 @@ html.compact-ui table td {
   padding-bottom: 0.3rem !important;
 }
 
-html.hide-minmax-badges [id^="mm_"] {
+html.hide-minmax-badges [id^="mm_"],
+html.hide-minmax-badges [id^="ml_mm_"] {
   display: none !important;
 }
 

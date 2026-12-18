@@ -2045,6 +2045,162 @@ VAL_ 207 GearState 3 "Drive" ;
   assert.equal(eng.latest.CAN_0CF_OILTEMP?.value, -60);
 });
 
+test("Live monitor defaults to compact list view with module/search/data filters, view toggle, and collapsible sections", () => {
+  const storageMap = new Map();
+  const elements = new Map();
+  const makeEl = (id) => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        id,
+        innerText: "",
+        innerHTML: "",
+        value: "",
+        checked: false,
+        style: {},
+        children: [],
+        attributes: {},
+        className: "",
+        classList: {
+          _set: new Set(),
+          add(...cls) { cls.forEach((c) => this._set.add(c)); },
+          remove(...cls) { cls.forEach((c) => this._set.delete(c)); },
+          toggle(c, force) {
+            if (force === undefined) {
+              if (this._set.has(c)) this._set.delete(c); else this._set.add(c);
+            } else if (force) this._set.add(c); else this._set.delete(c);
+          },
+          contains(c) { return this._set.has(c); },
+        },
+        setAttribute(k, v) { this.attributes[k] = String(v); },
+        getAttribute(k) { return this.attributes[k] ?? null; },
+      });
+    }
+    return elements.get(id);
+  };
+
+  [
+    "disconnectedHero", "btnToggleEmptySkeletons", "intakeLevelsEmptyNote", "intakeLevelsCollapseWrap",
+    "intakeLevelsListWrap", "intakeLevelsTableBody", "intakeLevelsGrid", "thermalMiniGrid",
+    "btnMonitorViewList", "btnMonitorViewCards", "monitorFilterModule", "monitorFilterSearch",
+    "monitorFilterOnlyData", "monitorVisibleCount", "thermalControlBody", "btnToggleThermalSection",
+    "dpfMonitorBody", "btnToggleDpfSection", "thermalChart", "boostDeltaPill",
+    "val_0105", "mm_0105", "coolantBar", "coolantStatusTag", "thermalPhasePill", "coolantMainCard",
+  ].forEach(makeEl);
+
+  let thermalDrawCalls = 0;
+  const obd = loadOBDCore();
+  obd.ProfileStore.backendAvailable = false;
+  obd.ProfileStore.vehicles = {
+    test_veh: {
+      slug: "test_veh",
+      name: "Test Truck",
+      modules: [{ code: "ECM", name: "Engine" }, { code: "TCM", name: "Transmission" }],
+      signals: [
+        { signal_key: "0105", command: "0105", module_code: "ECM", name: "Coolant Temp", short_name: "ECT", unit: "C", min_val: -20, max_val: 120, warn_high: 96, crit_high: 103 },
+        { signal_key: "010C", command: "010C", module_code: "ECM", name: "Engine RPM", short_name: "RPM", unit: "rpm", min_val: 0, max_val: 6000 },
+        { signal_key: "221100", command: "221100", module_code: "TCM", name: "Trans Oil Temp", short_name: "TFT", unit: "C", min_val: -20, max_val: 150, warn_high: 110, crit_high: 125 },
+      ],
+    },
+  };
+  obd.ProfileStore.activeSlug = "test_veh";
+
+  const sandbox = {
+    window: null,
+    document: {
+      documentElement: { classList: { toggle() {}, add() {}, remove() {} } },
+      getElementById: (id) => {
+        if (elements.has(id)) return elements.get(id);
+        // Parse dynamic ml_row_<id> / ml_val_<id> / ml_mm_<id> / pa_card_<id> / pa_val_<id> / mm_<id> from rendered HTML
+        for (const containerId of ["intakeLevelsTableBody", "intakeLevelsGrid", "thermalMiniGrid"]) {
+          const html = elements.get(containerId)?.innerHTML || "";
+          if (html.includes(`id="${id}"`)) return makeEl(id);
+        }
+        return null;
+      },
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    },
+    localStorage: {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => storageMap.set(k, String(v)),
+      removeItem: (k) => storageMap.delete(k),
+    },
+    OBDCore: obd,
+    escapeHtml: (s) => String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[m])),
+    drawMultiSeriesChart: () => { thermalDrawCalls += 1; },
+    drawThermalChart: () => { thermalDrawCalls += 1; },
+    syncAudioButtonUI: () => {},
+    applyTheme: () => {},
+    syncScreenWakeLock: () => {},
+    console, Math, JSON, Array, Object, String, Number, Boolean, Set, Map, Date, RegExp, Error,
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "state.js"), "utf8"), sandbox, { filename: "state.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "live-monitor.js"), "utf8"), sandbox, { filename: "live-monitor.js" });
+  const appSettings = vm.runInContext("AppSettings", sandbox);
+
+  appSettings.load();
+  assert.equal(appSettings.get("monitorViewMode"), "list");
+  assert.equal(appSettings.get("monitorThermalExpanded"), false);
+  assert.equal(appSettings.get("monitorDpfExpanded"), false);
+
+  vm.runInContext('activeLiveWatchIds = ["0105", "010C", "221100"]; transportType = "demo";', sandbox);
+  vm.runInContext('activeTransport = { mode: "demo", latest: { "0105": { value: 98 }, "221100": { value: 72 } }, history: {} };', sandbox);
+  vm.runInContext('sessionMinMax = { "0105": { min: 85, max: 98 }, "221100": { min: 65, max: 72 } };', sandbox);
+
+  sandbox.renderPostAssemblySkeleton();
+  sandbox.updatePostAssemblyUI();
+
+  // Default list mode renders all activeLiveWatchIds (including 0105) and hides card grid
+  const tbody = elements.get("intakeLevelsTableBody");
+  assert.equal(elements.get("intakeLevelsListWrap").classList.contains("hidden"), false);
+  assert.equal(elements.get("intakeLevelsGrid").classList.contains("hidden"), true);
+  assert.ok(tbody.innerHTML.includes("ml_row_0105"));
+  assert.ok(tbody.innerHTML.includes("ml_row_010C"));
+  assert.ok(tbody.innerHTML.includes("ml_row_221100"));
+  assert.ok(elements.get("monitorFilterModule").innerHTML.includes("TCM"));
+  assert.equal(elements.get("ml_val_0105").innerText, 98);
+  assert.ok(elements.get("ml_val_0105").className.includes("text-amber-300"));
+  assert.equal(elements.get("monitorVisibleCount").innerText, "3 / 3");
+
+  // Filter by module TCM
+  elements.get("monitorFilterModule").value = "TCM";
+  sandbox.onMonitorFilterChange();
+  assert.equal(tbody.innerHTML.includes("ml_row_0105"), false);
+  assert.equal(tbody.innerHTML.includes("ml_row_221100"), true);
+  assert.equal(elements.get("monitorVisibleCount").innerText, "1 / 3");
+
+  // Reset module filter and filter by only-with-data
+  elements.get("monitorFilterModule").value = "all";
+  elements.get("monitorFilterOnlyData").checked = true;
+  sandbox.onMonitorFilterChange();
+  assert.equal(elements.get("ml_row_010C").classList.contains("hidden"), true);
+  assert.equal(elements.get("ml_row_0105").classList.contains("hidden"), false);
+  assert.equal(elements.get("monitorVisibleCount").innerText, "2 / 3");
+
+  // Switch to cards view
+  elements.get("monitorFilterOnlyData").checked = false;
+  sandbox.onMonitorFilterChange();
+  sandbox.setMonitorViewMode("cards");
+  assert.equal(appSettings.get("monitorViewMode"), "cards");
+  assert.equal(elements.get("intakeLevelsListWrap").classList.contains("hidden"), true);
+  assert.equal(elements.get("intakeLevelsGrid").classList.contains("hidden"), false);
+  assert.ok(elements.get("intakeLevelsGrid").innerHTML.includes("pa_card_010C"));
+
+  // Collapsible sections
+  assert.equal(elements.get("thermalControlBody").classList.contains("hidden"), true);
+  assert.equal(elements.get("dpfMonitorBody").classList.contains("hidden"), true);
+  sandbox.toggleMonitorSection("thermal");
+  assert.equal(appSettings.get("monitorThermalExpanded"), true);
+  assert.equal(elements.get("thermalControlBody").classList.contains("hidden"), false);
+  assert.ok(thermalDrawCalls >= 1);
+  sandbox.toggleMonitorSection("dpf");
+  assert.equal(appSettings.get("monitorDpfExpanded"), true);
+  assert.equal(elements.get("dpfMonitorBody").classList.contains("hidden"), false);
+});
+
+
 
 
 

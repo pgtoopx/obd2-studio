@@ -3,6 +3,52 @@
  */
 
 let emptySkeletonsExpanded = false;
+let monitorFilterModule = "all";
+let monitorFilterQuery = "";
+let monitorFilterOnlyData = false;
+const THERMAL_MINI_IDS = ["0167", "015C", "016B", "010F", "0177", "0146"];
+
+function getMonitorViewMode() {
+  return AppSettings.get("monitorViewMode") === "cards" ? "cards" : "list";
+}
+
+function setMonitorViewMode(mode) {
+  const next = mode === "cards" ? "cards" : "list";
+  AppSettings.set("monitorViewMode", next);
+  updatePostAssemblyUI();
+}
+
+function syncMonitorSectionCollapseUI() {
+  const thermalExpanded = Boolean(AppSettings.get("monitorThermalExpanded"));
+  const thermalBody = document.getElementById("thermalControlBody");
+  const thermalBtn = document.getElementById("btnToggleThermalSection");
+  if (thermalBody) thermalBody.classList.toggle("hidden", !thermalExpanded);
+  if (thermalBtn) {
+    thermalBtn.setAttribute("aria-expanded", String(thermalExpanded));
+    thermalBtn.innerText = thermalExpanded ? "Ocultar ▴" : "Mostrar ▾";
+  }
+
+  const dpfExpanded = Boolean(AppSettings.get("monitorDpfExpanded"));
+  const dpfBody = document.getElementById("dpfMonitorBody");
+  const dpfBtn = document.getElementById("btnToggleDpfSection");
+  if (dpfBody) dpfBody.classList.toggle("hidden", !dpfExpanded);
+  if (dpfBtn) {
+    dpfBtn.setAttribute("aria-expanded", String(dpfExpanded));
+    dpfBtn.innerText = dpfExpanded ? "Ocultar ▴" : "Mostrar ▾";
+  }
+}
+
+function toggleMonitorSection(section) {
+  if (section === "thermal") {
+    const next = !AppSettings.get("monitorThermalExpanded");
+    AppSettings.set("monitorThermalExpanded", next);
+    if (next && typeof drawThermalChart === "function") drawThermalChart();
+    return;
+  }
+  if (section === "dpf") {
+    AppSettings.set("monitorDpfExpanded", !AppSettings.get("monitorDpfExpanded"));
+  }
+}
 
 function toggleEmptySkeletons(forceState = null) {
   emptySkeletonsExpanded = forceState !== null ? Boolean(forceState) : !emptySkeletonsExpanded;
@@ -19,13 +65,13 @@ function syncDisconnectedHero() {
   if (hero) hero.classList.toggle("hidden", !isDisconnected);
 
   if (isDisconnected) {
-    const count = document.getElementById("intakeLevelsGrid")?.children?.length || 0;
+    const count = activeLiveWatchIds.length;
     if (toggleBtn) {
       toggleBtn.classList.remove("hidden");
       toggleBtn.setAttribute("aria-expanded", String(emptySkeletonsExpanded));
       toggleBtn.innerText = emptySkeletonsExpanded
-        ? "Ocultar tarjetas en espera ▴"
-        : `Ver tarjetas en espera (${count}) ▾`;
+        ? "Ocultar sensores en espera ▴"
+        : `Ver sensores en espera (${count}) ▾`;
     }
     if (emptyNote) emptyNote.classList.toggle("hidden", emptySkeletonsExpanded);
     if (wrap) wrap.classList.toggle("hidden", !emptySkeletonsExpanded);
@@ -226,11 +272,84 @@ async function clearDTCs(force = false) {
   }
 }
 
+function _getMonitorBaseWatchIds(mode) {
+  const uniqueWatch = [];
+  const seen = new Set();
+  for (const id of activeLiveWatchIds) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      uniqueWatch.push(id);
+    }
+  }
+  if (mode === "list") return uniqueWatch;
+  const excluded = new Set(["0105", ...THERMAL_MINI_IDS]);
+  return uniqueWatch.filter((id) => !excluded.has(id));
+}
+
+function _syncMonitorFilterOptions(ids) {
+  const sel = document.getElementById("monitorFilterModule");
+  if (!sel) return;
+  const mods = [];
+  const seen = new Set();
+  for (const id of ids) {
+    const mod = getSignalMeta(id).module_code || "ECM";
+    if (!seen.has(mod)) {
+      seen.add(mod);
+      mods.push(mod);
+    }
+  }
+  if (monitorFilterModule !== "all" && !seen.has(monitorFilterModule)) {
+    monitorFilterModule = "all";
+  }
+  sel.innerHTML = `<option value="all">Todos los módulos (${mods.length})</option>` +
+    mods.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join("");
+  sel.value = monitorFilterModule;
+}
+
+function _matchesMonitorTextAndModule(meta) {
+  const mod = meta.module_code || "ECM";
+  if (monitorFilterModule !== "all" && mod !== monitorFilterModule) return false;
+  if (!monitorFilterQuery) return true;
+  const q = monitorFilterQuery;
+  return (
+    String(meta.short || "").toLowerCase().includes(q) ||
+    String(meta.name || "").toLowerCase().includes(q) ||
+    String(meta.pid || "").toLowerCase().includes(q) ||
+    String(meta.id || "").toLowerCase().includes(q) ||
+    String(meta.unit || "").toLowerCase().includes(q) ||
+    String(mod).toLowerCase().includes(q)
+  );
+}
+
+function _syncMonitorViewToggleUI(mode) {
+  const btnList = document.getElementById("btnMonitorViewList");
+  const btnCards = document.getElementById("btnMonitorViewCards");
+  const listWrap = document.getElementById("intakeLevelsListWrap");
+  const gridEl = document.getElementById("intakeLevelsGrid");
+
+  const activeCls = "px-2.5 py-1 rounded-lg text-xs font-bold bg-sky-500 text-slate-950 transition";
+  const idleCls = "px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-300 hover:text-white transition";
+  if (btnList) btnList.className = mode === "list" ? activeCls : idleCls;
+  if (btnCards) btnCards.className = mode === "cards" ? activeCls : idleCls;
+  if (listWrap) listWrap.classList.toggle("hidden", mode !== "list");
+  if (gridEl) gridEl.classList.toggle("hidden", mode !== "cards");
+}
+
+function onMonitorFilterChange() {
+  const modEl = document.getElementById("monitorFilterModule");
+  const searchEl = document.getElementById("monitorFilterSearch");
+  const onlyEl = document.getElementById("monitorFilterOnlyData");
+  monitorFilterModule = modEl ? (modEl.value || "all") : "all";
+  monitorFilterQuery = searchEl ? String(searchEl.value || "").trim().toLowerCase() : "";
+  monitorFilterOnlyData = Boolean(onlyEl?.checked);
+  renderPostAssemblySkeleton();
+  updatePostAssemblyUI();
+}
+
 function renderPostAssemblySkeleton() {
-  const thermalMinis = ["0167", "015C", "016B", "010F", "0177", "0146"];
   const thermalGrid = document.getElementById("thermalMiniGrid");
   if (thermalGrid) {
-    thermalGrid.innerHTML = thermalMinis.map((id) => {
+    thermalGrid.innerHTML = THERMAL_MINI_IDS.map((id) => {
       const s = getSignalMeta(id);
       return `
         <div id="pa_card_${id}" class="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
@@ -244,28 +363,72 @@ function renderPostAssemblySkeleton() {
     }).join("");
   }
 
-  const excluded = new Set(["0105", ...thermalMinis]);
-  const gridIds = activeLiveWatchIds.filter((id) => !excluded.has(id));
+  const mode = getMonitorViewMode();
+  _syncMonitorViewToggleUI(mode);
+  syncMonitorSectionCollapseUI();
+
+  const baseIds = _getMonitorBaseWatchIds(mode);
+  _syncMonitorFilterOptions(baseIds);
+  const filteredIds = baseIds.filter((id) => _matchesMonitorTextAndModule(getSignalMeta(id)));
+
+  const tbody = document.getElementById("intakeLevelsTableBody");
+  if (tbody) {
+    tbody.innerHTML = filteredIds.length
+      ? filteredIds.map((id) => {
+        const s = getSignalMeta(id);
+        const mod = s.module_code || "ECM";
+        return `
+          <tr id="ml_row_${id}" class="hover:bg-slate-900/50 transition-colors">
+            <td class="hidden sm:table-cell py-1.5 px-2.5">
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-slate-800 text-slate-300">${escapeHtml(mod)}</span>
+            </td>
+            <td class="py-1.5 px-2.5 min-w-0">
+              <div class="font-semibold text-slate-100 truncate" title="${escapeHtml(s.description || s.name)}">${escapeHtml(s.short)}</div>
+              <div class="sm:hidden text-[10px] font-mono text-slate-400">${escapeHtml(mod)} · ${escapeHtml(s.pid)}</div>
+            </td>
+            <td class="hidden sm:table-cell py-1.5 px-2.5 font-mono text-[11px] text-slate-400">${escapeHtml(s.pid)}</td>
+            <td class="py-1.5 px-2.5 text-right whitespace-nowrap">
+              <span id="ml_val_${id}" class="text-sm sm:text-base font-black font-mono tabular-nums text-white">--</span>
+              <span class="text-[11px] text-slate-400 ml-0.5">${escapeHtml(s.unit)}</span>
+            </td>
+            <td id="ml_mm_${id}" class="py-1.5 px-2.5 text-right font-mono text-[11px] text-slate-400 whitespace-nowrap">-- / --</td>
+          </tr>`;
+      }).join("")
+      : `<tr><td colspan="5" class="py-4 px-3 text-center text-xs text-slate-400">Ningún sensor coincide con el filtro actual.</td></tr>`;
+  }
+
   const intakeGrid = document.getElementById("intakeLevelsGrid");
   if (intakeGrid) {
-    intakeGrid.innerHTML = gridIds.map((id) => {
-      const s = getSignalMeta(id);
-      return `
-        <div id="pa_card_${id}" class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 transition-colors">
-          <div class="flex justify-between items-center gap-1">
-            <span class="text-[11px] text-slate-300 font-medium truncate" title="${escapeHtml(s.description || s.name)}">${escapeHtml(s.short)}</span>
-            <span class="text-[11px] font-mono text-slate-400">${escapeHtml(s.pid)}</span>
-          </div>
-          <div class="mt-1 flex items-baseline gap-1">
-            <span id="pa_val_${id}" class="text-xl font-black font-mono text-white">--</span>
-            <span class="text-xs text-slate-400">${escapeHtml(s.unit)}</span>
-          </div>
-          <div id="mm_${id}" class="text-[11px] font-mono text-slate-400 mt-0.5">Mín -- / Máx --</div>
-        </div>`;
-    }).join("");
+    intakeGrid.innerHTML = filteredIds.length
+      ? filteredIds.map((id) => {
+        const s = getSignalMeta(id);
+        return `
+          <div id="pa_card_${id}" class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 transition-colors">
+            <div class="flex justify-between items-center gap-1">
+              <span class="text-[11px] text-slate-300 font-medium truncate" title="${escapeHtml(s.description || s.name)}">${escapeHtml(s.short)}</span>
+              <span class="text-[11px] font-mono text-slate-400">${escapeHtml(s.pid)}</span>
+            </div>
+            <div class="mt-1 flex items-baseline gap-1">
+              <span id="pa_val_${id}" class="text-xl font-black font-mono text-white">--</span>
+              <span class="text-xs text-slate-400">${escapeHtml(s.unit)}</span>
+            </div>
+            <div id="mm_${id}" class="text-[11px] font-mono text-slate-400 mt-0.5">Mín -- / Máx --</div>
+          </div>`;
+      }).join("")
+      : `<div class="col-span-full text-center text-xs text-slate-400 p-4 bg-slate-950/60 border border-slate-800 rounded-xl">Ningún sensor coincide con el filtro actual.</div>`;
   }
+
+  const countEl = document.getElementById("monitorVisibleCount");
+  if (countEl) countEl.innerText = `${filteredIds.length} / ${baseIds.length}`;
+
   syncDisconnectedHero();
-  drawThermalChart();
+  if (AppSettings.get("monitorThermalExpanded")) drawThermalChart();
+}
+
+function _statusTextClass(status) {
+  if (status === "crit") return "text-red-400";
+  if (status === "warn") return "text-amber-300";
+  return "text-white";
 }
 
 function updatePostAssemblyUI() {
@@ -275,9 +438,11 @@ function updatePostAssemblyUI() {
   const ect = latest["0105"];
   if (ect) {
     const v = ect.value;
-    document.getElementById("val_0105").innerText = v;
+    const val0105 = document.getElementById("val_0105");
+    if (val0105) val0105.innerText = v;
     const mm = sessionMinMax["0105"];
-    if (mm) document.getElementById("mm_0105").innerText = `Mín ${mm.min}° / Máx ${mm.max}°`;
+    const mm0105 = document.getElementById("mm_0105");
+    if (mm && mm0105) mm0105.innerText = `Mín ${mm.min}° / Máx ${mm.max}°`;
 
     const bar = document.getElementById("coolantBar");
     const tag = document.getElementById("coolantStatusTag");
@@ -285,81 +450,113 @@ function updatePostAssemblyUI() {
     const card = document.getElementById("coolantMainCard");
     const ectWarn = AppSettings.get("alertEctWarn");
     const ectCrit = AppSettings.get("alertEctCrit");
-    bar.style.width = `${Math.min(100, Math.max(0, (v / 115) * 100))}%`;
+    if (bar) bar.style.width = `${Math.min(100, Math.max(0, (v / 115) * 100))}%`;
 
     if (v >= ectCrit) {
-      bar.className = "h-full bg-red-500 transition-all duration-300";
-      tag.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300";
-      tag.innerText = "CRÍTICO";
-      phase.className = "px-3 py-1 rounded-full text-xs font-bold bg-red-500/20 text-red-300 border border-red-500/40";
-      phase.innerText = "🔥 ALERTA SOBRETEMPERATURA";
-      card.className = "bg-red-950/30 border border-red-500 rounded-2xl p-4 flex flex-col justify-between";
+      if (bar) bar.className = "h-full bg-red-500 transition-all duration-300";
+      if (tag) { tag.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300"; tag.innerText = "CRÍTICO"; }
+      if (phase) { phase.className = "px-3 py-1 rounded-full text-xs font-bold bg-red-500/20 text-red-300 border border-red-500/40"; phase.innerText = "🔥 ALERTA SOBRETEMPERATURA"; }
+      if (card) card.className = "bg-red-950/30 border border-red-500 rounded-2xl p-4 flex flex-col justify-between";
     } else if (v >= ectWarn) {
-      bar.className = "h-full bg-amber-400 transition-all duration-300";
-      tag.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300";
-      tag.innerText = "ALTO";
-      phase.className = "px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40";
-      phase.innerText = `⚠️ Vigilancia térmica (>=${ectWarn}°C)`;
-      card.className = "bg-amber-950/20 border border-amber-500/60 rounded-2xl p-4 flex flex-col justify-between";
+      if (bar) bar.className = "h-full bg-amber-400 transition-all duration-300";
+      if (tag) { tag.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300"; tag.innerText = "ALTO"; }
+      if (phase) { phase.className = "px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40"; phase.innerText = `⚠️ Vigilancia térmica (>=${ectWarn}°C)`; }
+      if (card) card.className = "bg-amber-950/20 border border-amber-500/60 rounded-2xl p-4 flex flex-col justify-between";
     } else if (v >= 80) {
-      bar.className = "h-full bg-emerald-400 transition-all duration-300";
-      tag.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/20 text-emerald-300";
-      tag.innerText = "ÓPTIMO";
-      phase.className = "px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40";
-      phase.innerText = "✅ Régimen normal (80–95°C)";
-      card.className = "bg-slate-950/80 border border-emerald-500/30 rounded-2xl p-4 flex flex-col justify-between";
+      if (bar) bar.className = "h-full bg-emerald-400 transition-all duration-300";
+      if (tag) { tag.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/20 text-emerald-300"; tag.innerText = "ÓPTIMO"; }
+      if (phase) { phase.className = "px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"; phase.innerText = "✅ Régimen normal (80–95°C)"; }
+      if (card) card.className = "bg-slate-950/80 border border-emerald-500/30 rounded-2xl p-4 flex flex-col justify-between";
     } else {
-      bar.className = "h-full bg-sky-400 transition-all duration-300";
-      tag.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-sky-500/20 text-sky-300";
-      tag.innerText = "CALENTANDO";
-      phase.className = "px-3 py-1 rounded-full text-xs font-bold bg-sky-500/20 text-sky-300 border border-sky-500/40";
-      phase.innerText = "🌡️ Calentamiento inicial (<80°C)";
-      card.className = "bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between";
+      if (bar) bar.className = "h-full bg-sky-400 transition-all duration-300";
+      if (tag) { tag.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-sky-500/20 text-sky-300"; tag.innerText = "CALENTANDO"; }
+      if (phase) { phase.className = "px-3 py-1 rounded-full text-xs font-bold bg-sky-500/20 text-sky-300 border border-sky-500/40"; phase.innerText = "🌡️ Calentamiento inicial (<80°C)"; }
+      if (card) card.className = "bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between";
     }
   }
 
-  const allWatch = new Set(["0167", "015C", "016B", "010F", "0177", "0146", ...activeLiveWatchIds]);
-  allWatch.forEach((id) => {
+  const allCardWatch = new Set([...THERMAL_MINI_IDS, ...activeLiveWatchIds]);
+  allCardWatch.forEach((id) => {
     if (id === "0105") return;
     const valEl = document.getElementById(`pa_val_${id}`);
     const cardEl = document.getElementById(`pa_card_${id}`);
     const mmEl = document.getElementById(`mm_${id}`);
-    const entry = latest[id];
     if (!valEl || !cardEl) return;
-    if (entry && entry.value !== null && entry.value !== undefined) {
-      valEl.innerText = entry.value;
-    } else {
-      valEl.innerText = "--";
-      cardEl.className = "bg-slate-950/70 border border-slate-800 rounded-xl p-3";
-      valEl.className = "text-xl font-black font-mono text-white";
-    }
+    const entry = latest[id];
+    const hasData = Boolean(entry && entry.value !== null && entry.value !== undefined);
+    valEl.innerText = hasData ? entry.value : "--";
     const mm = sessionMinMax[id];
     if (mmEl) mmEl.innerText = mm ? `Mín ${mm.min} / Máx ${mm.max}` : "Mín -- / Máx --";
-    if (!entry || entry.value === null || entry.value === undefined) return;
-    const status = evaluateAlert(getSignalMeta(id), entry.value);
-    if (status === "crit") {
-      cardEl.className = "bg-red-950/30 border border-red-500/60 rounded-xl p-3";
-      valEl.className = "text-xl font-black font-mono text-red-400";
-    } else if (status === "warn") {
-      cardEl.className = "bg-amber-950/20 border border-amber-500/50 rounded-xl p-3";
-      valEl.className = "text-xl font-black font-mono text-amber-300";
-    } else {
+
+    if (!hasData) {
       cardEl.className = "bg-slate-950/70 border border-slate-800 rounded-xl p-3";
       valEl.className = "text-xl font-black font-mono text-white";
+    } else {
+      const status = evaluateAlert(getSignalMeta(id), entry.value);
+      cardEl.className = status === "crit"
+        ? "bg-red-950/30 border border-red-500/60 rounded-xl p-3"
+        : status === "warn"
+          ? "bg-amber-950/20 border border-amber-500/50 rounded-xl p-3"
+          : "bg-slate-950/70 border border-slate-800 rounded-xl p-3";
+      valEl.className = `text-xl font-black font-mono ${_statusTextClass(status)}`;
     }
   });
+
+  const mode = getMonitorViewMode();
+  const baseIds = _getMonitorBaseWatchIds(mode);
+  let visibleCount = 0;
+  baseIds.forEach((id) => {
+    const meta = getSignalMeta(id);
+    if (!_matchesMonitorTextAndModule(meta)) return;
+    const entry = latest[id];
+    const hasData = Boolean(entry && entry.value !== null && entry.value !== undefined);
+    const hideByNoData = monitorFilterOnlyData && !hasData;
+    if (!hideByNoData) visibleCount += 1;
+
+    if (mode === "list") {
+      const rowEl = document.getElementById(`ml_row_${id}`);
+      const valEl = document.getElementById(`ml_val_${id}`);
+      const mmEl = document.getElementById(`ml_mm_${id}`);
+      if (rowEl) {
+        const status = hasData ? evaluateAlert(meta, entry.value) : "ok";
+        rowEl.className = status === "crit"
+          ? "bg-red-950/30 hover:bg-red-950/40 transition-colors"
+          : status === "warn"
+            ? "bg-amber-950/20 hover:bg-amber-950/30 transition-colors"
+            : "hover:bg-slate-900/50 transition-colors";
+        rowEl.classList.toggle("hidden", hideByNoData);
+        if (valEl) {
+          valEl.innerText = hasData ? entry.value : "--";
+          valEl.className = `text-sm sm:text-base font-black font-mono tabular-nums ${_statusTextClass(status)}`;
+        }
+        if (mmEl) {
+          const mm = sessionMinMax[id];
+          mmEl.innerText = mm ? `${mm.min} / ${mm.max}` : "-- / --";
+        }
+      }
+    } else if (!THERMAL_MINI_IDS.includes(id) && id !== "0105") {
+      const cardEl = document.getElementById(`pa_card_${id}`);
+      if (cardEl) cardEl.classList.toggle("hidden", hideByNoData);
+    }
+  });
+
+  const countEl = document.getElementById("monitorVisibleCount");
+  if (countEl) countEl.innerText = `${visibleCount} / ${baseIds.length}`;
 
   if (latest["010B"]) {
     const baro = latest["0133"] ? latest["0133"].value : 100;
     const boost = ((latest["010B"].value - baro) / 100).toFixed(2);
-    document.getElementById("boostDeltaPill").innerText = `Boost neto: ${boost >= 0 ? "+" : ""}${boost} bar`;
+    const pill = document.getElementById("boostDeltaPill");
+    if (pill) pill.innerText = `Boost neto: ${boost >= 0 ? "+" : ""}${boost} bar`;
   }
 
-  drawMultiSeriesChart(document.getElementById("thermalChart"), history, [
-    { id: "0105", color: "#38bdf8" },
-    { id: "016B", color: "#fbbf24" },
-    { id: "015C", color: "#34d399" },
-  ]);
+  if (AppSettings.get("monitorThermalExpanded")) {
+    drawMultiSeriesChart(document.getElementById("thermalChart"), history, [
+      { id: "0105", color: "#38bdf8" },
+      { id: "016B", color: "#fbbf24" },
+      { id: "015C", color: "#34d399" },
+    ]);
+  }
 
   if (lastDtcResult && lastDtcResult.freeze_frame) updateFreezeFrameLiveDeltas();
   if (OBDCore.ProfileStore.vehicleHasDpf()) updateDpfRegenUI(latest);
