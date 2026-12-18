@@ -3,6 +3,7 @@ const LOCAL_ASSETS = [
   "./",
   "./index.html",
   "./app.html",
+  "./guide.html",
   "./manifest.json",
   "./icon.svg",
   "./css/app.css",

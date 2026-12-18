@@ -1,9 +1,13 @@
 # OBD2 Studio
 
-A universal, installable **PWA (Progressive Web App)** and cross-platform Python Wi-Fi bridge for **OBD-II vehicle diagnostics**, real-time sensor monitoring, DTC inspection, and custom dashboard creation.
+An open-source, installable **PWA (Progressive Web App)** and cross-platform Python Wi-Fi bridge for **OBD-II & UDS vehicle diagnostics**, real-time sensor monitoring, DTC inspection, raw CAN bus analysis, and custom dashboard creation.
 
-- **Live Static App (GitHub Pages):** [https://pgtoopx.github.io/obd2-studio/](https://pgtoopx.github.io/obd2-studio/)
-- **Cloud SQLite Server (Cloudflare):** `https://obd2.cognifycl.online`
+- **Landing, Studio App & Interactive Guide (`docs/`):**
+  - Landing Page: `docs/index.html` ([https://pgtoopx.github.io/obd2-studio/](https://pgtoopx.github.io/obd2-studio/))
+  - Diagnostic Studio App: `docs/app.html` ([https://pgtoopx.github.io/obd2-studio/app.html](https://pgtoopx.github.io/obd2-studio/app.html))
+  - Interactive User Guide: `docs/guide.html` ([https://pgtoopx.github.io/obd2-studio/guide.html](https://pgtoopx.github.io/obd2-studio/guide.html))
+- **Cloud SQLite Server:** `https://obd2.cognifycl.online` (configurable in **Config -> Telemetría y Red**)
+- **User & Cloudflare Pages Deployment Guide:** [GUIDE.md](GUIDE.md)
 - **Android APK (`mobile/`):** [mobile/dist/obd2-studio-debug.apk](mobile/dist/obd2-studio-debug.apk) (see [mobile/README.md](mobile/README.md) and [AGENTS.md](AGENTS.md))
 - **AI / MCP & REST API Guide:** [API_USAGE.md](API_USAGE.md) (`python mcp_server.py`, `/mcp`, `/api/analyze/raw`, `/api/openapi.json`)
 

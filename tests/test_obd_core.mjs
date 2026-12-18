@@ -2687,6 +2687,27 @@ test("Frontend/Backend separation: cloudMode, static host API prefix, ReplayTran
   assert.equal(replayExplicit._getApiPrefix(), "https://api.obd2.cognifycl.online");
 });
 
+test("Landing page, interactive guide, Cloudflare headers, and SW cache entries exist (S3, S4, S5)", () => {
+  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, "docs", "index.html"), "utf8");
+  assert.ok(indexHtml.includes("./app.html"), "Landing should link to ./app.html");
+  assert.ok(indexHtml.includes("./guide.html"), "Landing should link to ./guide.html");
+  assert.ok(indexHtml.includes("Open Source"), "Landing should present project as open source");
+  assert.ok(indexHtml.includes('id="historia"'), "Landing should include story section");
+
+  const guideHtml = fs.readFileSync(path.join(ROOT_DIR, "docs", "guide.html"), "utf8");
+  assert.ok(guideHtml.includes("./app.html"), "Guide should link to ./app.html");
+  assert.ok(guideHtml.includes("./index.html"), "Guide should link back to ./index.html");
+  assert.ok(guideHtml.includes('id="arquitectura-backend"'), "Guide should document backend configuration");
+
+  const headers = fs.readFileSync(path.join(ROOT_DIR, "docs", "_headers"), "utf8");
+  assert.ok(headers.includes("/app-meta.json"));
+
+  const sw = fs.readFileSync(path.join(ROOT_DIR, "docs", "sw.js"), "utf8");
+  assert.ok(sw.includes('"./app.html"'));
+  assert.ok(sw.includes('"./guide.html"'));
+  assert.equal(fs.existsSync(path.join(ROOT_DIR, "GUIDE.md")), true);
+});
+
 
 
 
