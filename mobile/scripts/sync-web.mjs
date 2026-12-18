@@ -11,11 +11,13 @@ fs.rmSync(wwwDir, { recursive: true, force: true });
 fs.mkdirSync(wwwDir, { recursive: true });
 
 const ignoreDirs = new Set(["downloads", "__pycache__"]);
+const ignoreFiles = new Set(["_headers"]);
 
 function copyRecursive(src, dst) {
   const entries = fs.readdirSync(src, { withFileTypes: true });
   for (const entry of entries) {
-    if (ignoreDirs.has(entry.name)) continue;
+    if (entry.isDirectory() && ignoreDirs.has(entry.name)) continue;
+    if (entry.isFile() && ignoreFiles.has(entry.name)) continue;
     const srcPath = path.join(src, entry.name);
     const dstPath = path.join(dst, entry.name);
     if (entry.isDirectory()) {
@@ -28,4 +30,9 @@ function copyRecursive(src, dst) {
 }
 
 copyRecursive(docsDir, wwwDir);
+const appHtmlPath = path.join(docsDir, "app.html");
+if (fs.existsSync(appHtmlPath)) {
+  // Capacitor boots index.html directly into the scanner studio UI
+  fs.copyFileSync(appHtmlPath, path.join(wwwDir, "index.html"));
+}
 console.log(`Synced docs/ -> mobile/www/ (${wwwDir})`);

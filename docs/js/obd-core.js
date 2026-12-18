@@ -2678,11 +2678,18 @@
       this.baseUrl = baseUrl || "";
       let loadedFromBackend = false;
 
-      const sameOriginApi = typeof window !== "undefined" &&
-        window.location.protocol !== "file:" &&
-        !window.location.hostname.endsWith("github.io");
-      if (this.baseUrl || sameOriginApi) {
-        const prefix = this.baseUrl && !window.location.origin.startsWith(this.baseUrl) ? this.baseUrl : "";
+      const syncDisabled = typeof window !== "undefined" &&
+        typeof window.isBackendSyncEnabled === "function" &&
+        !window.isBackendSyncEnabled();
+      const isStaticHost = typeof window !== "undefined" &&
+        typeof window.isStaticHostedOrigin === "function"
+        ? window.isStaticHostedOrigin()
+        : (typeof window !== "undefined" &&
+            (window.location?.protocol === "file:" || String(window.location?.hostname || "").endsWith(".github.io")));
+      const sameOriginApi = typeof window !== "undefined" && !isStaticHost;
+
+      if (!syncDisabled && (this.baseUrl || sameOriginApi)) {
+        const prefix = this.baseUrl && window.location?.origin !== this.baseUrl ? this.baseUrl : "";
         try {
           const listResp = await fetch(`${prefix}/api/vehicles`, { method: "GET" });
           if (listResp.ok) {

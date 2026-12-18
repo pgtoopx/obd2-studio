@@ -2420,7 +2420,7 @@ test("DemoTransport and WebBluetoothTransport support passive unfiltered CAN mon
 });
 
 test("togglePureCanCaptureUI records unfiltered CAN frames into isolated manual session and verifies Monitor/Config/Filter UI hooks", async () => {
-  const html = fs.readFileSync(path.join(ROOT_DIR, "docs", "index.html"), "utf8");
+  const html = fs.readFileSync(path.join(ROOT_DIR, "docs", "app.html"), "utf8");
   for (const requiredId of [
     "fieldRecordingCard", "btnFieldManualRecord", "btnFieldPureCan", "fieldPureCanBadge",
     "autoRecordLiveBadge", "recFilterOrigin_all", "recFilterOrigin_manual", "recFilterOrigin_auto",
@@ -2624,6 +2624,67 @@ test("WebBluetoothTransport clears _monitoring on gattserverdisconnected (S3)", 
   gattDiscCb();
   assert.equal(ble.mode, "disconnected");
   assert.equal(ble.getBusMonitorStatus().active, false);
+});
+
+test("Frontend/Backend separation: cloudMode, static host API prefix, ReplayTransport delegation, and app.html entrypoint (S1, S2)", async () => {
+  const appHtmlPath = path.join(ROOT_DIR, "docs", "app.html");
+  assert.equal(fs.existsSync(appHtmlPath), true, "docs/app.html must exist");
+  const appHtml = fs.readFileSync(appHtmlPath, "utf8");
+  for (const id of ["setCloudMode", "setCloudUrl", "setBridgeUrl", "fieldRecordingCard"]) {
+    assert.ok(appHtml.includes(`id="${id}"`), `app.html missing #${id}`);
+  }
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "docs", "manifest.json"), "utf8"));
+  assert.equal(manifest.start_url, "./app.html");
+
+  const { sandbox, getState } = loadAppRuntimeSandbox({
+    Capacitor: { isNativePlatform: () => false, Plugins: {} },
+  });
+  getState().AppSettings.load();
+
+  // Default cloudUrl points to configurable cloud backend
+  getState().AppSettings.set("cloudUrl", "https://api.obd2.cognifycl.online");
+  getState().AppSettings.set("bridgeUrl", "http://127.0.0.1:8080");
+
+  // 1) Local Python server preserves same-origin "" in auto mode
+  sandbox.location = { protocol: "http:", hostname: "127.0.0.1", origin: "http://127.0.0.1:8080" };
+  getState().AppSettings.set("cloudMode", "auto");
+  assert.equal(sandbox.getApiPrefix(), "");
+
+  // 2) Static Cloudflare Pages host resolves to configured cloudUrl in auto mode
+  sandbox.location = { protocol: "https:", hostname: "obd2-studio.pages.dev", origin: "https://obd2-studio.pages.dev" };
+  assert.equal(sandbox.getApiPrefix(), "https://api.obd2.cognifycl.online");
+
+  // 3) Custom domain with frontendMode="split" or distinct cloudUrl resolves to cloudUrl
+  sandbox.location = { protocol: "https:", hostname: "obd2.cognifycl.online", origin: "https://obd2.cognifycl.online" };
+  assert.equal(sandbox.getApiPrefix(), "https://api.obd2.cognifycl.online");
+
+  // 4) Same-origin cloudUrl on custom domain stays ""
+  getState().AppSettings.set("cloudUrl", "https://obd2.cognifycl.online");
+  assert.equal(sandbox.getApiPrefix(), "");
+
+  // 5) Explicit cloud mode overrides localhost same-origin
+  sandbox.location = { protocol: "http:", hostname: "127.0.0.1", origin: "http://127.0.0.1:8080" };
+  getState().AppSettings.set("cloudUrl", "https://api.obd2.cognifycl.online");
+  getState().AppSettings.set("cloudMode", "cloud");
+  assert.equal(sandbox.getApiPrefix(), "https://api.obd2.cognifycl.online");
+
+  // 6) Explicit bridge mode uses local bridgeUrl even from static host
+  sandbox.location = { protocol: "https:", hostname: "obd2-studio.pages.dev", origin: "https://obd2-studio.pages.dev" };
+  getState().AppSettings.set("cloudMode", "bridge");
+  assert.equal(sandbox.getApiPrefix(), "http://127.0.0.1:8080");
+
+  // 7) Offline mode disables backend sync
+  getState().AppSettings.set("cloudMode", "offline");
+  assert.equal(sandbox.isBackendSyncEnabled(), false);
+
+  // 8) ReplayTransport delegates to getApiPrefix when baseUrl is empty, or uses explicit prefix
+  getState().AppSettings.set("cloudMode", "cloud");
+  const trSb = loadTransportsSandbox({ getApiPrefix: () => sandbox.getApiPrefix() });
+  const replayEmpty = new trSb.OBDTransports.ReplayTransport("");
+  assert.equal(replayEmpty._getApiPrefix(), "https://api.obd2.cognifycl.online");
+  const replayExplicit = new sandbox.OBDTransports.ReplayTransport(sandbox.getApiPrefix());
+  assert.equal(replayExplicit._getApiPrefix(), "https://api.obd2.cognifycl.online");
 });
 
 

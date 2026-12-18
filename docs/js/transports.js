@@ -3740,13 +3740,11 @@
     }
 
     _getApiPrefix() {
-      const proto = (typeof window !== "undefined" && window.location && window.location.protocol) || "";
-      const host = (typeof window !== "undefined" && window.location && window.location.hostname) || "";
-      const origin = (typeof window !== "undefined" && window.location && window.location.origin) || "";
-      const sameOriginApi = proto !== "file:" && !host.endsWith("github.io");
-      return (this.baseUrl === "" && sameOriginApi) || origin.startsWith("http://127.0.0.1") || origin.startsWith("http://localhost")
-        ? (this.baseUrl || "")
-        : this.baseUrl;
+      if (this.baseUrl) return this.baseUrl;
+      if (typeof window !== "undefined" && typeof window.getApiPrefix === "function") {
+        return window.getApiPrefix();
+      }
+      return "";
     }
 
     async connect(opts = {}) {

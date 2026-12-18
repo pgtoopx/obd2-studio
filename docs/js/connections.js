@@ -579,29 +579,32 @@ async function checkLocalBridgeAvailability() {
   const txt = document.getElementById("bridgeStatusText");
   const apiPrefix = getApiPrefix();
   const bridgeUrl = getBridgeUrl();
+  const syncEnabled = typeof isBackendSyncEnabled === "function" ? isBackendSyncEnabled() : true;
   const isCapacitorTcp = Boolean(window.OBDTransports?.isCapacitorNative?.() && window.Capacitor?.Plugins?.ElmTcp);
-  const sameTarget = !isCapacitorTcp && (
+  const sameTarget = syncEnabled && !isCapacitorTcp && (
     (apiPrefix === "" && bridgeUrl === window.location.origin) ||
     (apiPrefix !== "" && apiPrefix === bridgeUrl)
   );
 
   let sqliteOk = false;
   let sqliteData = null;
-  try {
-    const apiRes = await fetch(`${apiPrefix}/api/status`, { method: "GET" });
-    if (apiRes.ok) {
-      sqliteData = await apiRes.json();
-      if (sqliteData && sqliteData.sqlite !== false) {
-        const vehRes = await fetch(`${apiPrefix}/api/vehicles`, { method: "GET" });
-        if (vehRes.ok) {
-          const vehData = await vehRes.json();
-          if (vehData && Array.isArray(vehData.vehicles)) {
-            sqliteOk = true;
+  if (syncEnabled) {
+    try {
+      const apiRes = await fetch(`${apiPrefix}/api/status`, { method: "GET" });
+      if (apiRes.ok) {
+        sqliteData = await apiRes.json();
+        if (sqliteData && sqliteData.sqlite !== false) {
+          const vehRes = await fetch(`${apiPrefix}/api/vehicles`, { method: "GET" });
+          if (vehRes.ok) {
+            const vehData = await vehRes.json();
+            if (vehData && Array.isArray(vehData.vehicles)) {
+              sqliteOk = true;
+            }
           }
         }
       }
-    }
-  } catch (_) {}
+    } catch (_) {}
+  }
 
   if (!isCapacitorTcp && window.OBDCore?.ProfileStore) {
     OBDCore.ProfileStore.backendAvailable = sqliteOk;

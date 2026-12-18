@@ -151,6 +151,7 @@ const DEFAULT_APP_SETTINGS = {
   demoPollIntervalMs: 500,
   autoDetectOnConnect: true,
   autoRecordOnConnect: false,
+  cloudMode: "auto",
   cloudUrl: DEFAULT_CLOUD_URL,
   bridgeUrl: DEFAULT_BRIDGE_URL,
   defaultWifiIp: "192.168.0.10",
@@ -281,6 +282,7 @@ const AppSettings = {
     d.demoPollIntervalMs = Math.round(_clampNum(d.demoPollIntervalMs, 200, 3000, 500));
     d.autoDetectOnConnect = Boolean(d.autoDetectOnConnect);
     d.autoRecordOnConnect = Boolean(d.autoRecordOnConnect);
+    d.cloudMode = ["auto", "cloud", "bridge", "offline"].includes(d.cloudMode) ? d.cloudMode : "auto";
     d.cloudUrl = String(d.cloudUrl || DEFAULT_CLOUD_URL).trim().replace(/\/+$/, "") || DEFAULT_CLOUD_URL;
     d.bridgeUrl = String(d.bridgeUrl || DEFAULT_BRIDGE_URL).trim().replace(/\/+$/, "") || DEFAULT_BRIDGE_URL;
     d.defaultWifiIp = String(d.defaultWifiIp || "192.168.0.10").trim() || "192.168.0.10";
@@ -345,26 +347,83 @@ function getBridgeUrl() {
   return document.getElementById("inpBridgeUrl")?.value?.trim() || AppSettings.get("bridgeUrl") || DEFAULT_BRIDGE_URL;
 }
 
+function isLocalDevHostname(hostname) {
+  const h = String(hostname || "").toLowerCase();
+  if (!h) return false;
+  if (h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h === "::1" || h.endsWith(".local")) {
+    return true;
+  }
+  return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h);
+}
+
+function isStaticHostedOrigin() {
+  if (typeof window === "undefined" || !window.location) return false;
+  const proto = window.location.protocol || "";
+  const host = String(window.location.hostname || "").toLowerCase();
+  if (proto === "file:") return true;
+  return (
+    host.endsWith(".github.io") ||
+    host.endsWith(".pages.dev") ||
+    host.endsWith(".workers.dev") ||
+    host.endsWith(".netlify.app") ||
+    host.endsWith(".vercel.app")
+  );
+}
+
+function isBackendSyncEnabled() {
+  return AppSettings.get("cloudMode") !== "offline";
+}
+
 function getApiPrefix() {
+  const mode = AppSettings.get("cloudMode");
   const isNative = Boolean(
     window.OBDTransports?.isCapacitorNative?.() ||
-      window.location.protocol === "capacitor:" ||
-      window.location.protocol === "ionic:"
+      window.location?.protocol === "capacitor:" ||
+      window.location?.protocol === "ionic:"
   );
+
+  if (mode === "offline") {
+    return "";
+  }
+  if (mode === "cloud") {
+    return getCloudUrl();
+  }
+  if (mode === "bridge") {
+    return getBridgeUrl();
+  }
+
   if (isNative) {
     return getCloudUrl();
   }
-  if (
-    window.location.protocol !== "file:" &&
-    !window.location.hostname.endsWith("github.io")
-  ) {
+  if (isStaticHostedOrigin()) {
+    return getCloudUrl() || getBridgeUrl();
+  }
+
+  const host = window.location?.hostname || "";
+  const origin = window.location?.origin || "";
+  if (isLocalDevHostname(host)) {
     return "";
   }
-  const b = document.getElementById("inpBridgeUrl")?.value?.trim();
-  return b || AppSettings.get("bridgeUrl") || DEFAULT_BRIDGE_URL;
+
+  const cloudUrl = getCloudUrl();
+  if (appMetaState?.frontendMode === "split" && cloudUrl) {
+    return cloudUrl;
+  }
+  if (cloudUrl && origin && cloudUrl !== origin) {
+    return cloudUrl;
+  }
+  return "";
 }
 
 async function apiFetchJson(path, opts = {}) {
+  if (!isBackendSyncEnabled() && String(path || "").startsWith("/api/")) {
+    return {
+      ok: false,
+      status: 0,
+      offline: true,
+      data: { ok: false, error: "Modo offline activo: servidor backend deshabilitado." },
+    };
+  }
   const url = `${getApiPrefix()}${path}`;
   const resp = await fetch(url, {
     headers: { "Content-Type": "application/json" },
@@ -577,9 +636,20 @@ function applyAppSettingsRuntime(changedKey = null) {
   }
   if (
     typeof prefillConnectionModalDefaults === "function" &&
-    (!changedKey || ["cloudUrl", "bridgeUrl", "defaultWifiIp", "defaultWifiPort", "defaultSerialBaud", "defaultBleFilter", "defaultBleServiceUuid", "defaultBleNotifyUuid", "defaultBleWriteUuid", "autoDetectOnConnect"].includes(changedKey))
+    (!changedKey || ["cloudMode", "cloudUrl", "bridgeUrl", "defaultWifiIp", "defaultWifiPort", "defaultSerialBaud", "defaultBleFilter", "defaultBleServiceUuid", "defaultBleNotifyUuid", "defaultBleWriteUuid", "autoDetectOnConnect"].includes(changedKey))
   ) {
     prefillConnectionModalDefaults();
+  }
+  if (changedKey && ["cloudMode", "cloudUrl", "bridgeUrl"].includes(changedKey)) {
+    if (typeof OBDCore !== "undefined" && OBDCore.ProfileStore) {
+      OBDCore.ProfileStore.baseUrl = isBackendSyncEnabled() ? getApiPrefix() : "";
+      if (!isBackendSyncEnabled()) {
+        OBDCore.ProfileStore.backendAvailable = false;
+      }
+    }
+    if (typeof updateBackendBadge === "function") {
+      updateBackendBadge();
+    }
   }
   if ((changedKey === "pollIntervalMs" || changedKey === "demoPollIntervalMs") && transportType !== "disconnected" && activeTransport && typeof startPolling === "function") {
     startPolling();
@@ -628,6 +698,7 @@ function syncSettingsControlsFromStore() {
   setVal("setDemoPollIntervalMs", s.demoPollIntervalMs);
   setChecked("setAutoDetectOnConnect", s.autoDetectOnConnect);
   setChecked("setAutoRecordOnConnect", s.autoRecordOnConnect);
+  setVal("setCloudMode", s.cloudMode);
   setVal("setCloudUrl", s.cloudUrl);
   setVal("setBridgeUrl", s.bridgeUrl);
   setVal("setDefaultWifiIp", s.defaultWifiIp);

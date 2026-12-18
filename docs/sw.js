@@ -1,7 +1,8 @@
-const CACHE_NAME = "obd2-studio-v24";
+const CACHE_NAME = "obd2-studio-v25";
 const LOCAL_ASSETS = [
   "./",
   "./index.html",
+  "./app.html",
   "./manifest.json",
   "./icon.svg",
   "./css/app.css",

@@ -132,11 +132,20 @@ function renderSettingsSection(sectionId) {
 
 async function testCloudConnection() {
   const box = document.getElementById("setCloudTestResult");
+  const mode = AppSettings.get("cloudMode");
+  if (mode === "offline") {
+    if (box) {
+      box.classList.remove("hidden");
+      box.className = "text-[11px] font-mono p-2.5 rounded-xl bg-amber-950/30 border border-amber-500/40 text-amber-300";
+      box.innerText = "Modo Solo Navegador (Offline) activo. Cambia el modo a Automático, Nube o Bridge local para probar la conexión.";
+    }
+    return;
+  }
   const cloudUrl = (document.getElementById("setCloudUrl")?.value || AppSettings.get("cloudUrl")).trim().replace(/\/+$/, "");
-  const isSameOrigin = window.location.protocol !== "file:" && !window.location.hostname.endsWith("github.io") && !window.OBDTransports?.isCapacitorNative?.();
-  const target = (isSameOrigin && (!cloudUrl || cloudUrl === window.location.origin))
-    ? ""
-    : cloudUrl;
+  const bridgeUrl = (document.getElementById("setBridgeUrl")?.value || AppSettings.get("bridgeUrl")).trim().replace(/\/+$/, "");
+  const target = mode === "bridge"
+    ? bridgeUrl
+    : (cloudUrl && cloudUrl !== window.location.origin ? cloudUrl : (isStaticHostedOrigin() ? cloudUrl : ""));
   if (box) {
     box.classList.remove("hidden");
     box.className = "text-[11px] font-mono p-2.5 rounded-xl bg-slate-900 border border-sky-500/40 text-sky-300";
@@ -157,6 +166,24 @@ async function testCloudConnection() {
       box.className = "text-[11px] font-mono p-2.5 rounded-xl bg-red-950/30 border border-red-500/40 text-red-300";
       box.innerText = `Error conectando a ${target || window.location.origin}: ${e.message}`;
     }
+  }
+}
+
+function applyBackendPreset(preset) {
+  if (preset === "public_cloud") {
+    updateAppSetting("cloudMode", "cloud");
+    updateAppSetting("cloudUrl", DEFAULT_CLOUD_URL);
+  } else if (preset === "local_bridge") {
+    updateAppSetting("cloudMode", "bridge");
+    updateAppSetting("bridgeUrl", DEFAULT_BRIDGE_URL);
+  } else if (preset === "offline") {
+    updateAppSetting("cloudMode", "offline");
+  } else {
+    updateAppSetting("cloudMode", "auto");
+  }
+  syncSettingsControlsFromStore();
+  if (preset !== "offline") {
+    syncProfilesFromCloud();
   }
 }
 

@@ -187,9 +187,22 @@ async function syncProfilesFromCloud(opts = {}) {
 function updateBackendBadge() {
   const el = document.getElementById("backendStatusBadge");
   const available = Boolean(OBDCore.ProfileStore.backendAvailable);
+  const mode = typeof AppSettings !== "undefined" ? AppSettings.get("cloudMode") : "auto";
+  const apiPrefix = typeof getApiPrefix === "function" ? getApiPrefix() : "";
   if (el) {
-    if (available) {
-      el.innerText = "Servidor SQLite";
+    if (mode === "offline") {
+      el.innerText = "Solo Navegador";
+      el.className = "hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono bg-slate-900 text-slate-300 border border-slate-700";
+    } else if (available) {
+      let hostTag = "SQLite local";
+      if (apiPrefix) {
+        try {
+          hostTag = new URL(apiPrefix).host;
+        } catch (_) {
+          hostTag = "Backend remoto";
+        }
+      }
+      el.innerText = `Backend: ${hostTag}`;
       el.className = "hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30";
     } else {
       el.innerText = "PWA sin conexión";
