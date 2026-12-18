@@ -119,7 +119,8 @@ jobs:
               "apkFilename": "obd2-studio-debug.apk",
               "releaseRepo": release_repo,
               "releaseTag": "latest",
-              "defaultCloudUrl": "https://obd2.cognifycl.online",
+              "frontendMode": "split",
+              "defaultCloudUrl": "https://obd2-api.cognifycl.online",
               "defaultBridgeUrl": "http://127.0.0.1:8080",
           }
           Path("docs/app-meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
@@ -243,7 +244,8 @@ jobs:
               "apkFilename": "obd2-studio-debug.apk",
               "releaseRepo": os.environ["RELEASE_REPO"],
               "releaseTag": "latest",
-              "defaultCloudUrl": "https://obd2.cognifycl.online",
+              "frontendMode": "split",
+              "defaultCloudUrl": "https://obd2-api.cognifycl.online",
               "defaultBridgeUrl": "http://127.0.0.1:8080",
           }
           Path("docs/app-meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")

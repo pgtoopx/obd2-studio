@@ -50,7 +50,8 @@ const APP_META_FALLBACK = {
   apkFilename: "obd2-studio-debug.apk",
   releaseRepo: "pgtoopx/obd2-studio",
   releaseTag: "latest",
-  defaultCloudUrl: "https://obd2.cognifycl.online",
+  frontendMode: "split",
+  defaultCloudUrl: "https://obd2-api.cognifycl.online",
   defaultBridgeUrl: "http://127.0.0.1:8080",
 };
 
@@ -247,6 +248,14 @@ const AppSettings = {
       const legCloud = localStorage.getItem(CLOUD_URL_KEY);
       if (!("cloudUrl" in stored) && legCloud) {
         next.cloudUrl = legCloud;
+      }
+      if (
+        appMetaState?.frontendMode === "split" &&
+        DEFAULT_CLOUD_URL &&
+        next.cloudUrl === "https://obd2.cognifycl.online" &&
+        DEFAULT_CLOUD_URL !== "https://obd2.cognifycl.online"
+      ) {
+        next.cloudUrl = DEFAULT_CLOUD_URL;
       }
       const legAuto = localStorage.getItem(AUTO_DETECT_ON_CONNECT_KEY);
       if (!("autoDetectOnConnect" in stored) && legAuto !== null) {

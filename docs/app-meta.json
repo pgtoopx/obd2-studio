@@ -6,6 +6,7 @@
   "apkFilename": "obd2-studio-debug.apk",
   "releaseRepo": "pgtoopx/obd2-studio",
   "releaseTag": "latest",
-  "defaultCloudUrl": "https://obd2.cognifycl.online",
+  "frontendMode": "split",
+  "defaultCloudUrl": "https://obd2-api.cognifycl.online",
   "defaultBridgeUrl": "http://127.0.0.1:8080"
 }

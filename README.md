@@ -6,7 +6,8 @@ An open-source, installable **PWA (Progressive Web App)** and cross-platform Pyt
   - Landing Page: `docs/index.html` ([https://pgtoopx.github.io/obd2-studio/](https://pgtoopx.github.io/obd2-studio/))
   - Diagnostic Studio App: `docs/app.html` ([https://pgtoopx.github.io/obd2-studio/app.html](https://pgtoopx.github.io/obd2-studio/app.html))
   - Interactive User Guide: `docs/guide.html` ([https://pgtoopx.github.io/obd2-studio/guide.html](https://pgtoopx.github.io/obd2-studio/guide.html))
-- **Cloud SQLite Server:** `https://obd2.cognifycl.online` (configurable in **Config -> Telemetría y Red**)
+- **Cloudflare Pages Frontend:** `https://obd2.cognifycl.online`
+- **Cloud SQLite Backend API:** `https://obd2-api.cognifycl.online` (configurable in **Config -> Telemetría y Red**)
 - **User & Cloudflare Pages Deployment Guide:** [GUIDE.md](GUIDE.md)
 - **Android APK (`mobile/`):** [mobile/dist/obd2-studio-debug.apk](mobile/dist/obd2-studio-debug.apk) (see [mobile/README.md](mobile/README.md) and [AGENTS.md](AGENTS.md))
 - **AI / MCP & REST API Guide:** [API_USAGE.md](API_USAGE.md) (`python mcp_server.py`, `/mcp`, `/api/analyze/raw`, `/api/openapi.json`)

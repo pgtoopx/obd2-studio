@@ -2659,7 +2659,8 @@ test("Frontend/Backend separation: cloudMode, static host API prefix, ReplayTran
   sandbox.location = { protocol: "https:", hostname: "obd2.cognifycl.online", origin: "https://obd2.cognifycl.online" };
   assert.equal(sandbox.getApiPrefix(), "https://api.obd2.cognifycl.online");
 
-  // 4) Same-origin cloudUrl on custom domain stays ""
+  // 4) Same-origin cloudUrl on custom domain stays "" when not split
+  vm.runInContext('appMetaState.frontendMode = "auto";', sandbox);
   getState().AppSettings.set("cloudUrl", "https://obd2.cognifycl.online");
   assert.equal(sandbox.getApiPrefix(), "");
 

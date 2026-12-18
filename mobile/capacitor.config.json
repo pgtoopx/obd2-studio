@@ -5,7 +5,8 @@
   "server": {
     "androidScheme": "https",
     "allowNavigation": [
-      "obd2.cognifycl.online"
+      "obd2.cognifycl.online",
+      "obd2-api.cognifycl.online"
     ]
   },
   "android": {
