@@ -662,25 +662,63 @@ function _appLogEntryKey(e) {
   return `sig:${e?.iso_time || ""}|${e?.layer || ""}|${e?.scope || ""}|${e?.event || ""}|${e?.message || ""}`;
 }
 
-let _pendingRawChunkRows = [];
-let _rawChunkFlushChain = Promise.resolve();
-let _rawBufferUnsubscribe = null;
+const _recordingStreamState = new WeakMap();
 let _monitorUiUnsubscribe = null;
 let _monitorStatusPollTimer = null;
 let _monitorWasPolling = false;
 let _monitorRenderTimer = null;
 
-function _enqueueRawChunkFlush(recId, force = false) {
-  if (!recId || typeof OBDStorage?.appendRawChunk !== "function") return _rawChunkFlushChain;
-  if (!force && _pendingRawChunkRows.length < 250) return _rawChunkFlushChain;
-  if (!_pendingRawChunkRows.length) return _rawChunkFlushChain;
-  const batch = _pendingRawChunkRows.splice(0, _pendingRawChunkRows.length);
-  _rawChunkFlushChain = _rawChunkFlushChain
-    .then(() => OBDStorage.appendRawChunk(recId, batch))
+function _getRecordingStreamState(rec) {
+  if (!rec) return null;
+  let st = _recordingStreamState.get(rec);
+  if (!st) {
+    st = {
+      pendingChunks: [],
+      flushChain: Promise.resolve(),
+      unsubscribe: null,
+      seenRawKeys: new Set((rec.rawRows || []).map((r) => _rawEntryKey(r))),
+      seenAppKeys: new Set((rec.appLogs || []).map(_appLogEntryKey)),
+      active: true,
+    };
+    _recordingStreamState.set(rec, st);
+  }
+  return st;
+}
+
+function _rawEntryKey(entry) {
+  if (!entry) return "";
+  if (entry.id !== undefined && entry.id !== null) return `id:${entry.id}`;
+  return `${entry.iso_time || ""}|${entry.cmd || ""}|${entry.raw || ""}`;
+}
+
+function _enqueueStreamChunkFlush(rec, force = false) {
+  const st = _getRecordingStreamState(rec);
+  if (!rec || !st || typeof OBDStorage?.appendRawChunk !== "function") return Promise.resolve();
+  if (!force && st.pendingChunks.length < 250) return st.flushChain;
+  if (!st.pendingChunks.length) return st.flushChain;
+  const batch = st.pendingChunks.splice(0, st.pendingChunks.length);
+  st.flushChain = st.flushChain
+    .then(() => OBDStorage.appendRawChunk(rec.id, batch))
     .catch((err) => {
-      _sessLog("error", "storage_chunk_error", err?.message || String(err), { recordingId: recId, count: batch.length });
+      _sessLog("error", "storage_chunk_error", err?.message || String(err), { recordingId: rec.id, count: batch.length });
     });
-  return _rawChunkFlushChain;
+  return st.flushChain;
+}
+
+function _pushRawEntryToRecording(rec, entry) {
+  const st = _getRecordingStreamState(rec);
+  if (!rec || !st || !st.active || !entry) return false;
+  const key = _rawEntryKey(entry);
+  if (st.seenRawKeys.has(key)) return false;
+  st.seenRawKeys.add(key);
+  rec.rawChunkedCount = (rec.rawChunkedCount || 0) + 1;
+  rec.rawRows.push(entry);
+  if (rec.rawRows.length > 2000) {
+    rec.rawRows.shift();
+  }
+  st.pendingChunks.push(entry);
+  _enqueueStreamChunkFlush(rec, false);
+  return true;
 }
 
 async function _getFullRawRowsForRecording(rec) {
@@ -692,155 +730,285 @@ async function _getFullRawRowsForRecording(rec) {
   return Array.isArray(rec.rawRows) ? rec.rawRows : [];
 }
 
-function _syncActiveRecordingBuffers() {
-  if (!activeRecording) return;
-  if (!Array.isArray(activeRecording.rawRows)) activeRecording.rawRows = [];
-  if (!Array.isArray(activeRecording.appLogs)) activeRecording.appLogs = [];
+function _syncRecordingBuffers(rec) {
+  if (!rec) return;
+  if (!Array.isArray(rec.rawRows)) rec.rawRows = [];
+  if (!Array.isArray(rec.appLogs)) rec.appLogs = [];
+  const st = _getRecordingStreamState(rec);
+  const startIso = rec.startedAt || "";
 
-  const startIso = activeRecording.startedAt || "";
-
-  // Fallback sync when rawBusBuffer has no live listener (e.g. pre-existing buffer entries)
-  if (!_rawBufferUnsubscribe) {
-    const allRaw = OBDTransports?.rawBusBuffer?.list() || [];
-    const seenRaw = new Set(activeRecording.rawRows.map((r) => `${r.iso_time || ""}|${r.cmd || ""}|${r.raw || ""}`));
-    for (const entry of allRaw) {
-      if (startIso && entry.iso_time && entry.iso_time < startIso) continue;
-      const key = `${entry.iso_time || ""}|${entry.cmd || ""}|${entry.raw || ""}`;
-      if (!seenRaw.has(key)) {
-        seenRaw.add(key);
-        activeRecording.rawRows.push(entry);
-        activeRecording.rawChunkedCount = (activeRecording.rawChunkedCount || 0) + 1;
-        _pendingRawChunkRows.push(entry);
-      }
-    }
-    _enqueueRawChunkFlush(activeRecording.id, false);
+  const allRaw = OBDTransports?.rawBusBuffer?.list() || [];
+  const minRawId = st.minRawId || 0;
+  for (const entry of allRaw) {
+    if (minRawId && typeof entry.id === "number" && entry.id <= minRawId) continue;
+    if (!minRawId && startIso && entry.iso_time && entry.iso_time < startIso) continue;
+    _pushRawEntryToRecording(rec, entry);
   }
+  _enqueueStreamChunkFlush(rec, false);
 
   if (typeof OBDAppLogger !== "undefined" && OBDAppLogger?.list) {
-    let seenApp = _recordingSeenAppKeys.get(activeRecording);
-    if (!seenApp) {
-      seenApp = new Set(activeRecording.appLogs.map(_appLogEntryKey));
-      _recordingSeenAppKeys.set(activeRecording, seenApp);
-    }
     const startedMs = startIso ? Date.parse(startIso) : NaN;
     const preWindowIso = !Number.isNaN(startedMs) ? new Date(startedMs - 60000).toISOString() : "";
     for (const entry of OBDAppLogger.list()) {
       if (preWindowIso && entry.iso_time && entry.iso_time < preWindowIso) continue;
       const key = _appLogEntryKey(entry);
-      if (!seenApp.has(key)) {
-        seenApp.add(key);
-        activeRecording.appLogs.push(entry);
+      if (!st.seenAppKeys.has(key)) {
+        st.seenAppKeys.add(key);
+        rec.appLogs.push(entry);
       }
     }
   }
+}
+
+function _syncActiveRecordingBuffers() {
+  if (autoRecording) _syncRecordingBuffers(autoRecording);
+  if (activeRecording) _syncRecordingBuffers(activeRecording);
 }
 
 function _syncActiveRecordingRawRows() {
   _syncActiveRecordingBuffers();
 }
 
-async function startCsvLogging() {
-  if (isRecordingCsv) return;
-  const dot = document.getElementById("logDot");
-  const lbl = document.getElementById("logLabel");
-  const pill = document.getElementById("recLivePill");
-  const cnt = document.getElementById("recLiveCount");
-  isRecordingCsv = true;
-  activeRecording = {
-    id: "rec_" + Date.now(),
-    startedAt: new Date().toISOString(),
+function _createRecordingObject(opts = {}) {
+  const origin = opts.origin === "auto" ? "auto" : "manual";
+  const prefix = origin === "auto" ? "rec_auto_" : "rec_";
+  const captureMode = opts.captureMode || (origin === "auto" ? "mixed" : "obd_poll");
+  const rec = {
+    id: `${prefix}${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    origin,
+    captureMode,
+    startedAt: opts.startedAt || new Date().toISOString(),
     endedAt: null,
-    transport: transportType,
-    vin: vehicleInfo?.vin || "--",
+    transport: typeof transportType !== "undefined" ? transportType : "obd",
+    vehicleSlug: OBDCore?.ProfileStore?.getActiveVehicleSlug?.() || null,
+    vin: (typeof vehicleInfo !== "undefined" ? vehicleInfo?.vin : null) || "--",
     rows: [],
     rawRows: [],
     rawChunkedCount: 0,
     appLogs: [],
   };
-  _pendingRawChunkRows = [];
+  if (origin === "manual" && !opts.startedAt) {
+    const st = _getRecordingStreamState(rec);
+    if (st) st.minRawId = OBDTransports?.rawBusBuffer?._seq || 0;
+  }
+  return rec;
+}
+
+function _attachRecordingListener(rec) {
+  const st = _getRecordingStreamState(rec);
+  if (!rec || !st) return;
   if (typeof OBDTransports?.rawBusBuffer?.addListener === "function") {
-    const recRef = activeRecording;
-    _rawBufferUnsubscribe = OBDTransports.rawBusBuffer.addListener((entry) => {
-      if (!isRecordingCsv || activeRecording !== recRef) return;
-      recRef.rawChunkedCount = (recRef.rawChunkedCount || 0) + 1;
-      recRef.rawRows.push(entry);
-      if (recRef.rawRows.length > 2000) {
-        recRef.rawRows.shift();
+    st.unsubscribe = OBDTransports.rawBusBuffer.addListener((entry) => {
+      if (!st.active) return;
+      _pushRawEntryToRecording(rec, entry);
+      if (typeof updateRecordingStatusUI === "function") {
+        updateRecordingStatusUI();
       }
-      _pendingRawChunkRows.push(entry);
-      _enqueueRawChunkFlush(recRef.id, false);
     });
   }
-  _sessLog("info", "recording_started", `Started session recording ${activeRecording.id}`, {
+}
+
+async function _finalizeRecordingStream(rec, phase = "stop") {
+  if (!rec) return 0;
+  const st = _getRecordingStreamState(rec);
+  if (typeof drainNativeLogsToAppLogger === "function") {
+    await drainNativeLogsToAppLogger("recording_stop");
+  }
+  _sessLog("info", "recording_stopped", `Stopped ${rec.origin || "manual"} recording ${rec.id}`, {
+    recordingId: rec.id,
+    origin: rec.origin || "manual",
+    captureMode: rec.captureMode || "obd_poll",
+    rowsCount: rec.rows?.length || 0,
+    rawCount: rec.rawChunkedCount || rec.rawRows?.length || 0,
+  });
+  _syncRecordingBuffers(rec);
+  if (st) st.active = false;
+  await _enqueueStreamChunkFlush(rec, true);
+  if (st && typeof st.unsubscribe === "function") {
+    st.unsubscribe();
+    st.unsubscribe = null;
+  }
+  rec.endedAt = new Date().toISOString();
+  try {
+    await OBDStorage.saveRecording(rec);
+  } catch (err) {
+    _sessLog("error", "storage_save_error", err?.message || String(err), { recordingId: rec.id, phase, error: err });
+  }
+  return rec.rows?.length || 0;
+}
+
+function updateRecordingStatusUI() {
+  const dot = document.getElementById("logDot");
+  const lbl = document.getElementById("logLabel");
+  const btn = document.getElementById("btnLog");
+  const pill = document.getElementById("recLivePill");
+  const cnt = document.getElementById("recLiveCount");
+  const manualActive = Boolean(isRecordingCsv && activeRecording);
+  const autoActive = Boolean(typeof isAutoRecording !== "undefined" && isAutoRecording && typeof autoRecording !== "undefined" && autoRecording);
+  const pureCanActive = Boolean(typeof isPureCanCapture !== "undefined" && isPureCanCapture);
+
+  if (dot) dot.className = manualActive ? "w-2 h-2 rounded-full bg-red-500 pulse-dot" : "w-2 h-2 rounded-full bg-slate-500";
+  if (lbl) lbl.innerText = manualActive ? "Detener" : "Grabar";
+  if (btn) {
+    btn.classList.toggle("text-red-300", manualActive);
+    btn.classList.toggle("bg-red-500/10", manualActive);
+  }
+  if (pill) pill.classList.toggle("hidden", !manualActive);
+  if (cnt && manualActive) {
+    const manualCount = activeRecording.captureMode === "can_raw"
+      ? (activeRecording.rawChunkedCount || activeRecording.rawRows?.length || 0)
+      : (activeRecording.rows?.length || 0);
+    cnt.innerText = String(manualCount);
+  }
+
+  const fieldManualBtn = document.getElementById("btnFieldManualRecord");
+  if (fieldManualBtn) {
+    fieldManualBtn.innerText = manualActive ? "⏹ Detener Sesión Manual" : "🔴 Grabar Sesión Manual";
+    fieldManualBtn.className = manualActive
+      ? "min-h-[44px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-red-500 hover:bg-red-400 text-slate-950 transition shadow-lg shadow-red-500/20 flex items-center justify-center gap-2"
+      : "min-h-[44px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2";
+  }
+
+  const fieldCanBtn = document.getElementById("btnFieldPureCan");
+  const fieldCanBadge = document.getElementById("fieldPureCanBadge");
+  const canSupported = typeof activeTransport?.supportsPassiveBusMonitor === "function"
+    ? activeTransport.supportsPassiveBusMonitor()
+    : (typeof activeTransport?.startBusMonitor === "function" && ["serial", "slcan", "wifi"].includes(transportType));
+  if (fieldCanBtn) {
+    fieldCanBtn.innerText = pureCanActive ? "⏹ Detener Traza CAN Pura" : "📡 Grabar Traza CAN Pura (Sin Filtrar)";
+    fieldCanBtn.disabled = !pureCanActive && (!activeTransport || transportType === "disconnected" || !canSupported);
+    fieldCanBtn.className = pureCanActive
+      ? "min-h-[44px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2"
+      : "min-h-[44px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-indigo-500 hover:bg-indigo-400 text-white transition shadow-lg shadow-indigo-500/20 disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-2";
+  }
+  if (fieldCanBadge) {
+    if (pureCanActive && activeRecording) {
+      const rawCnt = activeRecording.rawChunkedCount || activeRecording.rawRows?.length || 0;
+      fieldCanBadge.innerText = `📡 CAN Puro activo: ${rawCnt} tramas`;
+      fieldCanBadge.className = "px-2.5 py-1 rounded-full text-[11px] font-mono font-bold bg-amber-500/20 text-amber-200 border border-amber-500/40";
+    } else if (activeTransport && transportType !== "disconnected" && !canSupported) {
+      fieldCanBadge.innerText = "CAN puro no disponible en este driver";
+      fieldCanBadge.className = "px-2.5 py-1 rounded-full text-[11px] font-mono bg-slate-900 text-slate-400 border border-slate-800";
+    } else {
+      fieldCanBadge.innerText = "Traza CAN pura lista";
+      fieldCanBadge.className = "px-2.5 py-1 rounded-full text-[11px] font-mono bg-slate-900 text-slate-300 border border-slate-800";
+    }
+  }
+
+  const autoBadge = document.getElementById("autoRecordLiveBadge");
+  if (autoBadge) {
+    if (autoActive) {
+      const autoRaw = autoRecording.rawChunkedCount || autoRecording.rawRows?.length || 0;
+      autoBadge.innerText = `🟢 Auto-registro general: ${autoRaw} tramas raw`;
+      autoBadge.classList.remove("hidden");
+    } else {
+      autoBadge.classList.add("hidden");
+    }
+  }
+}
+
+async function startAutoRecording(opts = {}) {
+  if (isAutoRecording && autoRecording) return autoRecording;
+  isAutoRecording = true;
+  autoRecording = _createRecordingObject({
+    origin: "auto",
+    captureMode: opts.captureMode || "mixed",
+    startedAt: opts.startedAt || new Date().toISOString(),
+  });
+  _attachRecordingListener(autoRecording);
+  _sessLog("info", "auto_recording_started", `Started auto general recording ${autoRecording.id}`, {
+    recordingId: autoRecording.id,
+    origin: "auto",
+    transport: autoRecording.transport,
+    vin: autoRecording.vin,
+  });
+  _syncRecordingBuffers(autoRecording);
+  try {
+    await OBDStorage.saveRecording(autoRecording);
+  } catch (err) {
+    _sessLog("error", "storage_save_error", err?.message || String(err), { recordingId: autoRecording.id, phase: "auto_start", error: err });
+  }
+  updateRecordingStatusUI();
+  if (typeof syncNativeKeepAliveSession === "function") syncNativeKeepAliveSession("update");
+  await refreshStoredRecordingsList();
+  return autoRecording;
+}
+
+async function stopAutoRecording(opts = {}) {
+  if (!isAutoRecording && !autoRecording) return 0;
+  isAutoRecording = false;
+  const rec = autoRecording;
+  autoRecording = null;
+  const total = await _finalizeRecordingStream(rec, "auto_stop");
+  updateRecordingStatusUI();
+  if (typeof syncNativeKeepAliveSession === "function") syncNativeKeepAliveSession("update");
+  await refreshStoredRecordingsList();
+  if (!opts.quiet) {
+    showConnAlert(`Auto-registro general guardado (${total} muestras).`, "info");
+  }
+  return total;
+}
+
+async function startCsvLogging(opts = {}) {
+  if (isRecordingCsv && activeRecording) return activeRecording;
+  isRecordingCsv = true;
+  activeRecording = _createRecordingObject({
+    origin: "manual",
+    captureMode: opts.captureMode || "obd_poll",
+    startedAt: opts.startedAt,
+  });
+  _attachRecordingListener(activeRecording);
+  _sessLog("info", "recording_started", `Started manual session recording ${activeRecording.id}`, {
     recordingId: activeRecording.id,
-    transport: transportType,
+    origin: "manual",
+    captureMode: activeRecording.captureMode,
+    transport: activeRecording.transport,
     vin: activeRecording.vin,
   });
-  _syncActiveRecordingBuffers();
+  _syncRecordingBuffers(activeRecording);
   try {
     await OBDStorage.saveRecording(activeRecording);
   } catch (err) {
     _sessLog("error", "storage_save_error", err?.message || String(err), { recordingId: activeRecording.id, phase: "start", error: err });
   }
-  if (dot) dot.className = "w-2 h-2 rounded-full bg-red-500 pulse-dot";
-  if (lbl) lbl.innerText = "Detener";
-  document.getElementById("btnLog")?.classList.add("text-red-300", "bg-red-500/10");
-  pill?.classList.remove("hidden");
-  if (cnt) cnt.innerText = "0";
-  showConnAlert("Grabando sesión (procesado y raw)...", "info");
+  updateRecordingStatusUI();
+  if (!opts.quiet) {
+    showConnAlert("Grabando sesión manual aislada (procesado y raw)...", "info");
+  }
   if (typeof syncNativeKeepAliveSession === "function") syncNativeKeepAliveSession("update");
   await refreshStoredRecordingsList();
+  return activeRecording;
 }
 
-async function stopCsvLogging() {
-  if (!isRecordingCsv) return;
-  const dot = document.getElementById("logDot");
-  const lbl = document.getElementById("logLabel");
-  const pill = document.getElementById("recLivePill");
+async function stopCsvLogging(opts = {}) {
+  if (!isRecordingCsv && !activeRecording) return 0;
   isRecordingCsv = false;
-  if (dot) dot.className = "w-2 h-2 rounded-full bg-slate-500";
-  if (lbl) lbl.innerText = "Grabar";
-  document.getElementById("btnLog")?.classList.remove("text-red-300", "bg-red-500/10");
-  pill?.classList.add("hidden");
-  if (activeRecording) {
-    if (typeof drainNativeLogsToAppLogger === "function") {
-      await drainNativeLogsToAppLogger("recording_stop");
-    }
-    _sessLog("info", "recording_stopped", `Stopped session recording ${activeRecording.id}`, {
-      recordingId: activeRecording.id,
-      rowsCount: activeRecording.rows?.length || 0,
-      rawCount: activeRecording.rawRows?.length || 0,
-    });
-    _syncActiveRecordingBuffers();
-    await _enqueueRawChunkFlush(activeRecording.id, true);
-    if (typeof _rawBufferUnsubscribe === "function") {
-      _rawBufferUnsubscribe();
-      _rawBufferUnsubscribe = null;
-    }
-    activeRecording.endedAt = new Date().toISOString();
-    try {
-      await OBDStorage.saveRecording(activeRecording);
-    } catch (err) {
-      _sessLog("error", "storage_save_error", err?.message || String(err), { recordingId: activeRecording.id, phase: "stop", error: err });
-    }
-    const total = activeRecording.rows.length;
-    activeRecording = null;
-    if (typeof syncNativeKeepAliveSession === "function") syncNativeKeepAliveSession("update");
-    await refreshStoredRecordingsList();
-    showConnAlert(`Grabación guardada (${total} muestras).`, "success");
+  const rec = activeRecording;
+  activeRecording = null;
+  const total = await _finalizeRecordingStream(rec, "stop");
+  updateRecordingStatusUI();
+  if (typeof syncNativeKeepAliveSession === "function") syncNativeKeepAliveSession("update");
+  await refreshStoredRecordingsList();
+  if (!opts.quiet) {
+    const rawTotal = rec?.rawChunkedCount || rec?.rawRows?.length || 0;
+    showConnAlert(`Sesión manual guardada (${total} muestras • ${rawTotal} tramas raw).`, "success");
   }
+  return total;
 }
 
 async function toggleLogging() {
   if (!isRecordingCsv) {
     await startCsvLogging();
   } else {
-    await stopCsvLogging();
+    if (typeof isPureCanCapture !== "undefined" && isPureCanCapture && typeof stopPureCanCaptureUI === "function") {
+      await stopPureCanCaptureUI(false, { forceStopManual: true });
+    } else {
+      await stopCsvLogging();
+    }
   }
 }
 
-function captureCsvRow() {
-  if (!activeRecording) return;
+function _buildTelemetryRow() {
   const latest = activeTransport?.latest || {};
   const row = { Timestamp: new Date().toISOString() };
   const catalog = typeof getResolvedCatalog === "function" ? getResolvedCatalog() : OBDCore.SENSOR_CATALOG;
@@ -859,35 +1027,47 @@ function captureCsvRow() {
       row[id] = (v !== null && v !== undefined) ? v : "";
     }
   });
-  activeRecording.rows.push(row);
-  _syncActiveRecordingBuffers();
-  const n = activeRecording.rows.length;
-  const cnt = document.getElementById("recLiveCount");
-  if (cnt) cnt.innerText = String(n);
-  if (n % 5 === 0) {
-    Promise.resolve(OBDStorage.saveRecording(activeRecording)).catch((err) => {
-      _sessLog("error", "storage_save_error", err?.message || String(err), { recordingId: activeRecording?.id, phase: "periodic", error: err });
+  return row;
+}
+
+function _appendRowToStream(rec, row, phase = "periodic") {
+  if (!rec) return;
+  rec.rows.push(row);
+  _syncRecordingBuffers(rec);
+  const n = rec.rows.length;
+  if (phase === "gap" || n % 5 === 0) {
+    Promise.resolve(OBDStorage.saveRecording(rec)).catch((err) => {
+      _sessLog("error", "storage_save_error", err?.message || String(err), { recordingId: rec?.id, phase, error: err });
     });
-    if (typeof syncNativeKeepAliveSession === "function") syncNativeKeepAliveSession("update");
+  }
+}
+
+function captureCsvRow() {
+  const targets = [autoRecording, activeRecording].filter(Boolean);
+  if (!targets.length) return;
+  const row = _buildTelemetryRow();
+  for (const rec of targets) {
+    _appendRowToStream(rec, { ...row }, "periodic");
+  }
+  updateRecordingStatusUI();
+  if (targets.some((r) => (r.rows.length % 5) === 0) && typeof syncNativeKeepAliveSession === "function") {
+    syncNativeKeepAliveSession("update");
   }
 }
 
 function captureCsvGap(gapMs, reason = "reconnect_gap", meta = {}) {
-  if (!activeRecording) return;
+  const targets = [autoRecording, activeRecording].filter(Boolean);
+  if (!targets.length) return;
   const row = {
     Timestamp: new Date().toISOString(),
     _event: String(reason || "reconnect_gap"),
     _gap_ms: Math.max(0, Math.round(Number(gapMs) || 0)),
   };
   if (meta && meta.attempt !== undefined) row._reconnect_attempt = meta.attempt;
-  activeRecording.rows.push(row);
-  _syncActiveRecordingBuffers();
-  const n = activeRecording.rows.length;
-  const cnt = document.getElementById("recLiveCount");
-  if (cnt) cnt.innerText = String(n);
-  Promise.resolve(OBDStorage.saveRecording(activeRecording)).catch((err) => {
-    _sessLog("error", "storage_save_error", err?.message || String(err), { recordingId: activeRecording?.id, phase: "gap", error: err });
-  });
+  for (const rec of targets) {
+    _appendRowToStream(rec, { ...row }, "gap");
+  }
+  updateRecordingStatusUI();
 }
 
 function rowsToCsv(rows) {
@@ -914,6 +1094,52 @@ function rowsToCsv(rows) {
   return lines.join("\n");
 }
 
+function filterStoredRecordings(list, opts = {}) {
+  const origin = opts.origin || (typeof recFilterOrigin !== "undefined" ? recFilterOrigin : "all");
+  const mode = opts.mode || (typeof recFilterMode !== "undefined" ? recFilterMode : "all");
+  const search = String(opts.search !== undefined ? opts.search : (typeof recFilterSearch !== "undefined" ? recFilterSearch : "")).trim().toLowerCase();
+  return (list || []).filter((rec) => {
+    const recOrigin = rec?.origin === "auto" ? "auto" : "manual";
+    const recMode = rec?.captureMode === "can_raw" ? "can_raw" : (rec?.captureMode === "mixed" ? "mixed" : "obd_poll");
+    if (origin !== "all" && recOrigin !== origin) return false;
+    if (mode === "can_raw" && recMode !== "can_raw") return false;
+    if (mode === "obd_poll" && recMode === "can_raw") return false;
+    if (search) {
+      const hay = `${rec.id || ""} ${rec.vin || ""} ${rec.transport || ""} ${rec.vehicleSlug || ""} ${rec.startedAt || ""} ${recOrigin} ${recMode}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+    return true;
+  });
+}
+
+function setRecordingOriginFilter(origin) {
+  recFilterOrigin = ["all", "manual", "auto"].includes(origin) ? origin : "all";
+  refreshStoredRecordingsList();
+}
+
+function onRecordingFilterChange() {
+  const modeEl = document.getElementById("recFilterMode");
+  const searchEl = document.getElementById("recFilterSearch");
+  if (modeEl) recFilterMode = modeEl.value || "all";
+  if (searchEl) recFilterSearch = searchEl.value || "";
+  refreshStoredRecordingsList();
+}
+
+function _syncRecordingFilterUI(filteredCount, totalCount) {
+  const originVal = typeof recFilterOrigin !== "undefined" ? recFilterOrigin : "all";
+  for (const key of ["all", "manual", "auto"]) {
+    const btn = document.getElementById(`recFilterOrigin_${key}`);
+    if (!btn) continue;
+    const isAct = originVal === key;
+    btn.setAttribute("aria-pressed", String(isAct));
+    btn.className = isAct
+      ? "px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-slate-950 shadow transition"
+      : "px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-slate-300 border border-slate-700 hover:text-white transition";
+  }
+  const cntEl = document.getElementById("recFilterCount");
+  if (cntEl) cntEl.innerText = `${filteredCount} / ${totalCount}`;
+}
+
 async function refreshStoredRecordingsList() {
   if (!window.OBDStorage) return;
   const list = await OBDStorage.listRecordings();
@@ -922,18 +1148,38 @@ async function refreshStoredRecordingsList() {
   const container = document.getElementById("recordingsList");
   if (!container) return;
 
+  const filtered = filterStoredRecordings(list);
+  _syncRecordingFilterUI(filtered.length, list.length);
+
   if (!list.length) {
-    container.innerHTML = `<div class="glass-card rounded-2xl p-6 text-center text-xs text-slate-400">No hay grabaciones guardadas aún. Presione <strong>Grabar</strong> en la barra superior para iniciar una sesión.</div>`;
+    container.innerHTML = `<div class="glass-card rounded-2xl p-6 text-center text-xs text-slate-400">No hay grabaciones guardadas aún. Presione <strong>Grabar</strong> en la barra superior o en <strong>Monitor</strong> para iniciar una sesión.</div>`;
     return;
   }
 
-  container.innerHTML = list.map((rec, idx) => {
-    const recNum = list.length - idx;
+  if (!filtered.length) {
+    container.innerHTML = `<div class="glass-card rounded-2xl p-6 text-center text-xs text-slate-400">Ninguna grabación coincide con el filtro actual.</div>`;
+    return;
+  }
+
+  container.innerHTML = filtered.map((rec) => {
+    const origIdx = list.findIndex((x) => x.id === rec.id);
+    const recNum = list.length - (origIdx >= 0 ? origIdx : 0);
     const rows = rec.rows || [];
     const rawCount = rec.rawChunkedCount || rec.rawRows?.length || 0;
     const appLogCount = rec.appLogs?.length || 0;
     const dt = rec.startedAt ? new Date(rec.startedAt).toLocaleString() : rec.id;
-    const isCurrent = activeRecording && activeRecording.id === rec.id;
+    const isCurrent = (activeRecording && activeRecording.id === rec.id)
+      || (typeof autoRecording !== "undefined" && autoRecording && autoRecording.id === rec.id);
+    const isAuto = rec.origin === "auto";
+    const isCanRaw = rec.captureMode === "can_raw";
+    const originBadge = isAuto
+      ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-200 border border-amber-500/35">AUTO (GENERAL)</span>`
+      : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">MANUAL</span>`;
+    const modeBadge = isCanRaw
+      ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/20 text-indigo-200 border border-indigo-500/40">CAN PURO</span>`
+      : (rec.captureMode === "mixed"
+        ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">COMPLETO</span>`
+        : `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">OBD + RAW</span>`);
     const maxCool = rows.reduce((m, r) => (typeof r["0105"] === "number" && r["0105"] > m ? r["0105"] : m), -99);
     const maxRpm = rows.reduce((m, r) => (typeof r["010C"] === "number" && r["010C"] > m ? r["010C"] : m), 0);
     return `
@@ -942,6 +1188,8 @@ async function refreshStoredRecordingsList() {
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-sm font-bold text-white">Grabación ${recNum}</span>
             <span class="text-xs text-slate-400 font-mono">${escapeHtml(dt)}</span>
+            ${originBadge}
+            ${modeBadge}
             ${isCurrent ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-500/20 text-red-300 border border-red-500/40">GRABANDO</span>` : ""}
             <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-sky-300">${escapeHtml((rec.transport || "obd").toUpperCase())}</span>
           </div>
@@ -1231,21 +1479,35 @@ function _updateMonitorUiState(active, count = null) {
   if (stopBtn) stopBtn.disabled = !active;
 }
 
-async function startPassiveBusMonitorUI() {
-  if (!activeTransport || transportType === "disconnected" || typeof activeTransport.startBusMonitor !== "function") {
-    return showConnAlert("Conecta un adaptador ELM/STN, SLCAN o Wi-Fi Bridge antes de iniciar el monitor.", "warn");
+async function startPassiveBusMonitorUI(opts = {}) {
+  const canSupported = typeof activeTransport?.supportsPassiveBusMonitor === "function"
+    ? activeTransport.supportsPassiveBusMonitor()
+    : typeof activeTransport?.startBusMonitor === "function";
+  if (!activeTransport || transportType === "disconnected" || !canSupported) {
+    const msg = "Conecta un adaptador USB Serial, SLCAN, Web Bluetooth, Wi-Fi Bridge o Demo compatible antes de iniciar el monitor CAN.";
+    if (!opts.quiet) showConnAlert(msg, "warn");
+    return { ok: false, error: msg };
   }
-  const rawFilter = document.getElementById("inpMonitorFilters")?.value || "";
-  const filterIds = rawFilter.split(/[\s,;]+/).map((s) => s.trim().toUpperCase()).filter(Boolean);
+  let filterIds = Array.isArray(opts.filterIds) ? opts.filterIds : null;
+  if (!filterIds) {
+    const rawFilter = document.getElementById("inpMonitorFilters")?.value || "";
+    filterIds = rawFilter.split(/[\s,;]+/).map((s) => s.trim().toUpperCase()).filter(Boolean);
+  }
 
   _monitorWasPolling = typeof pollTimer !== "undefined" && Boolean(pollTimer);
   if (typeof stopPolling === "function") stopPolling();
 
-  const res = await activeTransport.startBusMonitor({ filterIds });
+  let res;
+  try {
+    res = await activeTransport.startBusMonitor({ filterIds });
+  } catch (err) {
+    res = { ok: false, error: err?.message || String(err) };
+  }
   if (!res?.ok) {
     if (_monitorWasPolling && typeof startPolling === "function") startPolling();
     _monitorWasPolling = false;
-    return showConnAlert(res?.error || "No se pudo iniciar el monitor pasivo.", "error");
+    if (!opts.quiet) showConnAlert(res?.error || "No se pudo iniciar el monitor pasivo.", "error");
+    return res;
   }
 
   currentRawBusRows = [];
@@ -1286,7 +1548,10 @@ async function startPassiveBusMonitorUI() {
       } catch {}
     }, 750);
   }
-  showConnAlert(`Monitor pasivo iniciado${filterIds.length ? ` (filtros: ${filterIds.join(", ")})` : ""}.`, "success");
+  if (!opts.quiet) {
+    showConnAlert(`Monitor pasivo iniciado${filterIds.length ? ` (filtros: ${filterIds.join(", ")})` : " (sin filtros — todas las tramas)"}.`, "success");
+  }
+  return res;
 }
 
 async function stopPassiveBusMonitorUI(quiet = false) {
@@ -1324,6 +1589,64 @@ async function stopPassiveBusMonitorUI(quiet = false) {
     renderRawBusInspector("Monitor Pasivo CAN (Detenido)", `${currentRawBusRows.length} tramas capturadas en buffer`);
     showConnAlert("Monitor pasivo detenido.", "info");
   }
+}
+
+async function startPureCanCaptureUI(opts = {}) {
+  if (isPureCanCapture) return { ok: true };
+  const canSupported = typeof activeTransport?.supportsPassiveBusMonitor === "function"
+    ? activeTransport.supportsPassiveBusMonitor()
+    : (typeof activeTransport?.startBusMonitor === "function" && ["serial", "slcan", "wifi"].includes(transportType));
+  if (!activeTransport || transportType === "disconnected" || !canSupported) {
+    const msg = "Para grabar traza CAN pura sin filtrar conecta USB Serial, SLCAN, Web Bluetooth, Wi-Fi Bridge o Demo.";
+    if (!opts.quiet) showConnAlert(msg, "warn");
+    return { ok: false, error: msg };
+  }
+
+  let startedRecHere = false;
+  if (!isRecordingCsv || !activeRecording) {
+    await startCsvLogging({ captureMode: "can_raw", quiet: true });
+    startedRecHere = true;
+  } else if (!activeRecording.captureMode || activeRecording.captureMode === "obd_poll") {
+    activeRecording.captureMode = (activeRecording.rows?.length || 0) > 0 ? "mixed" : "can_raw";
+  }
+
+  const monRes = await startPassiveBusMonitorUI({ filterIds: [], quiet: true });
+  if (!monRes?.ok) {
+    if (startedRecHere && isRecordingCsv) {
+      await stopCsvLogging({ quiet: true });
+    }
+    updateRecordingStatusUI();
+    if (!opts.quiet) showConnAlert(monRes?.error || "No se pudo iniciar la captura CAN pura.", "error");
+    return monRes || { ok: false };
+  }
+
+  isPureCanCapture = true;
+  pureCanStartedRecording = startedRecHere;
+  updateRecordingStatusUI();
+  if (!opts.quiet) {
+    showConnAlert("📡 Grabando toda la traza CAN pura (sin filtrar) en sesión manual.", "success");
+  }
+  return { ok: true, recordingId: activeRecording?.id || null };
+}
+
+async function stopPureCanCaptureUI(quiet = false, opts = {}) {
+  const wasActive = Boolean(isPureCanCapture);
+  const startedHere = Boolean(pureCanStartedRecording);
+  isPureCanCapture = false;
+  pureCanStartedRecording = false;
+  await stopPassiveBusMonitorUI(quiet);
+  if ((opts.forceStopManual || (wasActive && startedHere)) && isRecordingCsv) {
+    await stopCsvLogging({ quiet });
+  } else {
+    updateRecordingStatusUI();
+  }
+}
+
+async function togglePureCanCaptureUI() {
+  if (!isPureCanCapture) {
+    return startPureCanCaptureUI();
+  }
+  return stopPureCanCaptureUI(false);
 }
 
 function _renderReprocessSummary(title, summary, signals = {}, passiveCan = {}) {

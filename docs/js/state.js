@@ -113,7 +113,14 @@ let termHistoryIdx = -1;
 // IndexedDB logger state
 let isRecordingCsv = false;
 let activeRecording = null;
+let isAutoRecording = false;
+let autoRecording = null;
+let isPureCanCapture = false;
+let pureCanStartedRecording = false;
 let viewedRecording = null;
+let recFilterOrigin = "all";
+let recFilterMode = "all";
+let recFilterSearch = "";
 
 // Storage keys
 const LOCAL_CONNECTIONS_KEY = "obd2_saved_connections";

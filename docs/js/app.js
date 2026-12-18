@@ -726,6 +726,7 @@ async function initApp() {
   checkApkUpdatesAndSetLinks().catch(() => {});
   await refreshStoredRecordingsList();
   await refreshSqliteSessions();
+  if (typeof updateRecordingStatusUI === "function") updateRecordingStatusUI();
   if (typeof updateClientAppLogCount === "function") updateClientAppLogCount();
   initTerminalSuggestions();
   if (typeof setupModalFocusManagement === "function") setupModalFocusManagement();
@@ -754,8 +755,14 @@ async function initApp() {
   bindSettingInput("inpBleWriteUuid", "defaultBleWriteUuid", (v) => String(v || "").trim());
 
   const flushActive = () => {
-    if (isRecordingCsv && activeRecording) {
-      OBDStorage.saveRecording(activeRecording);
+    for (const recRef of [activeRecording, typeof autoRecording !== "undefined" ? autoRecording : null].filter(Boolean)) {
+      if (typeof _syncRecordingBuffers === "function") {
+        try { _syncRecordingBuffers(recRef); } catch {}
+      }
+      if (typeof _enqueueStreamChunkFlush === "function") {
+        try { _enqueueStreamChunkFlush(recRef, true); } catch {}
+      }
+      try { OBDStorage.saveRecording(recRef); } catch {}
     }
   };
   document.addEventListener("visibilitychange", () => {

@@ -795,6 +795,7 @@ async function connectMode(mode, savedConn = null) {
 
   try {
     await disconnectOBD(true);
+    const connectStartIso = new Date().toISOString();
     showConnAlert(`Iniciando conexión (${mode.toUpperCase()})...`, "info");
     let reconnectSpec = null;
 
@@ -914,6 +915,9 @@ async function connectMode(mode, savedConn = null) {
 
     lastConnectContext = reconnectSpec;
     isReconnecting = false;
+    if (AppSettings.get("autoRecordOnConnect") && !isAutoRecording && typeof startAutoRecording === "function") {
+      await startAutoRecording({ startedAt: connectStartIso });
+    }
     registerKeepAliveListeners();
     await syncNativeKeepAliveSession("start");
     await drainNativeLogsToAppLogger("connect");
@@ -926,6 +930,10 @@ async function connectMode(mode, savedConn = null) {
     if (countBadge) countBadge.innerText = String(getSupportedIds().length);
     if (typeof renderAllSensors === "function") renderAllSensors();
     await refreshVehicleInfo();
+    if (vehicleInfo?.vin && vehicleInfo.vin !== "No reportado") {
+      if (autoRecording && (!autoRecording.vin || autoRecording.vin === "--")) autoRecording.vin = vehicleInfo.vin;
+      if (activeRecording && (!activeRecording.vin || activeRecording.vin === "--")) activeRecording.vin = vehicleInfo.vin;
+    }
     if (Boolean(AppSettings.get("autoDetectOnConnect"))) {
       await autoMatchVehicleByVin({ fromConnect: true, silentIfUnchanged: true });
     }
@@ -933,9 +941,7 @@ async function connectMode(mode, savedConn = null) {
     if (typeof refreshSqliteSessions === "function") await refreshSqliteSessions();
     if (typeof updateClientRawCount === "function") updateClientRawCount();
     drawThermalChart();
-    if (AppSettings.get("autoRecordOnConnect") && !isRecordingCsv && typeof startCsvLogging === "function") {
-      await startCsvLogging();
-    }
+    if (typeof updateRecordingStatusUI === "function") updateRecordingStatusUI();
     span?.end(`Connected via ${transportType}`, {
       mode,
       transportType,
@@ -962,11 +968,27 @@ async function disconnectOBD(silent = false) {
   if (prevMode !== "disconnected") {
     _connLog("info", "disconnect", `Disconnecting (${prevMode})`, { silent, prevMode });
   }
-  if (typeof stopPassiveBusMonitorUI === "function") {
+  if (typeof stopPureCanCaptureUI === "function" && typeof isPureCanCapture !== "undefined" && isPureCanCapture) {
+    try { await stopPureCanCaptureUI(true); } catch {}
+  } else if (typeof stopPassiveBusMonitorUI === "function") {
     try { await stopPassiveBusMonitorUI(true); } catch {}
   }
   connectionEpoch += 1;
   stopPolling();
+  if (typeof isRecordingCsv !== "undefined" && isRecordingCsv && typeof activeRecording !== "undefined" && activeRecording) {
+    if (typeof _syncRecordingBuffers === "function") {
+      try { _syncRecordingBuffers(activeRecording); } catch {}
+    }
+    if (typeof _enqueueStreamChunkFlush === "function") {
+      try { await _enqueueStreamChunkFlush(activeRecording, true); } catch {}
+    }
+    if (typeof OBDStorage?.saveRecording === "function") {
+      try { await OBDStorage.saveRecording(activeRecording); } catch {}
+    }
+  }
+  if (typeof isAutoRecording !== "undefined" && isAutoRecording && typeof stopAutoRecording === "function") {
+    try { await stopAutoRecording({ quiet: true }); } catch {}
+  }
   lastConnectContext = null;
   isReconnecting = false;
   const transportToClose = activeTransport;
@@ -1087,6 +1109,7 @@ function updateConnectionHeader() {
     updateReplayBanner();
   }
   if (typeof syncDisconnectedHero === "function") syncDisconnectedHero();
+  if (typeof updateRecordingStatusUI === "function") updateRecordingStatusUI();
 }
 
 function updateReplayBanner() {
@@ -1186,8 +1209,8 @@ async function syncNativeKeepAliveSession(action = "auto") {
 
   const payload = {
     mode: transportType,
-    recording: Boolean(isRecordingCsv),
-    sampleCount: activeRecording?.rows?.length || 0,
+    recording: Boolean(isRecordingCsv || (typeof isAutoRecording !== "undefined" && isAutoRecording)),
+    sampleCount: (activeRecording?.rows?.length || 0) || (typeof autoRecording !== "undefined" ? (autoRecording?.rows?.length || 0) : 0),
     tickIntervalMs: _clampNum(AppSettings.get("pollIntervalMs"), 200, 3000, 450),
   };
   try {
@@ -1232,9 +1255,9 @@ async function attemptAutoReconnect(maxAttempts = AUTO_RECONNECT_DELAYS.length) 
   const dropStartedAt = Date.now();
   isReconnecting = true;
   _connLog("warn", "reconnect_start", `Starting auto-reconnect (${ctx.driver})`, { driver: ctx.driver, mode: ctx.mode, maxAttempts });
-  if (isRecordingCsv && activeRecording) {
+  for (const recRef of [activeRecording, autoRecording].filter(Boolean)) {
     try {
-      await OBDStorage.saveRecording(activeRecording);
+      await OBDStorage.saveRecording(recRef);
     } catch (err) {
       _connLog("error", "reconnect_save_recording_error", err?.message || String(err), { error: err });
     }
@@ -1276,7 +1299,7 @@ async function attemptAutoReconnect(maxAttempts = AUTO_RECONNECT_DELAYS.length) 
           updateConnectionHeader();
           await syncNativeKeepAliveSession("update");
           const gapMs = Date.now() - dropStartedAt;
-          if (isRecordingCsv && activeRecording && typeof captureCsvGap === "function") {
+          if ((isRecordingCsv || isAutoRecording) && typeof captureCsvGap === "function") {
             captureCsvGap(gapMs, "reconnect_ok", { attempt: i + 1 });
           }
           _connLog("info", "reconnect_ok", `Auto-reconnect succeeded on attempt ${i + 1}`, { attempt: i + 1, gapMs, driver: ctx.driver });
@@ -1289,7 +1312,7 @@ async function attemptAutoReconnect(maxAttempts = AUTO_RECONNECT_DELAYS.length) 
       }
     }
     const totalGapMs = Date.now() - dropStartedAt;
-    if (isRecordingCsv && activeRecording && typeof captureCsvGap === "function") {
+    if ((isRecordingCsv || isAutoRecording) && typeof captureCsvGap === "function") {
       captureCsvGap(totalGapMs, "reconnect_exhausted", { attempts: totalAttempts });
     }
     _connLog("error", "reconnect_exhausted", `Auto-reconnect failed after ${totalAttempts} attempts`, { driver: ctx.driver, maxAttempts: totalAttempts, gapMs: totalGapMs });
@@ -1317,7 +1340,10 @@ async function runPollTick() {
       const recovered = await attemptAutoReconnect();
       if (recovered || transport !== activeTransport || epoch !== connectionEpoch) return;
       if (isRecordingCsv && activeRecording && typeof stopCsvLogging === "function") {
-        await stopCsvLogging();
+        await stopCsvLogging({ quiet: true });
+      }
+      if (isAutoRecording && autoRecording && typeof stopAutoRecording === "function") {
+        await stopAutoRecording({ quiet: true });
       }
       await disconnectOBD(true);
       showConnAlert("Se perdió la conexión con el adaptador.", "error");
@@ -1339,7 +1365,7 @@ async function runPollTick() {
         duration_ms: durationMs,
         transport_last_poll_ms: transport.lastPollMs || null,
         battery_v: transport.batteryVoltage ?? null,
-        recording: Boolean(isRecordingCsv),
+        recording: Boolean(isRecordingCsv || (typeof isAutoRecording !== "undefined" && isAutoRecording)),
         transportType,
       }, { duration_ms: durationMs });
     }
@@ -1365,7 +1391,7 @@ async function runPollTick() {
       }
     }
 
-    if (isRecordingCsv && typeof captureCsvRow === "function") captureCsvRow();
+    if ((isRecordingCsv || (typeof isAutoRecording !== "undefined" && isAutoRecording)) && typeof captureCsvRow === "function") captureCsvRow();
     if (transportType === "replay") updateReplayBanner();
 
     if (activeTab === "monitor" && typeof updatePostAssemblyUI === "function") {

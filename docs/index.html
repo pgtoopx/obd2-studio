@@ -246,6 +246,30 @@
         </button>
       </div>
 
+      <!-- Grabación en Terreno y Traza CAN Pura -->
+      <div id="fieldRecordingCard" class="glass-card rounded-2xl p-3.5 sm:p-5 shadow-xl border border-indigo-500/30 bg-gradient-to-r from-slate-900/95 via-slate-900/90 to-indigo-950/25">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div class="space-y-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="text-sm sm:text-base font-bold text-white flex items-center gap-1.5">
+                <span>🎙️</span> Grabación en Terreno y Traza CAN
+              </h2>
+              <span id="fieldPureCanBadge" class="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-slate-900 text-slate-300 border border-slate-800">Traza CAN pura lista</span>
+              <span id="autoRecordLiveBadge" class="hidden px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-amber-500/15 text-amber-200 border border-amber-500/35">🟢 Auto-registro general: 0 tramas raw</span>
+            </div>
+            <p class="text-xs text-slate-400">Graba una sesión manual aislada (OBD/UDS + Raw) o captura toda la traza CAN pura sin filtrar para reprocesar después.</p>
+          </div>
+          <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+            <button type="button" id="btnFieldManualRecord" onclick="toggleLogging()" class="min-h-[44px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2">
+              🔴 Grabar Sesión Manual
+            </button>
+            <button type="button" id="btnFieldPureCan" onclick="togglePureCanCaptureUI()" class="min-h-[44px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-indigo-500 hover:bg-indigo-400 text-white transition shadow-lg shadow-indigo-500/20 disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-2">
+              📡 Grabar Traza CAN Pura (Sin Filtrar)
+            </button>
+          </div>
+        </div>
+      </div>
+
       <!-- Errores DTC & Freeze Frame -->
       <div class="glass-card rounded-2xl p-3.5 sm:p-6 shadow-xl">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800">
@@ -887,6 +911,23 @@
             <button onclick="clearAllStoredRecordings()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30">
               🗑️ Borrar todas
             </button>
+          </div>
+        </div>
+
+        <div id="recordingsFilterBar" class="glass-card rounded-2xl p-3 sm:p-4 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+          <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filtrar grabaciones por origen">
+            <button type="button" id="recFilterOrigin_all" onclick="setRecordingOriginFilter('all')" aria-pressed="true" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-slate-950 shadow transition">Todas</button>
+            <button type="button" id="recFilterOrigin_manual" onclick="setRecordingOriginFilter('manual')" aria-pressed="false" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-slate-300 border border-slate-700 hover:text-white transition">Manuales</button>
+            <button type="button" id="recFilterOrigin_auto" onclick="setRecordingOriginFilter('auto')" aria-pressed="false" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-slate-300 border border-slate-700 hover:text-white transition">Automáticas (General)</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <select id="recFilterMode" aria-label="Filtrar grabaciones por modo de captura" onchange="onRecordingFilterChange()" class="min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 focus:border-sky-500 focus:outline-none">
+              <option value="all">Todos los modos</option>
+              <option value="obd_poll">OBD / UDS + Telemetría</option>
+              <option value="can_raw">Traza CAN Pura</option>
+            </select>
+            <input id="recFilterSearch" type="text" aria-label="Buscar grabación por VIN, transporte o fecha" oninput="onRecordingFilterChange()" placeholder="Buscar VIN, transporte..." class="min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100 focus:border-sky-500 focus:outline-none w-44 sm:w-52" />
+            <span id="recFilterCount" class="text-[11px] font-mono text-slate-400">0 / 0</span>
           </div>
         </div>
 
@@ -2081,7 +2122,7 @@
                 </label>
                 <label class="flex items-center gap-2.5 cursor-pointer text-slate-200">
                   <input id="setAutoRecordOnConnect" type="checkbox" onchange="updateAppSetting('autoRecordOnConnect', this.checked)" class="accent-emerald-400 w-4 h-4" />
-                  <span>Iniciar grabación CSV automáticamente</span>
+                  <span>Registro general automático al conectar (guarda todo aparte de las sesiones manuales)</span>
                 </label>
               </div>
             </div>

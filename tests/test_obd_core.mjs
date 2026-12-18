@@ -23,6 +23,8 @@ function loadOBDCore() {
     TextDecoder,
     setTimeout,
     clearTimeout,
+    setInterval,
+    clearInterval,
     Date,
     Math,
     JSON,
@@ -388,6 +390,8 @@ test("CapacitorBluetoothTransport lists devices, connects, sends AT commands, an
     TextDecoder,
     setTimeout,
     clearTimeout,
+    setInterval,
+    clearInterval,
     Date,
     Math,
     JSON,
@@ -530,6 +534,8 @@ function loadTransportsSandbox(extraGlobals = {}) {
     TextDecoder,
     setTimeout,
     clearTimeout,
+    setInterval,
+    clearInterval,
     Date,
     Math,
     JSON,
@@ -2199,6 +2205,430 @@ test("Live monitor defaults to compact list view with module/search/data filters
   assert.equal(appSettings.get("monitorDpfExpanded"), true);
   assert.equal(elements.get("dpfMonitorBody").classList.contains("hidden"), false);
 });
+
+test("Dual auto/manual recording streams stay isolated, capture from connectStartIso, and filter by origin/mode", async () => {
+  const obd = loadOBDCore();
+  const trSandbox = {
+    window: null,
+    OBDCore: obd,
+    console, Math, JSON, Array, Object, String, Number, Boolean, Set, Map, Date, RegExp, Error,
+    TextEncoder, TextDecoder, setTimeout, clearTimeout, setInterval, clearInterval,
+    performance: { now: () => Date.now() },
+    navigator: {},
+  };
+  trSandbox.window = trSandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "transports.js"), "utf8"), trSandbox, { filename: "transports.js" });
+
+  const storedRecs = new Map();
+  const storedChunks = new Map();
+  const elements = new Map();
+  const makeEl = (id) => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        id, innerText: "", innerHTML: "", value: "", checked: false, disabled: false,
+        className: "", style: {}, attributes: {},
+        classList: {
+          _set: new Set(),
+          add(...c) { c.forEach((x) => this._set.add(x)); },
+          remove(...c) { c.forEach((x) => this._set.delete(x)); },
+          toggle(c, f) { if (f === undefined) { if (this._set.has(c)) this._set.delete(c); else this._set.add(c); } else if (f) this._set.add(c); else this._set.delete(c); },
+          contains(c) { return this._set.has(c); },
+        },
+        setAttribute(k, v) { this.attributes[k] = String(v); },
+      });
+    }
+    return elements.get(id);
+  };
+  ["logDot", "logLabel", "btnLog", "recLivePill", "recLiveCount", "recCountBadge", "recordingsList",
+   "recFilterOrigin", "recFilterMode", "recFilterSearch", "recFilterCount",
+   "btnFieldManualRecord", "btnFieldPureCan", "fieldPureCanBadge", "autoRecordLiveBadge",
+   "monitorStatusBadge", "monitorFrameCount", "btnMonitorStart", "btnMonitorStop", "rawBusInspectorPanel", "rawBusTableBody"
+  ].forEach(makeEl);
+
+  const storageMock = {
+    async saveRecording(rec) { storedRecs.set(rec.id, JSON.parse(JSON.stringify(rec))); return true; },
+    async listRecordings() { return Array.from(storedRecs.values()).sort((a, b) => (b.startedAt || "").localeCompare(a.startedAt || "")); },
+    async getRecording(id) { return storedRecs.get(id) ? JSON.parse(JSON.stringify(storedRecs.get(id))) : null; },
+    async appendRawChunk(recId, entries) {
+      const prev = storedChunks.get(recId) || [];
+      prev.push(...JSON.parse(JSON.stringify(entries)));
+      storedChunks.set(recId, prev);
+      return entries.length;
+    },
+    async getRawChunks(recId) { return storedChunks.get(recId) || []; },
+    async deleteRawChunks(recId) { storedChunks.delete(recId); return true; },
+    async deleteRecording(id) { storedRecs.delete(id); storedChunks.delete(id); return true; },
+    async clearAllRecordings() { storedRecs.clear(); storedChunks.clear(); return true; },
+  };
+
+  const sandbox = {
+    window: null,
+    document: {
+      getElementById: (id) => elements.get(id) || null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    OBDCore: obd,
+    OBDTransports: trSandbox.OBDTransports,
+    OBDStorage: storageMock,
+    escapeHtml: (s) => String(s ?? ""),
+    showConnAlert: () => {},
+    getResolvedCatalog: () => [{ id: "0105", signal_key: "0105" }, { id: "010C", signal_key: "010C" }],
+    console, Math, JSON, Array, Object, String, Number, Boolean, Set, Map, Date, RegExp, Error, Promise, WeakMap,
+    setTimeout, clearTimeout, setInterval, clearInterval,
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "state.js"), "utf8"), sandbox, { filename: "state.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "sessions.js"), "utf8"), sandbox, { filename: "sessions.js" });
+
+  // Simulate pre-connect handshake raw frame captured right at connectStartIso
+  const connectStartIso = new Date(Date.now() - 200).toISOString();
+  trSandbox.OBDTransports.rawBusBuffer.push({ iso_time: new Date(Date.now() - 100).toISOString(), cmd: "ATZ", raw: "ELM327 v2.1" });
+  vm.runInContext('transportType = "demo"; vehicleInfo = { vin: "KPA2022MUSSOD2201" }; activeTransport = { mode: "demo", latest: { "0105": { value: 88 }, "010C": { value: 900 } } };', sandbox);
+
+  await sandbox.startAutoRecording({ startedAt: connectStartIso });
+  assert.equal(vm.runInContext("isAutoRecording", sandbox), true);
+  assert.equal(vm.runInContext("isRecordingCsv", sandbox), false);
+
+  // Poll 1 before manual start (only auto gets this)
+  trSandbox.OBDTransports.rawBusBuffer.push({ iso_time: new Date().toISOString(), cmd: "0105", raw: "7E8 03 41 05 80" });
+  sandbox.captureCsvRow();
+
+  // Start isolated manual session while auto continues
+  await sandbox.startCsvLogging();
+  assert.equal(vm.runInContext("isAutoRecording", sandbox), true);
+  assert.equal(vm.runInContext("isRecordingCsv", sandbox), true);
+  const autoId = vm.runInContext("autoRecording.id", sandbox);
+  const manualId = vm.runInContext("activeRecording.id", sandbox);
+  assert.notEqual(autoId, manualId);
+
+  // Poll 2 during manual session (both auto and manual receive)
+  vm.runInContext('activeTransport.latest["010C"].value = 2100;', sandbox);
+  trSandbox.OBDTransports.rawBusBuffer.push({ iso_time: new Date().toISOString(), cmd: "010C", raw: "7E8 04 41 0C 20 D0" });
+  sandbox.captureCsvRow();
+
+  // Stop manual session; auto MUST keep running
+  await sandbox.stopCsvLogging();
+  assert.equal(vm.runInContext("isRecordingCsv", sandbox), false);
+  assert.equal(vm.runInContext("isAutoRecording", sandbox), true);
+
+  // Poll 3 after manual stop (only auto gets this)
+  trSandbox.OBDTransports.rawBusBuffer.push({ iso_time: new Date().toISOString(), cmd: "0105", raw: "7E8 03 41 05 82" });
+  sandbox.captureCsvRow();
+
+  await sandbox.stopAutoRecording();
+  assert.equal(vm.runInContext("isAutoRecording", sandbox), false);
+
+  const savedAuto = await storageMock.getRecording(autoId);
+  const savedManual = await storageMock.getRecording(manualId);
+  const autoChunks = await storageMock.getRawChunks(autoId);
+  const manualChunks = await storageMock.getRawChunks(manualId);
+
+  assert.equal(savedAuto.origin, "auto");
+  assert.equal(savedManual.origin, "manual");
+  assert.equal(savedAuto.rows.length, 3);
+  assert.equal(savedManual.rows.length, 1);
+  assert.ok(autoChunks.some((c) => c.cmd === "ATZ"), "auto recording captures connect-phase ATZ");
+  assert.equal(autoChunks.length, 4);
+  assert.equal(manualChunks.some((c) => c.cmd === "ATZ"), false);
+  assert.equal(manualChunks.length, 1);
+
+  // Legacy recording without origin defaults to manual in filterStoredRecordings
+  const legacyRec = { id: "rec_legacy_1", startedAt: "2026-01-01T00:00:00.000Z", transport: "ble", vin: "OLDVIN123", rows: [] };
+  await storageMock.saveRecording(legacyRec);
+  const all = await storageMock.listRecordings();
+  assert.equal(sandbox.filterStoredRecordings(all, { origin: "all" }).length, 3);
+  assert.equal(sandbox.filterStoredRecordings(all, { origin: "auto" }).length, 1);
+  assert.equal(sandbox.filterStoredRecordings(all, { origin: "manual" }).length, 2);
+  assert.equal(sandbox.filterStoredRecordings(all, { origin: "manual", search: "KPA2022" }).length, 1);
+});
+
+test("DemoTransport and WebBluetoothTransport support passive unfiltered CAN monitoring", async () => {
+  const obd = loadOBDCore();
+  const trSandbox = {
+    window: null,
+    OBDCore: obd,
+    console, Math, JSON, Array, Object, String, Number, Boolean, Set, Map, Date, RegExp, Error,
+    TextEncoder, TextDecoder, setTimeout, clearTimeout, setInterval, clearInterval,
+    performance: { now: () => Date.now() },
+    navigator: {},
+  };
+  trSandbox.window = trSandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "transports.js"), "utf8"), trSandbox, { filename: "transports.js" });
+
+  // Base DirectELMEngine & Capacitor transports report unsupported
+  const base = new trSandbox.OBDTransports.DirectELMEngine();
+  assert.equal(base.supportsPassiveBusMonitor(), false);
+  const capTcp = new trSandbox.OBDTransports.CapacitorTcpTransport();
+  assert.equal(capTcp.supportsPassiveBusMonitor(), false);
+
+  // DemoTransport emits passive CAN frames unfiltered
+  trSandbox.OBDTransports.rawBusBuffer.clear();
+  const demo = new trSandbox.OBDTransports.DemoTransport("generic_obd2");
+  await demo.connect();
+  assert.equal(demo.supportsPassiveBusMonitor(), true);
+  const demoFrames = [];
+  const startDemo = await demo.startBusMonitor({
+    filterIds: [],
+    onFrame: (fr) => demoFrames.push(fr),
+  });
+  assert.equal(startDemo.ok, true);
+  await new Promise((r) => setTimeout(r, 150));
+  await demo.stopBusMonitor();
+  assert.ok(demoFrames.length >= 2, "DemoTransport should emit passive CAN frames");
+  assert.equal(demo.getBusMonitorStatus().active, false);
+
+  // WebBluetoothTransport captures ATMA lines over BLE notifications
+  trSandbox.OBDTransports.rawBusBuffer.clear();
+  const ble = new trSandbox.OBDTransports.WebBluetoothTransport();
+  const written = [];
+  let notifyCb = null;
+  ble.mode = "ble";
+  ble.device = { gatt: { connected: true, disconnect() {} } };
+  ble.writeChar = {
+    properties: { writeWithoutResponse: true },
+    async writeValueWithoutResponse(buf) {
+      const text = new TextDecoder().decode(buf);
+      written.push(text.trim());
+      if (!text.startsWith("ATMA") && !text.startsWith("STM") && ble._rxResolver) {
+        const res = ble._rxResolver;
+        ble._rxResolver = null;
+        res("OK");
+      }
+    },
+  };
+  ble._onBleData = null;
+  // Simulate characteristicvaluechanged listener wiring
+  ble.notifyChar = {
+    addEventListener(ev, fn) { if (ev === "characteristicvaluechanged") notifyCb = fn; },
+  };
+  ble._attachNotifyListener();
+  assert.equal(ble.supportsPassiveBusMonitor(), true);
+  const bleFrames = [];
+  const startBle = await ble.startBusMonitor({ filterIds: [], onFrame: (fr) => bleFrames.push(fr) });
+  assert.equal(startBle.ok, true);
+  assert.ok(written.includes("ATAR"));
+  assert.ok(written.includes("ATMA"));
+  notifyCb({ target: { value: new TextEncoder().encode("0CF 80 12 34 00\r180 00 01 02 03\r") } });
+  assert.equal(bleFrames.length, 2);
+  assert.equal(bleFrames[0].can_id, "0CF");
+  assert.equal(bleFrames[1].can_id, "180");
+  await ble.stopBusMonitor();
+  assert.equal(ble.getBusMonitorStatus().active, false);
+});
+
+test("togglePureCanCaptureUI records unfiltered CAN frames into isolated manual session and verifies Monitor/Config/Filter UI hooks", async () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, "docs", "index.html"), "utf8");
+  for (const requiredId of [
+    "fieldRecordingCard", "btnFieldManualRecord", "btnFieldPureCan", "fieldPureCanBadge",
+    "autoRecordLiveBadge", "recFilterOrigin_all", "recFilterOrigin_manual", "recFilterOrigin_auto",
+    "recFilterMode", "recFilterSearch", "recFilterCount",
+  ]) {
+    assert.ok(html.includes(`id="${requiredId}"`), `index.html missing #${requiredId}`);
+  }
+
+  const { sandbox, getState } = loadAppRuntimeSandbox({
+    Capacitor: { isNativePlatform: () => false, Plugins: {} },
+  });
+  const storedRecs = new Map();
+  const storedChunks = new Map();
+  sandbox.OBDStorage = {
+    async saveRecording(rec) { storedRecs.set(rec.id, JSON.parse(JSON.stringify(rec))); return true; },
+    async listRecordings() { return Array.from(storedRecs.values()); },
+    async getRecording(id) { return storedRecs.get(id) ? JSON.parse(JSON.stringify(storedRecs.get(id))) : null; },
+    async appendRawChunk(recId, entries) {
+      const prev = storedChunks.get(recId) || [];
+      prev.push(...JSON.parse(JSON.stringify(entries)));
+      storedChunks.set(recId, prev);
+      return entries.length;
+    },
+    async getRawChunks(recId) { return storedChunks.get(recId) || []; },
+  };
+  sandbox.showConnAlert = () => {};
+  getState().AppSettings.load();
+  getState().AppSettings.set("autoRecordOnConnect", true);
+
+  try {
+    await sandbox.connectMode("demo");
+    // Auto general recording started on connect
+    assert.equal(vm.runInContext("isAutoRecording", sandbox), true);
+    assert.equal(vm.runInContext("isRecordingCsv", sandbox), false);
+
+    const res = await sandbox.togglePureCanCaptureUI();
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(vm.runInContext("isPureCanCapture", sandbox), true);
+    assert.equal(vm.runInContext("isRecordingCsv", sandbox), true);
+    const manualId = vm.runInContext("activeRecording.id", sandbox);
+    assert.equal(vm.runInContext("activeRecording.captureMode", sandbox), "can_raw");
+
+    await new Promise((r) => setTimeout(r, 150));
+    await sandbox.togglePureCanCaptureUI();
+    assert.equal(vm.runInContext("isPureCanCapture", sandbox), false);
+    assert.equal(vm.runInContext("isRecordingCsv", sandbox), false);
+    assert.equal(vm.runInContext("isAutoRecording", sandbox), true);
+
+    const manualRec = await sandbox.OBDStorage.getRecording(manualId);
+    const manualChunks = await sandbox.OBDStorage.getRawChunks(manualId);
+    assert.equal(manualRec.origin, "manual");
+    assert.equal(manualRec.captureMode, "can_raw");
+    assert.ok(manualChunks.some((e) => e.cmd === "MONITOR"), "Pure CAN capture should persist MONITOR frames to raw_chunks");
+  } finally {
+    await sandbox.disconnectOBD(true);
+    sandbox.stopPolling();
+  }
+  assert.equal(vm.runInContext("isAutoRecording", sandbox), false);
+});
+
+test("disconnectOBD flushes active manual raw_chunks without closing manual session and finalizes autoRecording (S1)", async () => {
+  const { sandbox, getState } = loadAppRuntimeSandbox({
+    Capacitor: { isNativePlatform: () => false, Plugins: {} },
+  });
+  const storedRecs = new Map();
+  const storedChunks = new Map();
+  sandbox.OBDStorage = {
+    async saveRecording(rec) { storedRecs.set(rec.id, JSON.parse(JSON.stringify(rec))); return true; },
+    async listRecordings() { return Array.from(storedRecs.values()); },
+    async getRecording(id) { return storedRecs.get(id) ? JSON.parse(JSON.stringify(storedRecs.get(id))) : null; },
+    async appendRawChunk(recId, entries) {
+      const prev = storedChunks.get(recId) || [];
+      prev.push(...JSON.parse(JSON.stringify(entries)));
+      storedChunks.set(recId, prev);
+      return entries.length;
+    },
+    async getRawChunks(recId) { return storedChunks.get(recId) || []; },
+  };
+  getState().AppSettings.load();
+  getState().AppSettings.set("autoRecordOnConnect", true);
+
+  await sandbox.connectMode("demo");
+  const autoId = vm.runInContext("autoRecording.id", sandbox);
+  await sandbox.startCsvLogging();
+  const manualId = vm.runInContext("activeRecording.id", sandbox);
+  sandbox.OBDTransports.rawBusBuffer.push({ iso_time: new Date().toISOString(), cmd: "22F190", raw: "7E8 03 62 F1 90" });
+  sandbox.captureCsvRow();
+
+  await sandbox.disconnectOBD(true);
+  sandbox.stopPolling();
+
+  assert.equal(vm.runInContext("isAutoRecording", sandbox), false);
+  assert.equal(vm.runInContext("isRecordingCsv", sandbox), true);
+  const savedAuto = await sandbox.OBDStorage.getRecording(autoId);
+  assert.ok(savedAuto.endedAt);
+  const manualChunks = await sandbox.OBDStorage.getRawChunks(manualId);
+  assert.ok(manualChunks.some((e) => e.cmd === "22F190"));
+  await sandbox.stopCsvLogging();
+});
+
+test("manualRecording skips pre-start rawBusBuffer entries pushed in the same millisecond (S2)", async () => {
+  const { sandbox, getState } = loadAppRuntimeSandbox({
+    Capacitor: { isNativePlatform: () => false, Plugins: {} },
+  });
+  const storedRecs = new Map();
+  const storedChunks = new Map();
+  sandbox.OBDStorage = {
+    async saveRecording(rec) { storedRecs.set(rec.id, JSON.parse(JSON.stringify(rec))); return true; },
+    async listRecordings() { return Array.from(storedRecs.values()); },
+    async getRecording(id) { return storedRecs.get(id) ? JSON.parse(JSON.stringify(storedRecs.get(id))) : null; },
+    async appendRawChunk(recId, entries) {
+      const prev = storedChunks.get(recId) || [];
+      prev.push(...JSON.parse(JSON.stringify(entries)));
+      storedChunks.set(recId, prev);
+      return entries.length;
+    },
+    async getRawChunks(recId) { return storedChunks.get(recId) || []; },
+  };
+  getState().AppSettings.load();
+  await sandbox.connectMode("demo");
+
+  sandbox.OBDTransports.rawBusBuffer.push({ iso_time: new Date().toISOString(), cmd: "PRE_MANUAL_SAME_MS", raw: "7E8 03 41 05 60" });
+  await sandbox.startCsvLogging();
+  const manualId = vm.runInContext("activeRecording.id", sandbox);
+  sandbox.OBDTransports.rawBusBuffer.push({ iso_time: new Date().toISOString(), cmd: "IN_MANUAL", raw: "7E8 03 41 05 65" });
+  await sandbox.stopCsvLogging();
+  await sandbox.disconnectOBD(true);
+  sandbox.stopPolling();
+
+  const manualChunks = await sandbox.OBDStorage.getRawChunks(manualId);
+  assert.equal(manualChunks.some((e) => e.cmd === "PRE_MANUAL_SAME_MS"), false);
+  assert.ok(manualChunks.some((e) => e.cmd === "IN_MANUAL"));
+});
+
+test("toggleLogging stops manual recording even when pure CAN was started over an active manual session (S3)", async () => {
+  const { sandbox, getState } = loadAppRuntimeSandbox({
+    Capacitor: { isNativePlatform: () => false, Plugins: {} },
+  });
+  getState().AppSettings.load();
+  await sandbox.connectMode("demo");
+
+  await sandbox.startCsvLogging();
+  sandbox.captureCsvRow();
+  const res = await sandbox.togglePureCanCaptureUI();
+  assert.equal(res.ok, true);
+  assert.equal(vm.runInContext("isPureCanCapture", sandbox), true);
+  assert.equal(vm.runInContext("isRecordingCsv", sandbox), true);
+  assert.equal(vm.runInContext("activeRecording.captureMode", sandbox), "mixed");
+
+  await sandbox.toggleLogging();
+  assert.equal(vm.runInContext("isPureCanCapture", sandbox), false);
+  assert.equal(vm.runInContext("isRecordingCsv", sandbox), false);
+
+  await sandbox.disconnectOBD(true);
+  sandbox.stopPolling();
+});
+
+test("WebBluetoothTransport clears _monitoring on gattserverdisconnected (S3)", async () => {
+  let gattDiscCb = null;
+  let bleRef = null;
+  const mockDevice = {
+    gatt: {
+      async connect() {
+        return {
+          async getPrimaryService() {
+            return {
+              async getCharacteristics() {
+                return [{
+                  uuid: "0000ffe1-0000-1000-8000-00805f9b34fb",
+                  properties: { notify: true, writeWithoutResponse: true },
+                  async startNotifications() {},
+                  addEventListener() {},
+                  async writeValueWithoutResponse(buf) {
+                    const txt = new TextDecoder().decode(buf);
+                    if (!txt.startsWith("ATMA") && bleRef?._rxResolver) {
+                      const r = bleRef._rxResolver;
+                      bleRef._rxResolver = null;
+                      r("ELM327 v2.1");
+                    }
+                  },
+                }];
+              },
+            };
+          },
+        };
+      },
+      disconnect() {},
+    },
+    addEventListener(ev, fn) { if (ev === "gattserverdisconnected") gattDiscCb = fn; },
+  };
+  const sandbox = loadTransportsSandbox({
+    navigator: { bluetooth: { async requestDevice() { return mockDevice; } } },
+  });
+  const ble = new sandbox.OBDTransports.WebBluetoothTransport();
+  bleRef = ble;
+  const conn = await ble.connect();
+  assert.equal(conn.ok, true);
+  await ble.startBusMonitor({ filterIds: [] });
+  assert.equal(ble.getBusMonitorStatus().active, true);
+
+  gattDiscCb();
+  assert.equal(ble.mode, "disconnected");
+  assert.equal(ble.getBusMonitorStatus().active, false);
+});
+
+
+
+
 
 
 
