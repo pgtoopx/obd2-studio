@@ -557,6 +557,78 @@
       return item;
     }
 
+    supportsPassiveBusMonitor() {
+      return false;
+    }
+
+    _consumeElmMonitorChunk(chunk, dialect = null) {
+      this._monitorRxBuffer = (this._monitorRxBuffer || "") + String(chunk || "");
+      const lines = this._monitorRxBuffer.split(/[\r\n]+/);
+      this._monitorRxBuffer = lines.pop() || "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed === ">" || trimmed === "STOPPED" || trimmed === "SEARCHING...") continue;
+        const parsed = OBDCore.parseElmMonitorLine ? OBDCore.parseElmMonitorLine(trimmed) : null;
+        if (parsed) {
+          this._pushMonitorFrame(parsed, dialect || this.dialect || "elm");
+        }
+      }
+    }
+
+    async _startElmBusMonitor(writeRawFn, opts = {}) {
+      if (this._monitoring) {
+        await this.stopBusMonitor();
+      }
+      const filters = (opts.filterIds || opts.filter_ids || [])
+        .map((x) => String(x || "").trim().toUpperCase().replace(/^0X/, ""))
+        .filter(Boolean);
+      this._monitorFilters = filters;
+      this._monitorOnFrame = typeof opts.onFrame === "function" ? opts.onFrame : null;
+      const useStn = Boolean(this.adapterCapabilities?.supports_stn || this.dialect === "stn");
+
+      if (useStn) {
+        await this.sendAT("STFAC", 200);
+        for (const fid of filters) {
+          const mask = fid.length > 3 ? "1FFFFFFF" : "7FF";
+          await this.sendAT(`STFAP ${fid},${mask}`, 200);
+        }
+      } else if (filters.length === 1) {
+        await this.sendAT(`ATCRA ${filters[0]}`, 200);
+      } else {
+        await this.sendAT("ATAR", 200);
+      }
+
+      this._monitorCount = 0;
+      this._monitorStartedAt = Date.now() / 1000;
+      this._monitorRxBuffer = "";
+      this._monitoring = true;
+      const monCmd = useStn ? "STM" : "ATMA";
+      await writeRawFn(monCmd + "\r");
+      return { ok: true, command: monCmd, status: this.getBusMonitorStatus() };
+    }
+
+    async _stopElmBusMonitor(writeRawFn, canResetFilters = true) {
+      const wasActive = Boolean(this._monitoring);
+      if (wasActive && writeRawFn) {
+        try {
+          await writeRawFn("\r");
+          await new Promise((r) => setTimeout(r, 40));
+        } catch {
+          // Ignore write abort errors when disconnecting
+        }
+      }
+      this._monitoring = false;
+      this._monitorRxBuffer = "";
+      this._rxBuffer = "";
+      this._monitorOnFrame = null;
+      if (wasActive && canResetFilters && this.mode !== "disconnected") {
+        const useStn = Boolean(this.adapterCapabilities?.supports_stn || this.dialect === "stn");
+        await this.sendAT(useStn ? "STFAC" : "ATAR", 150);
+      }
+      this._monitorFilters = [];
+      return { ok: true, status: this.getBusMonitorStatus() };
+    }
+
     getBusMonitorStatus() {
       return {
         active: Boolean(this._monitoring),
@@ -1414,6 +1486,16 @@
         this.device = await navigator.bluetooth.requestDevice(reqOpts);
         this.device.addEventListener("gattserverdisconnected", () => {
           this.mode = "disconnected";
+          this._monitoring = false;
+          this._monitorOnFrame = null;
+          this._monitorRxBuffer = "";
+          this._monitorFilters = [];
+          this._notifyListenerAttached = false;
+          if (this._rxResolver) {
+            const res = this._rxResolver;
+            this._rxResolver = null;
+            res("");
+          }
           this.lastError = "Adaptador Bluetooth BLE desconectado.";
           _tlog("warn", "transports", "ble_gatt_disconnected", "Web Bluetooth GATT server disconnected", {
             deviceName: this.device?.name || null,
@@ -1443,17 +1525,7 @@
         }
 
         await this.notifyChar.startNotifications();
-        this.notifyChar.addEventListener("characteristicvaluechanged", (ev) => {
-          const text = new TextDecoder().decode(ev.target.value);
-          this._rxBuffer += text;
-          if (this._rxBuffer.includes(">") && this._rxResolver) {
-            const out = this._rxBuffer.replace(/>/g, "").trim();
-            this._rxBuffer = "";
-            const res = this._rxResolver;
-            this._rxResolver = null;
-            res(out);
-          }
-        });
+        this._attachNotifyListener();
 
         this.mode = "ble";
         await this.initELM();
@@ -1464,6 +1536,54 @@
         _tlog("error", "transports", "ble_connect_error", e?.message || String(e), { error: e });
         return { ok: false, message: `Error Web Bluetooth: ${e.message}` };
       }
+    }
+
+    supportsPassiveBusMonitor() {
+      return true;
+    }
+
+    _attachNotifyListener() {
+      if (!this.notifyChar || this._notifyListenerAttached) return;
+      this._notifyListenerAttached = true;
+      this.notifyChar.addEventListener("characteristicvaluechanged", (ev) => {
+        const text = new TextDecoder().decode(ev.target.value);
+        if (this._monitoring) {
+          this._consumeElmMonitorChunk(text, this.dialect || "elm");
+          return;
+        }
+        this._rxBuffer += text;
+        if (this._rxBuffer.includes(">") && this._rxResolver) {
+          const out = this._rxBuffer.replace(/>/g, "").trim();
+          this._rxBuffer = "";
+          const res = this._rxResolver;
+          this._rxResolver = null;
+          res(out);
+        }
+      });
+    }
+
+    async _writeBleRaw(text) {
+      if (!this.writeChar) return;
+      const payload = new TextEncoder().encode(text);
+      if (this.writeChar.properties?.writeWithoutResponse) {
+        await this.writeChar.writeValueWithoutResponse(payload);
+      } else {
+        await this.writeChar.writeValue(payload);
+      }
+    }
+
+    async startBusMonitor(opts = {}) {
+      if (this.mode === "disconnected" || !this.writeChar) {
+        return { ok: false, error: "Web Bluetooth no está conectado" };
+      }
+      return this._startElmBusMonitor((txt) => this._writeBleRaw(txt), opts);
+    }
+
+    async stopBusMonitor() {
+      return this._stopElmBusMonitor(
+        this.writeChar ? (txt) => this._writeBleRaw(txt) : null,
+        Boolean(this.writeChar)
+      );
     }
 
     async sendAT(cmd, timeoutMs = 1500) {
@@ -1509,7 +1629,11 @@
     }
 
     async disconnect() {
+      if (this._monitoring) {
+        await this.stopBusMonitor();
+      }
       this.mode = "disconnected";
+      this._notifyListenerAttached = false;
       try {
         if (this.device && this.device.gatt.connected) this.device.gatt.disconnect();
       } catch (_) {}
@@ -1609,17 +1733,7 @@
           if (value) {
             const chunk = dec.decode(value, { stream: true });
             if (this._monitoring) {
-              this._monitorRxBuffer = (this._monitorRxBuffer || "") + chunk;
-              const lines = this._monitorRxBuffer.split(/[\r\n]+/);
-              this._monitorRxBuffer = lines.pop() || "";
-              for (const line of lines) {
-                const trimmed = line.trim();
-                if (!trimmed || trimmed === ">" || trimmed === "STOPPED" || trimmed === "SEARCHING...") continue;
-                const parsed = OBDCore.parseElmMonitorLine ? OBDCore.parseElmMonitorLine(trimmed) : null;
-                if (parsed) {
-                  this._pushMonitorFrame(parsed, this.dialect || "elm");
-                }
-              }
+              this._consumeElmMonitorChunk(chunk, this.dialect || "elm");
             } else {
               this._rxBuffer += chunk;
               if (this._rxBuffer.includes(">") && this._rxResolver) {
@@ -1645,6 +1759,10 @@
           _tlog("warn", "transports", "serial_unexpected_disconnect", "Web Serial stream closed unexpectedly", { lastError: this.lastError });
         }
         this._reading = false;
+        this._monitoring = false;
+        this._monitorRxBuffer = "";
+        this._monitorOnFrame = null;
+        this._monitorFilters = [];
         this.mode = "disconnected";
         if (this._rxResolver) {
           const res = this._rxResolver;
@@ -1701,61 +1819,25 @@
       });
     }
 
+    supportsPassiveBusMonitor() {
+      return true;
+    }
+
     async startBusMonitor(opts = {}) {
       if (this.mode === "disconnected" || !this.writer) {
         return { ok: false, error: "Web Serial no está conectado" };
       }
-      if (this._monitoring) {
-        await this.stopBusMonitor();
-      }
-      const filters = (opts.filterIds || opts.filter_ids || [])
-        .map((x) => String(x || "").trim().toUpperCase().replace(/^0X/, ""))
-        .filter(Boolean);
-      this._monitorFilters = filters;
-      this._monitorOnFrame = typeof opts.onFrame === "function" ? opts.onFrame : null;
-      const useStn = Boolean(this.adapterCapabilities?.supports_stn || this.dialect === "stn");
-
-      if (useStn) {
-        await this.sendAT("STFAC", 200);
-        for (const fid of filters) {
-          const mask = fid.length > 3 ? "1FFFFFFF" : "7FF";
-          await this.sendAT(`STFAP ${fid},${mask}`, 200);
-        }
-      } else if (filters.length === 1) {
-        await this.sendAT(`ATCRA ${filters[0]}`, 200);
-      } else {
-        await this.sendAT("ATAR", 200);
-      }
-
-      this._monitorCount = 0;
-      this._monitorStartedAt = Date.now() / 1000;
-      this._monitorRxBuffer = "";
-      this._monitoring = true;
-      const monCmd = useStn ? "STM" : "ATMA";
-      await this.writer.write(new TextEncoder().encode(monCmd + "\r"));
-      return { ok: true, command: monCmd, status: this.getBusMonitorStatus() };
+      return this._startElmBusMonitor(
+        (txt) => this.writer.write(new TextEncoder().encode(txt)),
+        opts
+      );
     }
 
     async stopBusMonitor() {
-      const wasActive = Boolean(this._monitoring);
-      if (wasActive && this.writer) {
-        try {
-          await this.writer.write(new TextEncoder().encode("\r"));
-          await new Promise((r) => setTimeout(r, 40));
-        } catch {
-          // Ignore write abort errors when disconnecting
-        }
-      }
-      this._monitoring = false;
-      this._monitorRxBuffer = "";
-      this._rxBuffer = "";
-      this._monitorOnFrame = null;
-      if (wasActive && this.writer && this.mode !== "disconnected") {
-        const useStn = Boolean(this.adapterCapabilities?.supports_stn || this.dialect === "stn");
-        await this.sendAT(useStn ? "STFAC" : "ATAR", 150);
-      }
-      this._monitorFilters = [];
-      return { ok: true, status: this.getBusMonitorStatus() };
+      return this._stopElmBusMonitor(
+        this.writer ? (txt) => this.writer.write(new TextEncoder().encode(txt)) : null,
+        Boolean(this.writer)
+      );
     }
 
     async disconnect() {
@@ -1898,6 +1980,10 @@
         };
       } catch (err) {
         this._reading = false;
+        this._monitoring = false;
+        this._monitorRxBuffer = "";
+        this._monitorOnFrame = null;
+        this._monitorFilters = [];
         this.mode = "disconnected";
         return { ok: false, message: `Error SLCAN Serial: ${err?.message || err}` };
       }
@@ -2053,6 +2139,10 @@
       });
     }
 
+    supportsPassiveBusMonitor() {
+      return true;
+    }
+
     async startBusMonitor(opts = {}) {
       if (this.mode === "disconnected" || !this.writer) {
         return { ok: false, error: "SLCAN no está conectado" };
@@ -2159,7 +2249,65 @@
     }
 
     async disconnect() {
+      if (this._monitoring) {
+        await this.stopBusMonitor();
+      }
       this.mode = "disconnected";
+    }
+
+    supportsPassiveBusMonitor() {
+      return true;
+    }
+
+    async startBusMonitor(opts = {}) {
+      if (this.mode === "disconnected") {
+        return { ok: false, error: "Simulador Demo desconectado" };
+      }
+      if (this._monitoring) {
+        await this.stopBusMonitor();
+      }
+      this._monitorFilters = (opts.filterIds || opts.filter_ids || [])
+        .map((x) => String(x || "").trim().toUpperCase().replace(/^0X/, ""))
+        .filter(Boolean);
+      this._monitorOnFrame = typeof opts.onFrame === "function" ? opts.onFrame : null;
+      this._monitorCount = 0;
+      this._monitorStartedAt = Date.now() / 1000;
+      this._monitoring = true;
+      let seq = 0;
+      const emitSample = () => {
+        if (!this._monitoring || this.mode === "disconnected") return;
+        seq += 1;
+        const t = (Date.now() - this.startTs) / 1000;
+        const rpmByte = Math.min(255, Math.max(20, Math.round(90 + 40 * Math.sin(t))));
+        const samples = [
+          { can_id: "0CF", data: ["80", rpmByte.toString(16).toUpperCase().padStart(2, "0"), "34", "00", "FF", "1A", "2B", "3C"] },
+          { can_id: "180", data: ["00", "01", ((100 + (seq % 40)) & 0xff).toString(16).toUpperCase().padStart(2, "0"), "00", "00", "00", "00", "00"] },
+          { can_id: "240", data: ["45", "12", "00", "00", "88", "00", "00", "00"] },
+        ];
+        const pick = samples[seq % samples.length];
+        this._pushMonitorFrame({
+          can_id: pick.can_id,
+          extended: false,
+          dlc: pick.data.length,
+          data: pick.data,
+          payload_hex: pick.data.join(" "),
+          raw: `${pick.can_id} ${pick.data.join(" ")}`,
+        }, "demo_monitor");
+      };
+      emitSample();
+      this._demoMonitorTimer = setInterval(emitSample, 55);
+      return { ok: true, command: "DEMO_ATMA", status: this.getBusMonitorStatus() };
+    }
+
+    async stopBusMonitor() {
+      if (this._demoMonitorTimer) {
+        clearInterval(this._demoMonitorTimer);
+        this._demoMonitorTimer = null;
+      }
+      this._monitoring = false;
+      this._monitorOnFrame = null;
+      this._monitorFilters = [];
+      return { ok: true, status: this.getBusMonitorStatus() };
     }
 
     _formatIsotpAth1(rxId, payloadHex) {
@@ -2836,6 +2984,10 @@
         filters,
         filter_ids: filters,
       };
+    }
+
+    supportsPassiveBusMonitor() {
+      return true;
     }
 
     async startBusMonitor(opts = {}) {
