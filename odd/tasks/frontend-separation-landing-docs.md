@@ -1,0 +1,24 @@
+# Feature: Frontend/Backend Separation, Landing Page & User Docs
+Objective: Separate static frontend (`docs/`) for Cloudflare Pages with configurable backend URL, move the scanner app to `docs/app.html`, create a professional open-source landing page at `docs/index.html`, and add user documentation (`docs/guide.html`, `GUIDE.md`, `README.md`).
+Branch: feat/frontend-separation-landing-docs | Strategy: ask-on-risk | Runners: `python -m unittest discover -s tests -v`, `node --test tests/test_obd_core.mjs`, `node -c`
+
+## Specs
+
+- **S1 — Frontend/Backend Separation & Configurable Backend**: Separate the static frontend (`docs/`) so it can be hosted independently (e.g., Cloudflare Pages) and connect to a configurable backend URL (`cloudUrl` / `cloudMode` in `docs/js/state.js`, `docs/app-meta.json`, `docs/js/settings.js`, `docs/js/transports.js`, `docs/js/connections.js`, `docs/js/app.js`), while keeping `bridgeUrl` strictly for the local Wi-Fi hardware bridge and preserving local `server.py` (`127.0.0.1:8080`) same-origin operation. No payment, billing, or user-account backend changes ("no pasemos a pago aun, n8 nada de eso, hoy solo separemos y configuremos para que sea lo inicial").
+- **S2 — App Entrypoint & Capacitor/PWA Compatibility**: Move the OBD2 Studio web app from `docs/index.html` to `docs/app.html` preserving all DOM IDs and features, update `docs/manifest.json` (`start_url: "./app.html"`), `docs/sw.js`, `mobile/scripts/sync-web.mjs` (mapping `docs/app.html` -> `mobile/www/index.html`), `start_windows.bat`, `start_linux.sh`, and `tests/test_obd_core.mjs`.
+- **S3 — Open-Source Landing Page (`docs/index.html`)**: Create a professional landing page at `docs/index.html` that presents OBD2 Studio as an open-source tool ("presentarla como herramienta opensource para obd2 que simplifique y permita entender y analizar los vehiculos de manera completa"), tells its story, explains transport/architecture capabilities, and links to `./app.html`, `./guide.html`, GitHub, and APK download.
+- **S4 — User Documentation (`docs/guide.html`, `GUIDE.md`, `README.md`)**: Create clear, structured user documentation explaining how to use OBD2 Studio (0-install Web BLE/Serial, Wi-Fi Bridge & Android APK, Vehicle Profiles & Inheritance, Live Monitor & Custom Views, ECU/UDS Discovery & DID Sweep, Recording/Replay & Raw Bus Analysis, and Configuring a self-hosted/cloud backend URL).
+- **S5 — Cloudflare Pages Readiness (`docs/_headers`)**: Add static hosting headers and concise deployment instructions for Cloudflare Pages (`docs/`) without performing remote deployments.
+
+## Tasks
+
+- **T1** (`S1`, `S2`) | Route: inline | Status: done | Commit: `b7bf96b` — Decouple frontend/backend URL resolution (`cloudMode`, `cloudUrl`, `bridgeUrl`), move scanner app to `docs/app.html`, update `manifest.json`, `sw.js`, `app-meta.json`, `sync-web.mjs`, launchers, and `tests/test_obd_core.mjs`.
+- **T2** (`S3`) | Route: inline | Status: done | Commit: `c19945d` — Build professional open-source Landing Page at `docs/index.html` with story, architecture overview, transport matrix, and direct CTAs to `./app.html` and `./guide.html`.
+- **T3** (`S4`, `S5`) | Route: inline | Status: done | Commit: `86abefb` — Build interactive user guide (`docs/guide.html`), `GUIDE.md`, update `README.md`, add `docs/_headers`, and update `docs/sw.js` asset cache.
+- **T4** (`S1`..`S5`) | Route: inline | Status: done | Commit: HEAD — Full verification suite (`unittest`, `node --test`, `node -c`, `sync-web` check, local HTTP serving check) and ODD closure.
+
+## Log
+
+- **L1 (2026-12-18)**: User request verbatim: `"separa el front, no pasemos a pago aun, n8 nada de eso, hoy solo separemos y configuremos para que sea lo inicial, creale el landing igual, y todo. que se vea una oagina profesional y muestre y cuente la historia, tambien deriva a que se cree la docs de como usar la herramienta, etc. La idea es presentarla como herramienta opensource para obd2 que simplifique y permita entender y analizar los vehiculos de manera completa"`
+- **L2 (2026-12-18)**: Forecast ~1,200 authored changed lines across 4 work-unit commits on `feat/frontend-separation-landing-docs`. `docs/` UI copy follows existing neutral Spanish (`<html lang="es">`); repository markdown (`README.md`, `GUIDE.md`) matches existing English repo docs.
+- **L3 (2026-12-18)**: Verified all checks after T3: `python -m unittest discover -s tests -v` (74/74 OK), `node --test tests/test_obd_core.mjs` (38/38 pass), `node -c` across `docs/js/*.js`, `docs/sw.js`, `mobile/scripts/sync-web.mjs` (OK), `node mobile/scripts/sync-web.mjs` (`mobile/www/index.html` matches `docs/app.html`, `_headers` skipped), and HTTP 200 smoke test against `server.py` for `/`, `/app.html`, `/guide.html`, `/api/status`. Risk: none (frontend static/URL routing & documentation changes; existing `127.0.0.1:8080` and Capacitor APK entrypoints preserved).
