@@ -1,4 +1,4 @@
-const CACHE_NAME = "obd2-studio-v25";
+const CACHE_NAME = "obd2-studio-v26";
 const LOCAL_ASSETS = [
   "./",
   "./index.html",
@@ -30,14 +30,31 @@ const OPTIONAL_ASSETS = [
   "https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js",
 ];
 
+function cleanResponse(resp) {
+  if (!resp || !resp.redirected) return resp;
+  return new Response(resp.body, {
+    status: resp.status,
+    statusText: resp.statusText,
+    headers: resp.headers,
+  });
+}
+
+async function cacheAsset(cache, url) {
+  const resp = await fetch(url, { redirect: "follow" });
+  if (!resp || !resp.ok) {
+    throw new Error(`Failed to cache ${url}: ${resp ? resp.status : "no response"}`);
+  }
+  await cache.put(url, cleanResponse(resp));
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE_NAME);
-      await cache.addAll(LOCAL_ASSETS);
+      await Promise.all(LOCAL_ASSETS.map((url) => cacheAsset(cache, url)));
       for (const url of OPTIONAL_ASSETS) {
         try {
-          await cache.add(url);
+          await cacheAsset(cache, url);
         } catch (_) {
           // Optional asset; do not abort offline installation when absent (e.g. Capacitor APK)
         }
@@ -71,13 +88,16 @@ self.addEventListener("fetch", (event) => {
 
   event.respondWith(
     caches.match(event.request).then((cached) => {
-      return cached || fetch(event.request).then((resp) => {
+      if (cached) return cleanResponse(cached);
+      return fetch(event.request).then((resp) => {
         if (resp && resp.status === 200 && event.request.method === "GET") {
-          const clone = resp.clone();
+          const clean = cleanResponse(resp);
+          const clone = clean.clone();
           caches.open(CACHE_NAME).then((c) => c.put(event.request, clone)).catch(() => {});
+          return clean;
         }
         return resp;
-      }).catch(() => cached);
+      }).catch(() => cleanResponse(cached));
     })
   );
 });
