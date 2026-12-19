@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
   <meta name="theme-color" content="#090d16" id="metaThemeColor" />
-  <meta name="description" content="Documentación oficial de OBD2 Studio: guía de inicio rápido, adaptadores BLE/Serial/Wi-Fi, escáner UDS, perfiles DBC, sesiones offline y arquitectura desacoplada." />
+  <meta name="description" content="Documentación oficial de OBD2 Studio: primeros pasos, conceptos clave de OBD-II y UDS, guía de uso por pestaña, adaptadores BLE/Serial/Wi-Fi, perfiles DBC, sesiones offline y solución de problemas." />
   <title>Documentación — OBD2 Studio</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
@@ -19,6 +19,25 @@
   </script>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <link rel="stylesheet" href="./css/app.css" />
+  <style>
+    #guideTocNav {
+      scroll-target-group: auto;
+    }
+    #guideTocNav a {
+      border-left: 2px solid transparent;
+    }
+    #guideTocNav a:is(:target-current, .target-current) {
+      color: #38bdf8;
+      background-color: rgba(56, 189, 248, 0.12);
+      border-left-color: #38bdf8;
+      font-weight: 700;
+    }
+    html.theme-light #guideTocNav a:is(:target-current, .target-current) {
+      color: #0284c7;
+      background-color: rgba(2, 132, 199, 0.1);
+      border-left-color: #0284c7;
+    }
+  </style>
 </head>
 <body class="min-h-screen antialiased">
 
@@ -30,19 +49,19 @@
           <img src="./icon.svg" alt="OBD2 Studio" class="w-8 h-8 rounded-xl border border-sky-500/30 shrink-0" />
           <span class="font-extrabold text-white text-base sm:text-lg truncate">OBD2 Studio</span>
         </a>
-        <span class="text-slate-600">/</span>
+        <span class="text-slate-600" aria-hidden="true">/</span>
         <span class="text-xs sm:text-sm font-mono font-semibold text-emerald-300 truncate">Documentación</span>
       </div>
 
       <div class="flex items-center gap-2">
         <button type="button" onclick="toggleGuideTheme()" class="w-9 h-9 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-sky-300 flex items-center justify-center transition" title="Cambiar tema claro / oscuro" aria-label="Alternar tema">
-          <span id="guideThemeIcon">☀️</span>
+          <span id="guideThemeIcon" aria-hidden="true">☀️</span>
         </button>
         <a href="./index.html" class="hidden sm:inline-flex items-center px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 transition">
           ← Inicio
         </a>
         <a href="./app.html" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 shadow-lg shadow-sky-500/20 transition">
-          <span>⚡</span>
+          <span aria-hidden="true">⚡</span>
           <span>Abrir Studio</span>
         </a>
       </div>
@@ -51,157 +70,359 @@
 
   <div class="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-12 grid grid-cols-1 lg:grid-cols-12 gap-8">
 
-    <!-- SIDEBAR -->
-    <aside class="lg:col-span-3">
-      <div class="lg:sticky lg:top-24 p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-3">
-        <div class="text-xs font-mono uppercase tracking-wider text-slate-400">Índice de Guía</div>
-        <nav class="flex flex-col gap-1 text-xs sm:text-sm text-slate-300">
-          <a href="#inicio-rapido" class="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 hover:text-sky-300 transition">1. Inicio Rápido (0-install)</a>
-          <a href="#conexion" class="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 hover:text-sky-300 transition">2. Conexión y Adaptadores</a>
-          <a href="#monitor" class="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 hover:text-sky-300 transition">3. Monitor y Vistas Custom</a>
-          <a href="#diagnostico" class="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 hover:text-sky-300 transition">4. Diagnóstico DTC y UDS</a>
+    <!-- MOBILE TOC (COLLAPSIBLE) -->
+    <div class="lg:hidden">
+      <details class="rounded-2xl bg-slate-900/70 border border-slate-800 p-4">
+        <summary class="cursor-pointer text-xs font-mono uppercase tracking-wider text-slate-300 font-bold select-none">
+          Índice de Documentación
+        </summary>
+        <nav class="mt-3 flex flex-col gap-1 text-sm text-slate-300" aria-label="Índice móvil">
+          <a href="#primeros-pasos" class="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 hover:text-sky-300 transition">1. Primeros pasos</a>
+          <a href="#conceptos" class="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 hover:text-sky-300 transition">2. Conceptos clave</a>
+          <a href="#conexion" class="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 hover:text-sky-300 transition">3. Conexión y adaptadores</a>
+          <a href="#uso-studio" class="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 hover:text-sky-300 transition">4. Uso del Studio (pestañas)</a>
           <a href="#perfiles" class="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 hover:text-sky-300 transition">5. Perfiles, VIN y DBC</a>
-          <a href="#sesiones" class="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 hover:text-sky-300 transition">6. Terminal, Sniffer y Replay</a>
-          <a href="#arquitectura-backend" class="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 hover:text-sky-300 transition">7. Backend Configurable &amp; Self-Host</a>
+          <a href="#arquitectura-backend" class="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 hover:text-sky-300 transition">6. Backend y Self-Host</a>
+          <a href="#ia-mcp" class="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 hover:text-sky-300 transition">7. IA, MCP y análisis offline</a>
+          <a href="#troubleshooting" class="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 hover:text-sky-300 transition">8. Solución de problemas</a>
         </nav>
+      </details>
+    </div>
+
+    <!-- DESKTOP SIDEBAR -->
+    <aside class="hidden lg:block lg:col-span-3">
+      <div class="lg:sticky lg:top-24 p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-3">
+        <div class="text-xs font-mono uppercase tracking-wider text-slate-400">Contenido</div>
+        <nav id="guideTocNav" class="flex flex-col gap-1 text-xs sm:text-sm text-slate-300" aria-label="Índice de documentación">
+          <a href="#primeros-pasos" class="px-2.5 py-1.5 rounded-r-lg hover:bg-slate-800 hover:text-sky-300 transition">1. Primeros pasos</a>
+          <a href="#conceptos" class="px-2.5 py-1.5 rounded-r-lg hover:bg-slate-800 hover:text-sky-300 transition">2. Conceptos clave</a>
+          <a href="#conexion" class="px-2.5 py-1.5 rounded-r-lg hover:bg-slate-800 hover:text-sky-300 transition">3. Conexión y adaptadores</a>
+          <a href="#uso-studio" class="px-2.5 py-1.5 rounded-r-lg hover:bg-slate-800 hover:text-sky-300 transition">4. Uso del Studio (pestañas)</a>
+          <a href="#perfiles" class="px-2.5 py-1.5 rounded-r-lg hover:bg-slate-800 hover:text-sky-300 transition">5. Perfiles, VIN y DBC</a>
+          <a href="#arquitectura-backend" class="px-2.5 py-1.5 rounded-r-lg hover:bg-slate-800 hover:text-sky-300 transition">6. Backend y Self-Host</a>
+          <a href="#ia-mcp" class="px-2.5 py-1.5 rounded-r-lg hover:bg-slate-800 hover:text-sky-300 transition">7. IA, MCP y análisis offline</a>
+          <a href="#troubleshooting" class="px-2.5 py-1.5 rounded-r-lg hover:bg-slate-800 hover:text-sky-300 transition">8. Solución de problemas</a>
+        </nav>
+        <div class="pt-3 border-t border-slate-800 flex flex-col gap-2">
+          <a href="./app.html" class="w-full text-center px-3 py-2 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition">
+            ⚡ Ir al Studio
+          </a>
+          <a href="https://github.com/pgtoopx/obd2-studio" target="_blank" rel="noopener noreferrer" class="w-full text-center px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 transition">
+            Repositorio GitHub ↗
+          </a>
+        </div>
       </div>
     </aside>
 
     <!-- CONTENT -->
-    <main class="lg:col-span-9 space-y-12">
+    <main class="lg:col-span-9 space-y-14">
 
+      <!-- INTRO -->
       <section class="space-y-4 pb-8 border-b border-slate-800">
         <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-sky-500/15 text-sky-300 border border-sky-500/30">
-          Manual de Uso
+          Documentación Oficial
         </span>
-        <h1 class="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">Cómo usar OBD2 Studio paso a paso</h1>
+        <h1 class="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">Guía completa de OBD2 Studio</h1>
         <p class="text-sm sm:text-base text-slate-300 leading-relaxed max-w-3xl">
-          Esta guía cubre el flujo completo: desde conectar tu primer adaptador sin instalar nada hasta configurar tu propio backend Python/SQLite o desplegar el frontend estático en Cloudflare Pages.
+          Todo lo necesario para empezar a diagnosticar tu vehículo en minutos: primeros pasos, conceptos de OBD-II y UDS, uso de cada pestaña, adaptadores compatibles, perfiles DBC, modo offline y despliegue propio.
         </p>
       </section>
 
-      <!-- 1. INICIO RAPIDO -->
-      <section id="inicio-rapido" class="space-y-4 scroll-mt-24">
-        <h2 class="text-xl sm:text-2xl font-extrabold text-white">1. Inicio Rápido (en menos de 1 minuto)</h2>
-        <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-3">
-          <ol class="list-decimal list-inside space-y-2 text-xs sm:text-sm text-slate-300">
-            <li>Abre <a href="./app.html" class="text-sky-400 font-semibold hover:underline">OBD2 Studio (<code>./app.html</code>)</a> en Chrome o Edge.</li>
-            <li>Presiona <strong class="text-white">⚡ Conectar</strong> en la esquina superior derecha.</li>
-            <li>Elige una opción:
+      <!-- 1. PRIMEROS PASOS -->
+      <section id="primeros-pasos" tabindex="-1" class="space-y-5 scroll-mt-24">
+        <h2 class="text-xl sm:text-2xl font-extrabold text-white">1. Primeros pasos (en menos de 1 minuto)</h2>
+        <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
+          Puedes probar OBD2 Studio sin hardware usando el <strong class="text-white">Modo Demo</strong>, o conectarte directamente a tu vehículo desde Chrome/Edge sin instalar programas adicionales.
+        </p>
+
+        <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-4">
+          <h3 class="font-bold text-white text-sm sm:text-base">Flujo inicial recomendado</h3>
+          <ol class="list-decimal list-inside space-y-2.5 text-xs sm:text-sm text-slate-300">
+            <li>
+              <strong class="text-white">Prepara el vehículo (si usarás adaptador real):</strong> enchufa el dongle ELM327/STN al puerto OBD-II (generalmente bajo el volante) y coloca la llave en contacto (<strong class="text-slate-200">ON / KOEO</strong>) o enciende el motor.
+            </li>
+            <li>
+              <strong class="text-white">Abre el Studio:</strong> entra a <a href="./app.html" class="text-sky-400 font-semibold hover:underline">OBD2 Studio (<code>./app.html</code>)</a> en Chrome o Edge. Si quieres usarlo sin internet en ruta, instala la PWA desde el botón <strong class="text-slate-200">📲 Instalar</strong> o el menú del navegador.
+            </li>
+            <li>
+              <strong class="text-white">Conecta un origen de datos:</strong> pulsa <strong class="text-white">⚡ Conectar</strong> arriba a la derecha y elige:
               <ul class="list-disc list-inside pl-5 mt-1.5 space-y-1 text-slate-400">
-                <li><strong class="text-slate-200">Modo Demo:</strong> prueba sensores, fallas simuladas y gráficas sin conectarte a un vehículo.</li>
-                <li><strong class="text-slate-200">Bluetooth BLE:</strong> selecciona tu adaptador OBD2 BLE (Vgate, Veepeak, OBDLink CX, etc.).</li>
-                <li><strong class="text-slate-200">USB / Serial:</strong> conecta interfaces USB o puertos COM en escritorio.</li>
+                <li><strong class="text-slate-200">Modo Demo:</strong> simula sensores, DTCs y gráficas al instante para conocer la interfaz.</li>
+                <li><strong class="text-slate-200">Bluetooth BLE:</strong> ideal en Android, Windows, macOS o Linux con adaptadores BLE 4.0/5.0.</li>
+                <li><strong class="text-slate-200">USB / Serial:</strong> cables USB ELM327/OBDLink o puertos COM Bluetooth Classic en escritorio.</li>
+                <li><strong class="text-slate-200">Wi-Fi Bridge / APK Android:</strong> para dongles Wi-Fi (<code>192.168.0.10:35000</code>).</li>
               </ul>
             </li>
-            <li>Una vez conectado, la barra de vehículo detecta el perfil activo (o te permite elegirlo) y comienza el muestreo en vivo.</li>
+            <li>
+              <strong class="text-white">Verifica el perfil del vehículo:</strong> la barra superior detectará el VIN/WMI cuando esté disponible o te permitirá seleccionar un perfil (por defecto <code>generic_obd2</code>) para cargar sus sensores, umbrales térmicos y vistas.
+            </li>
           </ol>
         </div>
       </section>
 
-      <!-- 2. CONEXION -->
-      <section id="conexion" class="space-y-4 scroll-mt-24">
-        <h2 class="text-xl sm:text-2xl font-extrabold text-white">2. Conexión y Adaptadores Soportados</h2>
+      <!-- 2. CONCEPTOS CLAVE -->
+      <section id="conceptos" tabindex="-1" class="space-y-5 scroll-mt-24">
+        <h2 class="text-xl sm:text-2xl font-extrabold text-white">2. Conceptos clave de diagnóstico</h2>
+        <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
+          OBD2 Studio expone protocolos estándar y avanzados sin ocultarlos detrás de cajas negras. Esta tabla resume los términos que verás en la interfaz:
+        </p>
+
         <div class="overflow-x-auto rounded-2xl border border-slate-800 bg-slate-900/60">
           <table class="w-full text-left text-xs sm:text-sm">
             <thead class="bg-slate-950 text-slate-300 border-b border-slate-800">
               <tr>
-                <th class="px-4 py-3 font-bold">Modo</th>
-                <th class="px-4 py-3 font-bold">Requisito</th>
-                <th class="px-4 py-3 font-bold">Notas clave</th>
+                <th scope="col" class="px-4 py-3 font-bold">Concepto</th>
+                <th scope="col" class="px-4 py-3 font-bold">Qué es</th>
+                <th scope="col" class="px-4 py-3 font-bold">Dónde se usa en la app</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-800/80 text-slate-300">
               <tr>
-                <td class="px-4 py-3 font-bold text-white">Bluetooth BLE</td>
-                <td class="px-4 py-3">Chrome / Edge con HTTPS</td>
-                <td class="px-4 py-3 text-slate-400">Si tu dongle usa UUIDs distintos, puedes especificarlos en <em>Config → Telemetría y Red</em> o en el modal de conexión.</td>
+                <td class="px-4 py-3 font-bold text-white whitespace-nowrap">OBD-II (SAE J1979)</td>
+                <td class="px-4 py-3 text-slate-400">Estándar obligatorio de emisiones y motor. Usa modos simples como <code>01</code> (datos en vivo), <code>03</code> (DTCs) y <code>09</code> (VIN/calibración).</td>
+                <td class="px-4 py-3 text-slate-300">Monitor, Explorar y Readiness</td>
               </tr>
               <tr>
-                <td class="px-4 py-3 font-bold text-white">USB / Serial / BT Classic COM</td>
-                <td class="px-4 py-3">Chrome / Edge Desktop</td>
-                <td class="px-4 py-3 text-slate-400">Velocidad por defecto <code>38400</code> baud (ajustable a <code>115200</code>, <code>500000</code>, etc.). En Linux agrega tu usuario al grupo <code>dialout</code>.</td>
+                <td class="px-4 py-3 font-bold text-white whitespace-nowrap">UDS (ISO 14229)</td>
+                <td class="px-4 py-3 text-slate-400">Protocolo avanzado multi-módulo para hablar con ECU específicas (Motor, Caja, ABS, BCM, Airbag) usando servicios como <code>22</code>, <code>19</code> y <code>14</code>.</td>
+                <td class="px-4 py-3 text-slate-300">Diagnóstico → Módulos y DIDs</td>
               </tr>
               <tr>
-                <td class="px-4 py-3 font-bold text-white">Wi-Fi ELM327</td>
-                <td class="px-4 py-3">Bridge Python local o APK Android</td>
-                <td class="px-4 py-3 text-slate-400">Los dongles Wi-Fi suelen escuchar en <code>192.168.0.10:35000</code>. En escritorio ejecuta <code>python server.py</code>; en Android usa la APK nativa.</td>
+                <td class="px-4 py-3 font-bold text-white whitespace-nowrap">PID vs DID</td>
+                <td class="px-4 py-3 text-slate-400">Un <strong class="text-slate-200">PID</strong> es un parámetro estándar de 1 byte (ej. <code>0105</code> Refrigerante). Un <strong class="text-slate-200">DID</strong> es un identificador de fabricante de 2 bytes (ej. <code>22 xxxx</code> o <code>F190</code> VIN).</td>
+                <td class="px-4 py-3 text-slate-300">Monitor, Explorar y Barrido DID</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-bold text-white whitespace-nowrap">DTC y Freeze Frame</td>
+                <td class="px-4 py-3 text-slate-400">Códigos de falla confirmados (<code>03</code>), pendientes (<code>07</code>), permanentes (<code>0A</code>) y captura congelada del instante del fallo (<code>02</code>).</td>
+                <td class="px-4 py-3 text-slate-300">Diagnóstico → Módulos y DTC</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-bold text-white whitespace-nowrap">Guarda KOEO</td>
+                <td class="px-4 py-3 text-slate-400"><em>Key On, Engine Off</em> (<code>RPM == 0</code>). Protección que bloquea el borrado de DTCs (<code>04</code> / <code>14</code>) si el motor está encendido.</td>
+                <td class="px-4 py-3 text-slate-300">Botón Limpiar DTCs y Terminal</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-bold text-white whitespace-nowrap">ISO-TP y <code>ATH1</code></td>
+                <td class="px-4 py-3 text-slate-400">Reensamblado de respuestas largas en múltiples tramas CAN separadas por ID receptor (<code>rx_id</code>, ej. <code>7E8</code>, <code>7E9</code>) con cabeceras activas.</td>
+                <td class="px-4 py-3 text-slate-300">Motor de protocolo y Raw Bus</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-bold text-white whitespace-nowrap">Herencia y DBC</td>
+                <td class="px-4 py-3 text-slate-400">Un perfil de vehículo puede heredar otro (ej. <code>generic_obd2</code>) y sumar señales propias o importadas desde archivos CAN <code>.dbc</code>.</td>
+                <td class="px-4 py-3 text-slate-300">Configuración y Explorar</td>
               </tr>
             </tbody>
           </table>
         </div>
       </section>
 
-      <!-- 3. MONITOR -->
-      <section id="monitor" class="space-y-4 scroll-mt-24">
-        <h2 class="text-xl sm:text-2xl font-extrabold text-white">3. Monitor en Vivo y Vistas Personalizadas</h2>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2">
-            <h3 class="font-bold text-white">Alertas y Salud Térmica</h3>
-            <p class="text-xs sm:text-sm text-slate-400 leading-relaxed">
-              Activa el icono de campana en el header para alertas acústicas cuando el refrigerante supere el umbral configurado (por defecto <code>96 °C</code> / crítico <code>103 °C</code>), la batería baje de <code>11.8 V</code>, aparezcan DTCs o se active una regeneración de DPF.
-            </p>
-          </div>
-          <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2">
-            <h3 class="font-bold text-white">Constructor de Vistas</h3>
-            <p class="text-xs sm:text-sm text-slate-400 leading-relaxed">
-              Desde la pestaña <strong class="text-slate-200">Explorar</strong> o los controles de vista del Monitor puedes crear tableros con tarjetas, medidores y gráficas en tiempo real solo con las señales relevantes para tu prueba.
-            </p>
-          </div>
+      <!-- 3. CONEXION -->
+      <section id="conexion" tabindex="-1" class="space-y-5 scroll-mt-24">
+        <h2 class="text-xl sm:text-2xl font-extrabold text-white">3. Conexión y adaptadores soportados</h2>
+        <div class="overflow-x-auto rounded-2xl border border-slate-800 bg-slate-900/60">
+          <table class="w-full text-left text-xs sm:text-sm">
+            <thead class="bg-slate-950 text-slate-300 border-b border-slate-800">
+              <tr>
+                <th scope="col" class="px-4 py-3 font-bold">Modo</th>
+                <th scope="col" class="px-4 py-3 font-bold">Requisito</th>
+                <th scope="col" class="px-4 py-3 font-bold">Notas clave</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/80 text-slate-300">
+              <tr>
+                <td class="px-4 py-3 font-bold text-white">Bluetooth BLE (4.0/5.0)</td>
+                <td class="px-4 py-3">Chrome / Edge con HTTPS</td>
+                <td class="px-4 py-3 text-slate-400">Cero instalación (Web Bluetooth). Compatible con Vgate iCar Pro BLE, Veepeak BLE+, OBDLink CX. Si tu dongle usa UUIDs propios, configúralos en <em>Config → Telemetría y Red</em> o en el modal de conexión.</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-bold text-white">USB / Serial / BT Classic COM</td>
+                <td class="px-4 py-3">Chrome / Edge Desktop</td>
+                <td class="px-4 py-3 text-slate-400">Velocidad por defecto <code>38400</code> baud (ajustable a <code>115200</code>, <code>500000</code>, etc.). En Linux agrega tu usuario al grupo <code>dialout</code> (<code>sudo usermod -aG dialout $USER</code>).</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-bold text-white">Wi-Fi ELM327</td>
+                <td class="px-4 py-3">Bridge Python local o APK Android</td>
+                <td class="px-4 py-3 text-slate-400">Los navegadores no abren sockets TCP crudos (<code>192.168.0.10:35000</code>). En escritorio ejecuta <code>python server.py</code>; en Android usa la APK nativa con <code>ElmTcpPlugin</code> (funciona incluso con datos móviles activos).</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-bold text-white">Demo y Replay</td>
+                <td class="px-4 py-3">Cualquier navegador moderno</td>
+                <td class="px-4 py-3 text-slate-400">Simula vehículos en vivo o reproduce sesiones <code>.jsonl</code> / SQLite offline sin hardware.</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </section>
 
-      <!-- 4. DIAGNOSTICO -->
-      <section id="diagnostico" class="space-y-4 scroll-mt-24">
-        <h2 class="text-xl sm:text-2xl font-extrabold text-white">4. Diagnóstico Multi-Módulo (DTC y UDS)</h2>
-        <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-3 text-xs sm:text-sm text-slate-300">
-          <p><strong class="text-white">Lectura y borrado seguro de DTCs:</strong> consulta códigos confirmados (<code>03</code>), pendientes (<code>07</code>), permanentes (<code>0A</code>) y Freeze Frame (<code>02</code>). Antes de borrar códigos (<code>04</code> o UDS <code>14</code>), la app verifica la guarda KOEO (<code>RPM == 0</code>) para evitar resets accidentales con el motor en marcha.</p>
-          <p><strong class="text-white">Descubrimiento de ECUs e Identificación UDS:</strong> explora direcciones CAN 11-bit (<code>powertrain_11bit</code>, <code>standard_can_11bit</code>, <code>full_11bit_700_7ff</code>), 29-bit y KWP2000; lee la hoja de identificación <code>F180..F19E</code> y ejecuta barridos de DIDs (<code>22 xxxx</code>) para mapear datos del fabricante.</p>
-          <p><strong class="text-white">I/M Readiness y Mode 06/09:</strong> inspecciona monitores de emisiones (<code>0101</code>/<code>0141</code>), resultados de pruebas internas y calibraciones.</p>
+      <!-- 4. USO DEL STUDIO -->
+      <section id="uso-studio" tabindex="-1" class="space-y-5 scroll-mt-24">
+        <h2 class="text-xl sm:text-2xl font-extrabold text-white">4. Uso del Studio (pestaña por pestaña)</h2>
+        <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
+          La aplicación se organiza en 5 pestañas principales más el panel de Configuración. Así se aprovecha cada una:
+        </p>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2.5">
+            <div class="text-xs font-mono uppercase tracking-wider text-sky-400">Pestaña 1</div>
+            <h3 class="font-bold text-white text-base">📊 Monitor</h3>
+            <p class="text-xs sm:text-sm text-slate-400 leading-relaxed">
+              Muestra medidores en vivo, salud térmica y vistas personalizadas. Activa la campana del header para alertas acústicas cuando el refrigerante supere el umbral (por defecto <code>96 °C</code> aviso / <code>103 °C</code> crítico), la batería caiga bajo <code>11.8 V</code>, aparezcan DTCs o se active regeneración DPF.
+            </p>
+          </div>
+
+          <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2.5">
+            <div class="text-xs font-mono uppercase tracking-wider text-emerald-400">Pestaña 2</div>
+            <h3 class="font-bold text-white text-base">🔌 Diagnóstico</h3>
+            <ul class="text-xs sm:text-sm text-slate-400 space-y-1.5 list-disc list-inside">
+              <li><strong class="text-slate-200">Módulos y DTC:</strong> lee fallas <code>03</code>/<code>07</code>/<code>0A</code>, Freeze Frame <code>02</code>, DTCs UDS <code>19 02/04/06</code> y borra con guarda KOEO (<code>RPM == 0</code>).</li>
+              <li><strong class="text-slate-200">Readiness / Mode 06 / 09:</strong> monitores de emisiones (<code>0101</code>/<code>0141</code>), pruebas internas y CVN/Cal-ID.</li>
+              <li><strong class="text-slate-200">DIDs y Rutinas:</strong> descubre ECUs (<code>powertrain_11bit</code>, <code>standard_can_11bit</code>, <code>full_11bit_700_7ff</code>, <code>can_29bit</code>, <code>kwp2000_legacy</code>), lee <code>F180..F19E</code> y barre DIDs <code>22 xxxx</code>.</li>
+            </ul>
+          </div>
+
+          <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2.5">
+            <div class="text-xs font-mono uppercase tracking-wider text-amber-400">Pestaña 3</div>
+            <h3 class="font-bold text-white text-base">💻 Terminal</h3>
+            <p class="text-xs sm:text-sm text-slate-400 leading-relaxed">
+              Consola directa para comandos <code>AT</code>, <code>ST</code>, OBD y UDS con historial persistente. Incluye advertencias preventivas ante comandos que modifican estado (<code>04</code>, <code>14</code>, <code>2E</code>) y modo <strong class="text-slate-200">Sniffer CAN pasivo</strong> (<code>ATMA</code> / <code>STM</code>) para capturar tráfico sin interferir.
+            </p>
+          </div>
+
+          <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2.5">
+            <div class="text-xs font-mono uppercase tracking-wider text-purple-400">Pestaña 4</div>
+            <h3 class="font-bold text-white text-base">📼 Sesiones</h3>
+            <p class="text-xs sm:text-sm text-slate-400 leading-relaxed">
+              Incluye 4 subpestañas: <strong class="text-slate-200">Grabaciones locales</strong> (IndexedDB), <strong class="text-slate-200">Raw Bus</strong>, <strong class="text-slate-200">Sesiones SQLite</strong> (cuando hay backend) y <strong class="text-slate-200">Logs App</strong>. Exporta en <code>.csv</code> o <code>.jsonl</code> y reproduce cualquier captura en modo <strong class="text-slate-200">Replay</strong> sin conectarte al auto.
+            </p>
+          </div>
+
+          <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2.5 md:col-span-2">
+            <div class="text-xs font-mono uppercase tracking-wider text-cyan-400">Pestaña 5 + Configuración</div>
+            <h3 class="font-bold text-white text-base">🔎 Explorar &amp; ⚙️ Config</h3>
+            <p class="text-xs sm:text-sm text-slate-400 leading-relaxed">
+              En <strong class="text-slate-200">Explorar</strong> (<em>Señales</em> y <em>Vistas</em>) puedes descubrir PIDs soportados (<code>0100</code>–<code>0180</code>), barrer todos los sensores, importar archivos <code>.dbc</code> y armar tableros propios. En <strong class="text-slate-200">Config</strong> administras perfiles de vehículo, umbrales, UUIDs BLE y el modo de red/backend.
+            </p>
+          </div>
         </div>
       </section>
 
       <!-- 5. PERFILES -->
-      <section id="perfiles" class="space-y-4 scroll-mt-24">
-        <h2 class="text-xl sm:text-2xl font-extrabold text-white">5. Perfiles de Vehículo, VIN y Archivos DBC</h2>
+      <section id="perfiles" tabindex="-1" class="space-y-4 scroll-mt-24">
+        <h2 class="text-xl sm:text-2xl font-extrabold text-white">5. Perfiles de vehículo, VIN y archivos DBC</h2>
         <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-3 text-xs sm:text-sm text-slate-300">
           <ul class="list-disc list-inside space-y-2">
-            <li><strong class="text-white">Herencia de perfiles:</strong> cada vehículo puede extender a otro (por ejemplo <code>generic_obd2</code>), heredando módulos, señales y vistas mientras sobreescribe solo lo específico.</li>
-            <li><strong class="text-white">Auto-detección por VIN/WMI:</strong> al conectar (o al crear un perfil), la app detecta el fabricante por WMI offline y puede completar marca, modelo, año y combustible.</li>
-            <li><strong class="text-white">Importación DBC:</strong> puedes importar señales desde archivos <code>.dbc</code> estándar (soporte Intel/Motorola y tablas <code>VAL_</code>) directamente en un perfil local o en el backend.</li>
+            <li><strong class="text-white">Herencia de perfiles:</strong> cada vehículo puede extender a otro (por ejemplo <code>generic_obd2</code>), heredando módulos, señales y vistas mientras sobreescribe solo lo específico del modelo.</li>
+            <li><strong class="text-white">Auto-detección por VIN/WMI:</strong> al conectar (o al crear/editar un perfil), la app identifica el fabricante mediante WMI offline y puede completar marca, modelo, año y tipo de combustible.</li>
+            <li><strong class="text-white">Importación DBC:</strong> importa señales desde archivos <code>.dbc</code> estándar (soporte Intel/Motorola y tablas de enumeración <code>VAL_</code>) directamente en el navegador o en el backend SQLite.</li>
           </ul>
         </div>
       </section>
 
-      <!-- 6. SESIONES -->
-      <section id="sesiones" class="space-y-4 scroll-mt-24">
-        <h2 class="text-xl sm:text-2xl font-extrabold text-white">6. Terminal, Sniffer CAN y Replay Offline</h2>
+      <!-- 6. BACKEND CONFIGURABLE -->
+      <section id="arquitectura-backend" tabindex="-1" class="space-y-5 scroll-mt-24">
+        <h2 class="text-xl sm:text-2xl font-extrabold text-white">6. Frontend desacoplado, Backend y Self-Host</h2>
+        <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
+          El frontend (<code>docs/</code>) es 100% estático y puede alojarse en Cloudflare Pages, GitHub Pages o ejecutarse dentro de la APK Android. En <strong class="text-white">Config → Telemetría y Red</strong> eliges cómo se conecta al backend opcional Python/SQLite:
+        </p>
+
+        <div class="overflow-x-auto rounded-2xl border border-slate-800 bg-slate-900/60">
+          <table class="w-full text-left text-xs sm:text-sm">
+            <thead class="bg-slate-950 text-slate-300 border-b border-slate-800">
+              <tr>
+                <th scope="col" class="px-4 py-3 font-bold">Modo</th>
+                <th scope="col" class="px-4 py-3 font-bold">Comportamiento</th>
+                <th scope="col" class="px-4 py-3 font-bold">Cuándo usarlo</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/80 text-slate-300">
+              <tr>
+                <td class="px-4 py-3 font-mono font-bold text-sky-300">auto</td>
+                <td class="px-4 py-3 text-slate-400">Usa <code>/api/*</code> del mismo origen en local, o la URL de nube configurada cuando corre en CDN estático o APK.</td>
+                <td class="px-4 py-3 text-slate-300">Recomendado por defecto</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-mono font-bold text-sky-300">cloud</td>
+                <td class="px-4 py-3 text-slate-400">Enruta siempre <code>/api/*</code> hacia <em>URL Backend Datos / Nube</em>.</td>
+                <td class="px-4 py-3 text-slate-300">Frontend público + tu propio servidor remoto</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-mono font-bold text-emerald-300">bridge</td>
+                <td class="px-4 py-3 text-slate-400">Enruta siempre <code>/api/*</code> hacia <code>http://127.0.0.1:8080</code> (o tu URL Bridge local).</td>
+                <td class="px-4 py-3 text-slate-300">Dongle Wi-Fi ELM327 o SQLite local desde la web</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-mono font-bold text-amber-300">offline</td>
+                <td class="px-4 py-3 text-slate-400">Deshabilita llamadas de red a <code>/api/*</code> y trabaja solo con IndexedDB y <code>catalog.json</code>.</td>
+                <td class="px-4 py-3 text-slate-300">Uso puro en navegador sin servidor</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="p-4 rounded-xl bg-slate-950 border border-slate-800 font-mono text-xs text-slate-200 overflow-x-auto space-y-1">
+          <div class="text-slate-500"># Backend local en Python (cero dependencias externas)</div>
+          <div>python server.py</div>
+          <div class="text-slate-500 pt-2"># O mediante Docker con persistencia</div>
+          <div>docker build -t obd2-studio . &amp;&amp; docker run -d -p 8080:8080 -v obd2_data:/app/data -v obd2_logs:/app/logs obd2-studio</div>
+        </div>
+      </section>
+
+      <!-- 7. IA, MCP Y ANALISIS OFFLINE -->
+      <section id="ia-mcp" tabindex="-1" class="space-y-4 scroll-mt-24">
+        <h2 class="text-xl sm:text-2xl font-extrabold text-white">7. IA, servidor MCP y análisis offline</h2>
         <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-3 text-xs sm:text-sm text-slate-300">
-          <p><strong class="text-white">Terminal AT/UDS:</strong> envía comandos directos al adaptador ELM327/STN con historial persistente y advertencias ante comandos mutantes (<code>04</code>, <code>14</code>, <code>2E</code>).</p>
-          <p><strong class="text-white">Captura pura de bus CAN:</strong> activa el monitoreo pasivo (<code>ATMA</code> / <code>STM</code>) para registrar tramas sin interferir con la sesión de diagnóstico.</p>
-          <p><strong class="text-white">Grabación y Replay:</strong> todo se guarda en IndexedDB en el navegador y puede exportarse como <code>.csv</code> o <code>.jsonl</code>. En la pestaña <strong class="text-slate-200">Sesiones</strong> puedes reproducir cualquier archivo <code>.jsonl</code> o sesión SQLite en modo Replay sin estar conectado al auto.</p>
+          <p>
+            Si levantas el backend Python o conectas un agente de IA mediante <strong class="text-white">MCP (Model Context Protocol)</strong>, puedes analizar capturas ELM327/JSONL sin tener el auto conectado:
+          </p>
+          <ul class="list-disc list-inside space-y-1.5 text-slate-400">
+            <li><strong class="text-slate-200">MCP local o remoto:</strong> ejecuta <code>python mcp_server.py</code> (stdio) o conéctate a <code>POST /mcp</code> (protegido con <code>OBD_API_TOKEN</code>).</li>
+            <li><strong class="text-slate-200">Análisis offline vía REST:</strong> <code>POST /api/analyze/raw</code> y <code>GET|POST /api/sessions/{id}/analyze</code> decodifican tramas ISO-TP, PIDs, DTCs, UDS <code>7F</code> NRC y generan hallazgos resumidos.</li>
+            <li><strong class="text-slate-200">Contrato OpenAPI:</strong> consulta el esquema completo en <code>/api/openapi.json</code> y <code>/api/ai/capabilities</code>, o revisa <code>API_USAGE.md</code> en el repositorio.</li>
+          </ul>
         </div>
       </section>
 
-      <!-- 7. BACKEND CONFIGURABLE -->
-      <section id="arquitectura-backend" class="space-y-4 scroll-mt-24">
-        <h2 class="text-xl sm:text-2xl font-extrabold text-white">7. Frontend Desacoplado y Backend Configurable</h2>
-        <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-4 text-xs sm:text-sm text-slate-300">
-          <p>
-            El frontend (<code>docs/</code>) es 100% estático y puede alojarse en <strong class="text-white">Cloudflare Pages</strong>, GitHub Pages o cualquier CDN. En <strong class="text-white">Config → Telemetría y Red</strong> puedes elegir cómo trabaja el cliente:
-          </p>
-          <ul class="list-disc list-inside space-y-1.5 text-slate-300">
-            <li><code class="text-sky-300">Automático</code>: detecta si estás en servidor local (<code>127.0.0.1:8080</code>) o en hosting estático (<code>*.pages.dev</code> / dominio separado) y enruta <code>/api/*</code> al destino correcto.</li>
-            <li><code class="text-sky-300">Backend Cloud / Self-hosted</code>: apunta siempre a la URL configurada en <em>URL Backend Datos / Nube</em> (por ejemplo tu propia instancia con Docker).</li>
-            <li><code class="text-emerald-300">Bridge Python local</code>: apunta siempre a <code>URL Wi-Fi Bridge local</code> (<code>http://127.0.0.1:8080</code>) cuando abres el frontend público pero quieres usar tu SQLite o adaptador Wi-Fi local.</li>
-            <li><code class="text-amber-300">Solo Navegador (Offline)</code>: deshabilita llamadas a <code>/api/*</code> y trabaja exclusivamente con BLE/Serial e IndexedDB.</li>
-          </ul>
-          <div class="p-4 rounded-xl bg-slate-950 border border-slate-800 font-mono text-xs text-slate-200 overflow-x-auto">
-            <div class="text-slate-500 mb-1"># Levantar tu propio backend local / self-hosted</div>
-            <div>python server.py</div>
-            <div class="text-slate-500 mt-3 mb-1"># O con Docker</div>
-            <div>docker build -t obd2-studio . &amp;&amp; docker run -p 8080:8080 obd2-studio</div>
-          </div>
+      <!-- 8. TROUBLESHOOTING -->
+      <section id="troubleshooting" tabindex="-1" class="space-y-5 scroll-mt-24">
+        <h2 class="text-xl sm:text-2xl font-extrabold text-white">8. Solución de problemas frecuentes</h2>
+        <div class="overflow-x-auto rounded-2xl border border-slate-800 bg-slate-900/60">
+          <table class="w-full text-left text-xs sm:text-sm">
+            <thead class="bg-slate-950 text-slate-300 border-b border-slate-800">
+              <tr>
+                <th scope="col" class="px-4 py-3 font-bold">Síntoma</th>
+                <th scope="col" class="px-4 py-3 font-bold">Causa probable</th>
+                <th scope="col" class="px-4 py-3 font-bold">Solución</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/80 text-slate-300">
+              <tr>
+                <td class="px-4 py-3 font-bold text-white">No aparece Bluetooth BLE</td>
+                <td class="px-4 py-3 text-slate-400">Navegador incompatible (Firefox/Safari) o página sin HTTPS.</td>
+                <td class="px-4 py-3 text-slate-300">Abre el Studio en Chrome o Edge sobre <code>https://</code> o <code>localhost</code>.</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-bold text-white">El dongle Wi-Fi no conecta desde la web</td>
+                <td class="px-4 py-3 text-slate-400">Los navegadores bloquean sockets TCP directos a <code>192.168.0.10:35000</code>.</td>
+                <td class="px-4 py-3 text-slate-300">Usa <code>python server.py</code> en PC (modo <code>bridge</code>) o instala la APK Android.</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-bold text-white">Respuestas <code>NO DATA</code> en PIDs</td>
+                <td class="px-4 py-3 text-slate-400">Contacto apagado o protocolo CAN aún no negociado.</td>
+                <td class="px-4 py-3 text-slate-300">Pon la llave en contacto (ON) o arranca el motor; prueba <code>ATSP0</code> en Terminal.</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-bold text-white">No deja borrar DTCs</td>
+                <td class="px-4 py-3 text-slate-400">Guarda de seguridad KOEO activa porque el motor está en marcha.</td>
+                <td class="px-4 py-3 text-slate-300">Apaga el motor, deja solo el contacto puesto (<code>RPM == 0</code>) e intenta de nuevo.</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-bold text-white">Permiso denegado en USB (Linux)</td>
+                <td class="px-4 py-3 text-slate-400">Tu usuario no pertenece al grupo de puertos serie.</td>
+                <td class="px-4 py-3 text-slate-300">Ejecuta <code>sudo usermod -aG dialout $USER</code> y reinicia tu sesión.</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </section>
 
@@ -235,6 +456,57 @@
       syncGuideThemeIcon();
     }
     syncGuideThemeIcon();
+
+    (function initScrollspy() {
+      var tocNav = document.getElementById("guideTocNav");
+      if (!tocNav) return;
+      var navLinks = Array.from(tocNav.querySelectorAll('a[href^="#"]'));
+      if (!navLinks.length) return;
+
+      if (typeof CSS !== "undefined" && CSS.supports && CSS.supports("scroll-target-group: auto")) {
+        var syncAriaCurrent = function () {
+          var currentLink = tocNav.querySelector("a:target-current");
+          navLinks.forEach(function (link) {
+            link.setAttribute("aria-current", link === currentLink ? "true" : "false");
+          });
+        };
+        syncAriaCurrent();
+        document.addEventListener("scrollend", syncAriaCurrent);
+        return;
+      }
+
+      if ("IntersectionObserver" in window) {
+        var sections = navLinks
+          .map(function (link) {
+            var id = link.getAttribute("href").slice(1);
+            return document.getElementById(id);
+          })
+          .filter(Boolean);
+
+        var setActive = function (id) {
+          navLinks.forEach(function (link) {
+            var isActive = link.getAttribute("href") === "#" + id;
+            link.classList.toggle("target-current", isActive);
+            link.setAttribute("aria-current", isActive ? "true" : "false");
+          });
+        };
+
+        var observer = new IntersectionObserver(
+          function (entries) {
+            entries.forEach(function (entry) {
+              if (entry.isIntersecting) {
+                setActive(entry.target.id);
+              }
+            });
+          },
+          { rootMargin: "-25% 0px -65% 0px", threshold: 0 }
+        );
+
+        sections.forEach(function (sec) {
+          observer.observe(sec);
+        });
+      }
+    })();
   </script>
 </body>
 </html>
