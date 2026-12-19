@@ -231,9 +231,6 @@
             <button onclick="openConnectModal()" class="min-h-[44px] px-4 py-2.5 rounded-xl text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition shadow-lg shadow-sky-500/20 flex items-center justify-center gap-2">
               <span>⚡</span> Conectar Adaptador
             </button>
-            <button onclick="connectMode('demo')" id="btnHeroDemo" class="min-h-[44px] px-4 py-2.5 rounded-xl text-sm font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 transition flex items-center justify-center gap-2">
-              <span>🎮</span> Modo Demo
-            </button>
           </div>
         </div>
       </div>
@@ -297,7 +294,7 @@
         </div>
         <div id="dtcContainer" class="mt-4">
           <div class="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-4 text-center">
-            Conecta un adaptador OBD-II arriba o activa el Modo Demo para leer códigos de falla y Freeze Frame.
+            Conecta un adaptador OBD-II arriba para leer códigos de falla y Freeze Frame.
           </div>
         </div>
       </div>
@@ -369,7 +366,7 @@
               <tbody id="intakeLevelsTableBody" class="divide-y divide-slate-800/60"></tbody>
             </table>
           </div>
-          <div id="intakeLevelsGrid" class="hidden grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3"></div>
+          <div id="intakeLevelsGrid" class="hidden grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3"></div>
         </div>
       </div>
 
@@ -545,71 +542,6 @@
         </div>
         </div>
       </div>
-
-      <!-- Sub-tab 4: App Logs Inspector -->
-      <div id="sessionsSub_applogs" class="hidden space-y-4">
-        <div class="glass-card rounded-2xl p-3.5 sm:p-5 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 class="text-base sm:text-lg font-bold text-white">📋 Logs de Ejecución (App Logs)</h2>
-            <p class="text-xs text-slate-400">Traza estructurada de JS, transporte, Python y plugins Android nativos para diagnóstico.</p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <button type="button" onclick="loadClientAppLogs()" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30">
-              🔄 Cargar Buffer Local
-            </button>
-            <button type="button" onclick="clearClientAppLogs()" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30">
-              🗑️ Limpiar Buffer
-            </button>
-          </div>
-        </div>
-
-        <div id="appLogInspectorPanel" class="glass-card rounded-2xl p-4 space-y-3">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <h3 id="appLogSourceTitle" class="text-sm font-bold text-white">Inspector de App Logs</h3>
-              <p id="appLogSourceMeta" class="text-xs text-slate-400 font-mono">Buffer local en memoria o sesión guardada.</p>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button type="button" onclick="exportAppLogsJsonl()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">⬇ Descargar App Log (.jsonl)</button>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <select id="appLogFilterLevel" aria-label="Filtrar por nivel" onchange="renderAppLogInspector()" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white">
-              <option value="all">Nivel: Todos</option>
-              <option value="error">Error</option>
-              <option value="warn">Warn</option>
-              <option value="info">Info</option>
-              <option value="debug">Debug</option>
-            </select>
-            <select id="appLogFilterLayer" aria-label="Filtrar por capa" onchange="renderAppLogInspector()" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white">
-              <option value="all">Capa: Todas</option>
-              <option value="js">JS (Frontend)</option>
-              <option value="android">Android (Nativo)</option>
-              <option value="python">Python (Bridge)</option>
-            </select>
-            <input id="appLogFilterSearch" aria-label="Filtrar por scope, evento o mensaje" type="search" oninput="renderAppLogInspector()" placeholder="Buscar scope, evento o mensaje..." class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
-          </div>
-
-          <div class="overflow-x-auto max-h-96 overflow-y-auto">
-            <table class="w-full text-left text-xs sm:text-[11px] font-mono border-collapse">
-              <thead class="sticky top-0 bg-slate-900 text-slate-300 border-b border-slate-800">
-                <tr>
-                  <th class="py-2 px-2">Hora</th>
-                  <th class="py-2 px-2">Nivel</th>
-                  <th class="py-2 px-2">Capa</th>
-                  <th class="py-2 px-2">Scope / Evento</th>
-                  <th class="py-2 px-2">Mensaje</th>
-                  <th class="py-2 px-2 text-right">Duración</th>
-                </tr>
-              </thead>
-              <tbody id="appLogTableBody" class="divide-y divide-slate-800/60">
-                <tr><td colspan="6" class="py-6 text-center text-slate-400">Sin logs cargados. Presiona "Cargar Buffer Local" o inspecciona una grabación / sesión SQLite.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
     </section>
 
     <!-- TAB 2: DIAGNÓSTICO (Sub-tabs: Módulos y Funciones | Readiness y Modo 06 | Barrido DIDs) -->
@@ -769,71 +701,6 @@
           </div>
           <div id="didSweepResults" class="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-4 text-center">
             Configura el rango hexadecimal (ej. <code class="text-slate-200">F180</code>–<code class="text-slate-200">F19F</code>) y presiona <strong>Iniciar Barrido DIDs</strong>.
-          </div>
-        </div>
-      </div>
-
-      <!-- Sub-tab 4: App Logs Inspector -->
-      <div id="sessionsSub_applogs" class="hidden space-y-4">
-        <div class="glass-card rounded-2xl p-3.5 sm:p-5 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 class="text-base sm:text-lg font-bold text-white">📋 Logs de Ejecución (App Logs)</h2>
-            <p class="text-xs text-slate-400">Traza estructurada de JS, transporte, Python y plugins Android nativos para diagnóstico.</p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <button type="button" onclick="loadClientAppLogs()" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30">
-              🔄 Cargar Buffer Local
-            </button>
-            <button type="button" onclick="clearClientAppLogs()" class="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30">
-              🗑️ Limpiar Buffer
-            </button>
-          </div>
-        </div>
-
-        <div id="appLogInspectorPanel" class="glass-card rounded-2xl p-4 space-y-3">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <h3 id="appLogSourceTitle" class="text-sm font-bold text-white">Inspector de App Logs</h3>
-              <p id="appLogSourceMeta" class="text-xs text-slate-400 font-mono">Buffer local en memoria o sesión guardada.</p>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button type="button" onclick="exportAppLogsJsonl()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">⬇ Descargar App Log (.jsonl)</button>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <select id="appLogFilterLevel" aria-label="Filtrar por nivel" onchange="renderAppLogInspector()" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white">
-              <option value="all">Nivel: Todos</option>
-              <option value="error">Error</option>
-              <option value="warn">Warn</option>
-              <option value="info">Info</option>
-              <option value="debug">Debug</option>
-            </select>
-            <select id="appLogFilterLayer" aria-label="Filtrar por capa" onchange="renderAppLogInspector()" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white">
-              <option value="all">Capa: Todas</option>
-              <option value="js">JS (Frontend)</option>
-              <option value="android">Android (Nativo)</option>
-              <option value="python">Python (Bridge)</option>
-            </select>
-            <input id="appLogFilterSearch" aria-label="Filtrar por scope, evento o mensaje" type="search" oninput="renderAppLogInspector()" placeholder="Buscar scope, evento o mensaje..." class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
-          </div>
-
-          <div class="overflow-x-auto max-h-96 overflow-y-auto">
-            <table class="w-full text-left text-xs sm:text-[11px] font-mono border-collapse">
-              <thead class="sticky top-0 bg-slate-900 text-slate-300 border-b border-slate-800">
-                <tr>
-                  <th class="py-2 px-2">Hora</th>
-                  <th class="py-2 px-2">Nivel</th>
-                  <th class="py-2 px-2">Capa</th>
-                  <th class="py-2 px-2">Scope / Evento</th>
-                  <th class="py-2 px-2">Mensaje</th>
-                  <th class="py-2 px-2 text-right">Duración</th>
-                </tr>
-              </thead>
-              <tbody id="appLogTableBody" class="divide-y divide-slate-800/60">
-                <tr><td colspan="6" class="py-6 text-center text-slate-400">Sin logs cargados. Presiona "Cargar Buffer Local" o inspecciona una grabación / sesión SQLite.</td></tr>
-              </tbody>
-            </table>
           </div>
         </div>
       </div>

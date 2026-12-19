@@ -120,6 +120,14 @@ html.theme-light .glass-card {
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
 }
 
+html.theme-light [class*="from-slate-900"] {
+  background-image: linear-gradient(135deg, #ffffff 0%, #f0f9ff 100%) !important;
+}
+
+html.theme-light .hero-accent-text {
+  background-image: linear-gradient(to right, #0284c7, #0891b2, #059669) !important;
+}
+
 html.theme-light header,
 html.theme-light #mobileBottomNav {
   background-color: rgba(255, 255, 255, 0.96) !important;

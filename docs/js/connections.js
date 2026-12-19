@@ -772,7 +772,7 @@ async function scanNativeBluetoothDevices() {
 }
 
 async function connectMode(mode, savedConn = null) {
-  const connBtnIds = ["btnConnBle", "btnConnSerial", "btnConnWifi", "btnDemo", "btnHeroDemo"];
+  const connBtnIds = ["btnConnBle", "btnConnSerial", "btnConnWifi", "btnDemo"];
   const savedBtnStates = connBtnIds.map((id) => {
     const btn = document.getElementById(id);
     return btn ? { btn, html: btn.innerHTML, disabled: btn.disabled } : null;
@@ -782,7 +782,7 @@ async function connectMode(mode, savedConn = null) {
   savedBtnStates.forEach(({ btn }) => {
     btn.disabled = true;
     btn.setAttribute("aria-busy", "true");
-    if (btn.id === activeBtnIdMap[mode] || (mode === "demo" && btn.id === "btnHeroDemo")) {
+    if (btn.id === activeBtnIdMap[mode]) {
       btn.innerHTML = `<span class="inline-block animate-spin">⏳</span> <span>Conectando (${escapeHtml(mode.toUpperCase())})...</span>`;
     }
   });

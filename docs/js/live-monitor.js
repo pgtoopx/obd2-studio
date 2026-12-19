@@ -352,13 +352,13 @@ function renderPostAssemblySkeleton() {
     thermalGrid.innerHTML = THERMAL_MINI_IDS.map((id) => {
       const s = getSignalMeta(id);
       return `
-        <div id="pa_card_${id}" class="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+        <div id="pa_card_${id}" class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 min-w-0">
           <div class="text-[11px] text-slate-300 truncate" title="${escapeHtml(s.name)}">${escapeHtml(s.short)}</div>
-          <div class="mt-1 flex items-baseline gap-1">
-            <span id="pa_val_${id}" class="text-xl font-black font-mono text-white">--</span>
-            <span class="text-xs text-slate-400">${escapeHtml(s.unit)}</span>
+          <div class="mt-1 flex items-baseline gap-1 min-w-0">
+            <span id="pa_val_${id}" class="text-xl font-black font-mono tabular-nums text-white">--</span>
+            <span class="text-xs text-slate-400 shrink-0">${escapeHtml(s.unit)}</span>
           </div>
-          <div id="mm_${id}" class="text-[11px] font-mono text-slate-400 mt-0.5">-- / --</div>
+          <div id="mm_${id}" class="text-[11px] font-mono text-slate-400 mt-0.5 truncate">-- / --</div>
         </div>`;
     }).join("");
   }
@@ -402,17 +402,21 @@ function renderPostAssemblySkeleton() {
     intakeGrid.innerHTML = filteredIds.length
       ? filteredIds.map((id) => {
         const s = getSignalMeta(id);
+        const mod = s.module_code || "ECM";
         return `
-          <div id="pa_card_${id}" class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 transition-colors">
-            <div class="flex justify-between items-center gap-1">
+          <div id="pa_card_${id}" class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 min-w-0 flex flex-col justify-between transition-colors">
+            <div class="flex justify-between items-center gap-1.5 min-w-0">
               <span class="text-[11px] text-slate-300 font-medium truncate" title="${escapeHtml(s.description || s.name)}">${escapeHtml(s.short)}</span>
-              <span class="text-[11px] font-mono text-slate-400">${escapeHtml(s.pid)}</span>
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-slate-800 text-slate-300 shrink-0">${escapeHtml(mod)}</span>
             </div>
-            <div class="mt-1 flex items-baseline gap-1">
-              <span id="pa_val_${id}" class="text-xl font-black font-mono text-white">--</span>
-              <span class="text-xs text-slate-400">${escapeHtml(s.unit)}</span>
+            <div class="mt-1.5 flex items-baseline gap-1 min-w-0">
+              <span id="pa_val_${id}" class="text-xl font-black font-mono tabular-nums text-white">--</span>
+              <span class="text-xs text-slate-400 shrink-0">${escapeHtml(s.unit)}</span>
             </div>
-            <div id="mm_${id}" class="text-[11px] font-mono text-slate-400 mt-0.5">Mín -- / Máx --</div>
+            <div class="mt-1 flex items-center justify-between gap-1.5 text-[10px] font-mono text-slate-400 min-w-0">
+              <span id="mm_${id}" class="truncate">Mín -- / Máx --</span>
+              <span class="shrink-0 text-slate-500">${escapeHtml(s.pid)}</span>
+            </div>
           </div>`;
       }).join("")
       : `<div class="col-span-full text-center text-xs text-slate-400 p-4 bg-slate-950/60 border border-slate-800 rounded-xl">Ningún sensor coincide con el filtro actual.</div>`;
