@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
   <meta name="theme-color" content="#090d16" id="metaThemeColor" />
   <meta name="description" content="OBD2 Studio: herramienta open source para diagnóstico vehicular, telemetría en vivo, descubrimiento UDS multi-módulo, análisis de bus CAN y replay offline directo desde el navegador." />
   <title>OBD2 Studio — Diagnóstico Vehicular Open Source</title>
@@ -20,6 +20,19 @@
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <link rel="stylesheet" href="./css/app.css" />
   <style>
+    html {
+      scroll-behavior: smooth;
+      scroll-padding-top: calc(4.75rem + env(safe-area-inset-top, 0px));
+    }
+    h1, h2, h3 {
+      text-wrap: balance;
+    }
+    p, li {
+      text-wrap: pretty;
+    }
+    .landing-header {
+      padding-top: env(safe-area-inset-top, 0px);
+    }
     .hero-grid {
       background-image:
         radial-gradient(circle at 20% 15%, rgba(56, 189, 248, 0.14), transparent 45%),
@@ -35,25 +48,103 @@
         linear-gradient(to right, rgba(148, 163, 184, 0.18) 1px, transparent 1px),
         linear-gradient(to bottom, rgba(148, 163, 184, 0.18) 1px, transparent 1px);
     }
+
+    /* Mobile navigation popover */
+    #btnMobileMenu {
+      anchor-name: --mobile-menu-btn;
+    }
+    #mobileMenu {
+      position: fixed;
+      inset: auto;
+      inset-block-start: calc(4.25rem + env(safe-area-inset-top, 0px));
+      inset-block-start: anchor(--mobile-menu-btn bottom);
+      inset-inline-end: max(1rem, env(safe-area-inset-right, 0px));
+      inline-size: min(88dvw, 21rem);
+      max-inline-size: calc(100dvw - 2rem);
+      max-block-size: calc(100dvh - 6rem);
+      margin-block-start: 0.5rem;
+      overflow-y: auto;
+    }
+    #mobileMenu::backdrop {
+      background: rgba(2, 6, 23, 0.55);
+      backdrop-filter: blur(2px);
+    }
+    @supports not selector(:popover-open) {
+      #mobileMenu:not([data-open="true"]) {
+        display: none;
+      }
+      #mobileMenu[data-open="true"] {
+        display: block;
+      }
+    }
+
+    /* Touch targets on coarse pointers */
+    @media (pointer: coarse) {
+      header a,
+      header button,
+      #mobileMenu a,
+      footer a {
+        min-block-size: 44px;
+      }
+    }
+
+    /* Responsive stacked cards for connectivity table on mobile */
+    @media (max-width: 767px) {
+      .connectivity-table thead {
+        display: none;
+      }
+      .connectivity-table,
+      .connectivity-table tbody,
+      .connectivity-table tr,
+      .connectivity-table td {
+        display: block;
+        width: 100%;
+      }
+      .connectivity-table tr {
+        padding: 0.875rem 1rem;
+      }
+      .connectivity-table td {
+        padding: 0.35rem 0;
+        border: 0;
+      }
+      .connectivity-table td:first-child {
+        padding-top: 0;
+        padding-bottom: 0.5rem;
+        font-size: 0.9375rem;
+      }
+      .connectivity-table td[data-label]:not(:first-child)::before {
+        content: attr(data-label);
+        display: block;
+        font-size: 0.6875rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #94a3b8;
+        margin-bottom: 0.2rem;
+      }
+      html.theme-light .connectivity-table td[data-label]:not(:first-child)::before {
+        color: #64748b;
+      }
+    }
   </style>
 </head>
 <body class="min-h-screen antialiased selection:bg-sky-500/30 selection:text-sky-200">
 
   <!-- NAVBAR -->
-  <header class="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+  <header class="landing-header sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
       <a href="./index.html" class="flex items-center gap-2.5 min-w-0">
         <img src="./icon.svg" alt="OBD2 Studio" class="w-9 h-9 rounded-xl border border-sky-500/30 shrink-0" />
         <div class="min-w-0">
           <div class="flex items-center gap-2">
-            <span class="font-extrabold tracking-tight text-white text-base sm:text-lg truncate">OBD2 Studio</span>
+            <span class="font-extrabold tracking-tight text-white text-sm sm:text-lg truncate">OBD2 Studio</span>
             <span class="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Open Source</span>
           </div>
           <p class="hidden md:block text-[11px] font-mono text-slate-400">SAE J1979 • ISO-TP • UDS (ISO 14229)</p>
         </div>
       </a>
 
-      <nav class="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-300">
+      <nav class="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-300" aria-label="Navegación principal">
         <a href="#historia" class="hover:text-sky-300 transition">Historia</a>
         <a href="#capacidades" class="hover:text-sky-300 transition">Capacidades</a>
         <a href="#conectividad" class="hover:text-sky-300 transition">Conectividad</a>
@@ -61,49 +152,85 @@
         <a href="./guide.html" class="hover:text-emerald-300 transition">Documentación</a>
       </nav>
 
-      <div class="flex items-center gap-2">
-        <button type="button" onclick="toggleLandingTheme()" id="btnLandingTheme" class="w-9 h-9 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-sky-300 flex items-center justify-center transition" title="Cambiar tema claro / oscuro" aria-label="Alternar tema">
-          <span id="landingThemeIcon">☀️</span>
+      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <button type="button" onclick="toggleLandingTheme()" id="btnLandingTheme" class="w-10 h-10 sm:w-9 sm:h-9 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-sky-300 flex items-center justify-center transition" title="Cambiar tema claro / oscuro" aria-label="Alternar tema">
+          <span id="landingThemeIcon" aria-hidden="true">☀️</span>
         </button>
         <a href="./guide.html" class="hidden sm:inline-flex items-center px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 transition">
           📖 Guía
         </a>
-        <a href="./app.html" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 shadow-lg shadow-sky-500/20 transition">
-          <span>⚡</span>
+        <a href="./app.html" class="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 shadow-lg shadow-sky-500/20 transition whitespace-nowrap">
+          <span aria-hidden="true">⚡</span>
           <span>Abrir Studio</span>
         </a>
+        <button
+          type="button"
+          id="btnMobileMenu"
+          popovertarget="mobileMenu"
+          popovertargetaction="toggle"
+          aria-controls="mobileMenu"
+          aria-label="Abrir menú de navegación"
+          class="lg:hidden w-10 h-10 rounded-xl bg-slate-900 border border-slate-800 text-slate-200 hover:text-sky-300 flex items-center justify-center transition"
+        >
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="6" x2="20" y2="6"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="18" x2="20" y2="18"></line>
+          </svg>
+        </button>
       </div>
     </div>
+
+    <!-- MOBILE POPOVER MENU -->
+    <nav id="mobileMenu" popover="auto" aria-label="Menú móvil" class="rounded-2xl bg-slate-900/95 border border-slate-700/80 shadow-2xl p-3 text-slate-200 backdrop-blur-md">
+      <div class="px-2.5 pb-2 mb-2 border-b border-slate-800 flex items-center justify-between">
+        <span class="text-xs font-mono uppercase tracking-wider text-slate-400">Navegación</span>
+        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Open Source</span>
+      </div>
+      <ul class="space-y-1 text-sm font-medium">
+        <li><a href="#historia" onclick="closeMobileMenu()" class="flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-slate-800/80 transition"><span>Historia</span><span class="text-slate-500">→</span></a></li>
+        <li><a href="#capacidades" onclick="closeMobileMenu()" class="flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-slate-800/80 transition"><span>Capacidades</span><span class="text-slate-500">→</span></a></li>
+        <li><a href="#conectividad" onclick="closeMobileMenu()" class="flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-slate-800/80 transition"><span>Conectividad</span><span class="text-slate-500">→</span></a></li>
+        <li><a href="#arquitectura" onclick="closeMobileMenu()" class="flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-slate-800/80 transition"><span>Arquitectura</span><span class="text-slate-500">→</span></a></li>
+        <li><a href="./guide.html" class="flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-slate-800/80 text-emerald-300 transition"><span>📖 Documentación</span><span class="text-slate-500">→</span></a></li>
+      </ul>
+      <div class="mt-3 pt-3 border-t border-slate-800 grid grid-cols-1 gap-2">
+        <a href="./app.html" class="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition">
+          <span>⚡</span>
+          <span>Abrir OBD2 Studio</span>
+        </a>
+      </div>
+    </nav>
   </header>
 
   <!-- HERO -->
   <section class="hero-grid border-b border-slate-800/80">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-14 sm:py-20 lg:py-24 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-      <div class="lg:col-span-7 space-y-6">
-        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900/90 border border-sky-500/30 text-xs font-mono text-sky-300">
-          <span class="w-2 h-2 rounded-full bg-emerald-400 pulse-dot"></span>
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-10 sm:py-16 lg:py-24 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+      <div class="lg:col-span-7 space-y-5 sm:space-y-6">
+        <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-2xl sm:rounded-full bg-slate-900/90 border border-sky-500/30 text-[11px] sm:text-xs font-mono text-sky-300 leading-snug">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 pulse-dot shrink-0"></span>
           <span>PWA Sin Instalación • Web BLE • Web Serial • Android APK • Self-Hosted</span>
         </div>
 
-        <h1 class="text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight text-white leading-[1.08]">
+        <h1 class="text-[1.875rem] leading-[1.12] sm:text-5xl lg:text-6xl font-extrabold tracking-tight text-white sm:leading-[1.08]">
           Entiende tu vehículo por completo,
           <span class="bg-gradient-to-r from-sky-400 via-cyan-300 to-emerald-400 bg-clip-text text-transparent">sin cajas negras.</span>
         </h1>
 
-        <p class="text-base sm:text-lg text-slate-300 leading-relaxed max-w-2xl">
+        <p class="text-sm sm:text-lg text-slate-300 leading-relaxed max-w-2xl">
           <strong class="text-white">OBD2 Studio</strong> es una plataforma open source diseñada para simplificar el diagnóstico automotriz y llevarlo del taller al análisis profundo: telemetría en tiempo real, lectura de fallas DTC, descubrimiento de ECUs UDS, decodificación CAN/DBC y reproducción offline de sesiones grabadas.
         </p>
 
-        <div class="flex flex-wrap items-center gap-3 pt-1">
-          <a href="./app.html" class="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl text-sm sm:text-base font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 shadow-xl shadow-sky-500/25 transition">
+        <div class="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3 pt-1">
+          <a href="./app.html" class="inline-flex items-center justify-center gap-2 px-6 py-3.5 min-h-[44px] rounded-2xl text-sm sm:text-base font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 shadow-xl shadow-sky-500/25 transition">
             <span>🚀</span>
             <span>Abrir OBD2 Studio</span>
           </a>
-          <a href="./guide.html" class="inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl text-sm sm:text-base font-semibold bg-slate-900 hover:bg-slate-800 text-slate-100 border border-slate-700 transition">
+          <a href="./guide.html" class="inline-flex items-center justify-center gap-2 px-5 py-3.5 min-h-[44px] rounded-2xl text-sm sm:text-base font-semibold bg-slate-900 hover:bg-slate-800 text-slate-100 border border-slate-700 transition">
             <span>📘</span>
             <span>Ver Documentación</span>
           </a>
-          <a href="https://github.com/pgtoopx/obd2-studio" target="_blank" rel="noopener noreferrer" class="inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl text-sm sm:text-base font-semibold bg-slate-950/80 hover:bg-slate-900 text-slate-300 border border-slate-800 transition">
+          <a href="https://github.com/pgtoopx/obd2-studio" target="_blank" rel="noopener noreferrer" class="inline-flex items-center justify-center gap-2 px-5 py-3.5 min-h-[44px] rounded-2xl text-sm sm:text-base font-semibold bg-slate-950/80 hover:bg-slate-900 text-slate-300 border border-slate-800 transition">
             <span>💻</span>
             <span>Código en GitHub</span>
           </a>
@@ -132,50 +259,50 @@
       <!-- VISUAL DIAGNOSTIC CONSOLE PREVIEW -->
       <div class="lg:col-span-5">
         <div class="rounded-3xl bg-slate-900/90 border border-slate-700/80 shadow-2xl overflow-hidden">
-          <div class="px-4 py-3 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              <span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
-              <span class="text-xs font-mono font-bold text-slate-200">CAN 500 kbps • Sesión en vivo</span>
+          <div class="px-4 py-3 bg-slate-950/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0"></span>
+              <span class="text-xs font-mono font-bold text-slate-200 truncate">CAN 500 kbps • Sesión en vivo</span>
             </div>
-            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/15 text-sky-300 border border-sky-500/30">ISO 15765-4</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/15 text-sky-300 border border-sky-500/30 shrink-0">ISO 15765-4</span>
           </div>
 
-          <div class="p-4 sm:p-5 space-y-4">
-            <div class="grid grid-cols-3 gap-2.5">
-              <div class="p-3 rounded-2xl bg-slate-950/80 border border-slate-800">
-                <div class="text-[10px] uppercase tracking-wider text-slate-400">Refrigerante</div>
-                <div class="text-xl font-extrabold font-mono text-emerald-400 mt-1">88 °C</div>
+          <div class="p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
+            <div class="grid grid-cols-1 min-[380px]:grid-cols-3 gap-2.5">
+              <div class="p-3 rounded-2xl bg-slate-950/80 border border-slate-800 min-w-0">
+                <div class="text-[10px] uppercase tracking-wider text-slate-400 truncate">Refrigerante</div>
+                <div class="text-lg sm:text-xl font-extrabold font-mono text-emerald-400 mt-1">88 °C</div>
                 <div class="text-[10px] font-mono text-slate-500">PID 0105</div>
               </div>
-              <div class="p-3 rounded-2xl bg-slate-950/80 border border-slate-800">
-                <div class="text-[10px] uppercase tracking-wider text-slate-400">Turbo MAP</div>
-                <div class="text-xl font-extrabold font-mono text-sky-400 mt-1">184 kPa</div>
+              <div class="p-3 rounded-2xl bg-slate-950/80 border border-slate-800 min-w-0">
+                <div class="text-[10px] uppercase tracking-wider text-slate-400 truncate">Turbo MAP</div>
+                <div class="text-lg sm:text-xl font-extrabold font-mono text-sky-400 mt-1">184 kPa</div>
                 <div class="text-[10px] font-mono text-slate-500">PID 010B</div>
               </div>
-              <div class="p-3 rounded-2xl bg-slate-950/80 border border-slate-800">
-                <div class="text-[10px] uppercase tracking-wider text-slate-400">Batería</div>
-                <div class="text-xl font-extrabold font-mono text-amber-300 mt-1">14.2 V</div>
+              <div class="p-3 rounded-2xl bg-slate-950/80 border border-slate-800 min-w-0">
+                <div class="text-[10px] uppercase tracking-wider text-slate-400 truncate">Batería</div>
+                <div class="text-lg sm:text-xl font-extrabold font-mono text-amber-300 mt-1">14.2 V</div>
                 <div class="text-[10px] font-mono text-slate-500">ATRV</div>
               </div>
             </div>
 
             <div class="p-3.5 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-2">
-              <div class="flex items-center justify-between text-[11px]">
+              <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <span class="font-bold text-slate-200">Módulos UDS descubiertos</span>
                 <span class="font-mono text-emerald-400">3 ECUs activas</span>
               </div>
-              <div class="grid grid-cols-3 gap-2 text-[11px] font-mono">
-                <div class="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-sky-300">ECM 7E0/7E8</div>
-                <div class="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-indigo-300">TCM 7E1/7E9</div>
-                <div class="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-emerald-300">ABS 7D0/7D8</div>
+              <div class="grid grid-cols-1 min-[400px]:grid-cols-3 gap-2 text-[11px] font-mono">
+                <div class="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-sky-300 text-center min-w-0 truncate">ECM 7E0/7E8</div>
+                <div class="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-indigo-300 text-center min-w-0 truncate">TCM 7E1/7E9</div>
+                <div class="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-emerald-300 text-center min-w-0 truncate">ABS 7D0/7D8</div>
               </div>
             </div>
 
-            <div class="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 font-mono text-[11px] space-y-1 text-slate-300">
+            <div class="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 font-mono text-[10px] sm:text-[11px] space-y-1 text-slate-300 overflow-x-auto">
               <div class="text-slate-500">// Tramas ISO-TP re-ensambladas por rx_id</div>
-              <div><span class="text-sky-400">7E8</span> 10 14 49 02 01 4B 50 41 <span class="text-emerald-400">→ VIN OK</span></div>
-              <div><span class="text-amber-400">7E9</span> 03 7F 22 31 <span class="text-slate-400">→ NRC requestOutOfRange</span></div>
-              <div><span class="text-emerald-400">7E8</span> 04 62 F1 90 ... <span class="text-sky-300">→ DID F190</span></div>
+              <div class="whitespace-nowrap"><span class="text-sky-400">7E8</span> 10 14 49 02 01 4B 50 41 <span class="text-emerald-400">→ VIN OK</span></div>
+              <div class="whitespace-nowrap"><span class="text-amber-400">7E9</span> 03 7F 22 31 <span class="text-slate-400">→ NRC requestOutOfRange</span></div>
+              <div class="whitespace-nowrap"><span class="text-emerald-400">7E8</span> 04 62 F1 90 ... <span class="text-sky-300">→ DID F190</span></div>
             </div>
           </div>
         </div>
@@ -184,7 +311,7 @@
   </section>
 
   <!-- LA HISTORIA -->
-  <section id="historia" class="max-w-7xl mx-auto px-4 sm:px-6 py-16 sm:py-20">
+  <section id="historia" class="max-w-7xl mx-auto px-4 sm:px-6 py-12 sm:py-16 lg:py-20">
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
       <div class="lg:col-span-5 space-y-4">
         <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
@@ -236,7 +363,7 @@
 
   <!-- CAPACIDADES -->
   <section id="capacidades" class="border-y border-slate-800/80 bg-slate-950/60">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-16 sm:py-20 space-y-10">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-12 sm:py-16 lg:py-20 space-y-8 sm:space-y-10">
       <div class="max-w-2xl space-y-2">
         <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-sky-500/15 text-sky-300 border border-sky-500/30">
           Capacidades Completas
@@ -302,7 +429,7 @@
   </section>
 
   <!-- CONECTIVIDAD -->
-  <section id="conectividad" class="max-w-7xl mx-auto px-4 sm:px-6 py-16 sm:py-20 space-y-8">
+  <section id="conectividad" class="max-w-7xl mx-auto px-4 sm:px-6 py-12 sm:py-16 lg:py-20 space-y-6 sm:space-y-8">
     <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
       <div class="space-y-2 max-w-2xl">
         <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
@@ -312,13 +439,13 @@
           Conéctate con el adaptador que ya tienes
         </h2>
       </div>
-      <a href="./guide.html#conexion" class="text-sm font-semibold text-sky-400 hover:text-sky-300 transition">
+      <a href="./guide.html#conexion" class="inline-flex items-center text-sm font-semibold text-sky-400 hover:text-sky-300 transition">
         Ver guía de conexión paso a paso →
       </a>
     </div>
 
     <div class="overflow-x-auto rounded-2xl border border-slate-800 bg-slate-900/60">
-      <table class="w-full text-left text-xs sm:text-sm">
+      <table class="connectivity-table w-full text-left text-xs sm:text-sm">
         <thead class="bg-slate-950/90 text-slate-300 border-b border-slate-800">
           <tr>
             <th class="px-4 py-3 font-bold">Transporte</th>
@@ -329,28 +456,28 @@
         </thead>
         <tbody class="divide-y divide-slate-800/80 text-slate-300">
           <tr>
-            <td class="px-4 py-3.5 font-bold text-white">Bluetooth BLE (4.0 / 5.0)</td>
-            <td class="px-4 py-3.5"><span class="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-300">Sí (Web Bluetooth)</span></td>
-            <td class="px-4 py-3.5">Android, Windows, Linux, macOS (Chrome/Edge)</td>
-            <td class="px-4 py-3.5 text-slate-400">Cero instalación. Soporta Vgate iCar Pro, Veepeak BLE+, OBDLink CX y UUIDs custom.</td>
+            <td data-label="Transporte" class="px-4 py-3.5 font-bold text-white">Bluetooth BLE (4.0 / 5.0)</td>
+            <td data-label="Navegador directo" class="px-4 py-3.5"><span class="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-300">Sí (Web Bluetooth)</span></td>
+            <td data-label="Plataformas" class="px-4 py-3.5">Android, Windows, Linux, macOS (Chrome/Edge)</td>
+            <td data-label="Cómo funciona" class="px-4 py-3.5 text-slate-400">Cero instalación. Soporta Vgate iCar Pro, Veepeak BLE+, OBDLink CX y UUIDs custom.</td>
           </tr>
           <tr>
-            <td class="px-4 py-3.5 font-bold text-white">USB / Serial / BT Classic</td>
-            <td class="px-4 py-3.5"><span class="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-300">Sí (Web Serial)</span></td>
-            <td class="px-4 py-3.5">Windows, Linux, macOS (Chrome/Edge Desktop)</td>
-            <td class="px-4 py-3.5 text-slate-400">Compatible con interfaces USB FTDI/CH340/CP2102, STN/OBDLink y puertos COM/ttyUSB.</td>
+            <td data-label="Transporte" class="px-4 py-3.5 font-bold text-white">USB / Serial / BT Classic</td>
+            <td data-label="Navegador directo" class="px-4 py-3.5"><span class="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-300">Sí (Web Serial)</span></td>
+            <td data-label="Plataformas" class="px-4 py-3.5">Windows, Linux, macOS (Chrome/Edge Desktop)</td>
+            <td data-label="Cómo funciona" class="px-4 py-3.5 text-slate-400">Compatible con interfaces USB FTDI/CH340/CP2102, STN/OBDLink y puertos COM/ttyUSB.</td>
           </tr>
           <tr>
-            <td class="px-4 py-3.5 font-bold text-white">Wi-Fi ELM327 (<code>192.168.0.10:35000</code>)</td>
-            <td class="px-4 py-3.5"><span class="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-500/15 text-amber-300">Bridge o APK</span></td>
-            <td class="px-4 py-3.5">Desktop (<code>server.py</code>) y Android (<code>APK</code>)</td>
-            <td class="px-4 py-3.5 text-slate-400">Los navegadores no abren TCP raw; usa la APK Android nativa o el puente Python local.</td>
+            <td data-label="Transporte" class="px-4 py-3.5 font-bold text-white">Wi-Fi ELM327 (<code>192.168.0.10:35000</code>)</td>
+            <td data-label="Navegador directo" class="px-4 py-3.5"><span class="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-500/15 text-amber-300">Bridge o APK</span></td>
+            <td data-label="Plataformas" class="px-4 py-3.5">Desktop (<code>server.py</code>) y Android (<code>APK</code>)</td>
+            <td data-label="Cómo funciona" class="px-4 py-3.5 text-slate-400">Los navegadores no abren TCP raw; usa la APK Android nativa o el puente Python local.</td>
           </tr>
           <tr>
-            <td class="px-4 py-3.5 font-bold text-white">Demo &amp; Replay Offline</td>
-            <td class="px-4 py-3.5"><span class="px-2 py-0.5 rounded-full text-xs font-bold bg-sky-500/15 text-sky-300">Sí (100% Cliente)</span></td>
-            <td class="px-4 py-3.5">Todos los navegadores modernos y APK</td>
-            <td class="px-4 py-3.5 text-slate-400">Prueba cada pantalla sin auto o reproduce capturas <code>.jsonl</code> / SQLite paso a paso.</td>
+            <td data-label="Transporte" class="px-4 py-3.5 font-bold text-white">Demo &amp; Replay Offline</td>
+            <td data-label="Navegador directo" class="px-4 py-3.5"><span class="px-2 py-0.5 rounded-full text-xs font-bold bg-sky-500/15 text-sky-300">Sí (100% Cliente)</span></td>
+            <td data-label="Plataformas" class="px-4 py-3.5">Todos los navegadores modernos y APK</td>
+            <td data-label="Cómo funciona" class="px-4 py-3.5 text-slate-400">Prueba cada pantalla sin auto o reproduce capturas <code>.jsonl</code> / SQLite paso a paso.</td>
           </tr>
         </tbody>
       </table>
@@ -359,7 +486,7 @@
 
   <!-- ARQUITECTURA DESACOPLADA -->
   <section id="arquitectura" class="border-t border-slate-800/80 bg-slate-950/60">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-16 sm:py-20 space-y-10">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-12 sm:py-16 lg:py-20 space-y-8 sm:space-y-10">
       <div class="max-w-2xl space-y-2">
         <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
           Arquitectura Desacoplada
@@ -406,14 +533,14 @@
             Abre la app en tu navegador, revisa la documentación paso a paso o descarga la APK Android para adaptadores Wi-Fi.
           </p>
         </div>
-        <div class="flex flex-wrap items-center gap-3 shrink-0">
-          <a href="./app.html" class="px-5 py-3 rounded-xl text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 shadow-lg shadow-sky-500/20 transition">
+        <div class="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3 shrink-0">
+          <a href="./app.html" class="inline-flex items-center justify-center px-5 py-3 min-h-[44px] rounded-xl text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 shadow-lg shadow-sky-500/20 transition">
             ⚡ Abrir OBD2 Studio
           </a>
-          <a href="./guide.html" class="px-5 py-3 rounded-xl text-sm font-semibold bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 transition">
+          <a href="./guide.html" class="inline-flex items-center justify-center px-5 py-3 min-h-[44px] rounded-xl text-sm font-semibold bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 transition">
             📖 Leer Guía
           </a>
-          <a href="https://github.com/pgtoopx/obd2-studio/releases/latest/download/obd2-studio-debug.apk" class="px-4 py-3 rounded-xl text-sm font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition">
+          <a href="https://github.com/pgtoopx/obd2-studio/releases/latest/download/obd2-studio-debug.apk" class="inline-flex items-center justify-center px-4 py-3 min-h-[44px] rounded-xl text-sm font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition">
             📲 Descargar APK
           </a>
         </div>
@@ -423,18 +550,18 @@
 
   <!-- FOOTER -->
   <footer class="border-t border-slate-800/80 bg-slate-950">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
-      <div class="flex items-center gap-2">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-8 pb-[max(2rem,env(safe-area-inset-bottom,0px))] flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400 text-center sm:text-left">
+      <div class="flex flex-wrap items-center justify-center sm:justify-start gap-2">
         <img src="./icon.svg" alt="" class="w-5 h-5 rounded" />
         <span class="font-semibold text-slate-200">OBD2 Studio</span>
-        <span>•</span>
+        <span aria-hidden="true">•</span>
         <span>Proyecto Open Source de Diagnóstico Vehicular</span>
       </div>
-      <div class="flex flex-wrap items-center gap-4">
-        <a href="./app.html" class="hover:text-sky-300 transition">App</a>
-        <a href="./guide.html" class="hover:text-sky-300 transition">Documentación</a>
-        <a href="https://github.com/pgtoopx/obd2-studio" target="_blank" rel="noopener noreferrer" class="hover:text-sky-300 transition">GitHub</a>
-        <a href="https://github.com/pgtoopx/obd2-studio/blob/main/API_USAGE.md" target="_blank" rel="noopener noreferrer" class="hover:text-sky-300 transition">API &amp; MCP</a>
+      <div class="flex flex-wrap items-center justify-center gap-4">
+        <a href="./app.html" class="inline-flex items-center py-1 hover:text-sky-300 transition">App</a>
+        <a href="./guide.html" class="inline-flex items-center py-1 hover:text-sky-300 transition">Documentación</a>
+        <a href="https://github.com/pgtoopx/obd2-studio" target="_blank" rel="noopener noreferrer" class="inline-flex items-center py-1 hover:text-sky-300 transition">GitHub</a>
+        <a href="https://github.com/pgtoopx/obd2-studio/blob/main/API_USAGE.md" target="_blank" rel="noopener noreferrer" class="inline-flex items-center py-1 hover:text-sky-300 transition">API &amp; MCP</a>
       </div>
     </div>
   </footer>
@@ -454,6 +581,26 @@
       } catch (_) {}
       syncLandingThemeIcon();
     }
+    function closeMobileMenu() {
+      var menu = document.getElementById("mobileMenu");
+      if (!menu) return;
+      if (typeof menu.hidePopover === "function") {
+        try { menu.hidePopover(); } catch (_) {}
+      } else {
+        menu.removeAttribute("data-open");
+      }
+    }
+    (function setupMobileMenuFallback() {
+      if (Object.hasOwn(HTMLElement.prototype, "popover")) return;
+      var btn = document.getElementById("btnMobileMenu");
+      var menu = document.getElementById("mobileMenu");
+      if (!btn || !menu) return;
+      btn.addEventListener("click", function () {
+        var open = menu.getAttribute("data-open") === "true";
+        if (open) menu.removeAttribute("data-open");
+        else menu.setAttribute("data-open", "true");
+      });
+    })();
     syncLandingThemeIcon();
   </script>
 </body>
