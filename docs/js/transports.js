@@ -28,9 +28,10 @@
     } catch (_) {}
   }
 
-  // UUIDs conocidos de adaptadores ELM327 BLE (Vgate iCar Pro BLE, Veepeak, OBDLink CX, HM-10, Nordic)
+  // UUIDs conocidos de adaptadores ELM327 BLE (Vgate iCar Pro BLE, WiCAN-OBD, Veepeak, OBDLink CX, HM-10, Nordic)
   const BLE_PROFILES = [
     { service: "0000fff0-0000-1000-8000-00805f9b34fb", notify: "0000fff1-0000-1000-8000-00805f9b34fb", write: "0000fff2-0000-1000-8000-00805f9b34fb" },
+    { service: "0000fee0-0000-1000-8000-00805f9b34fb", notify: "0000fee1-0000-1000-8000-00805f9b34fb", write: "0000fee3-0000-1000-8000-00805f9b34fb" },
     { service: "0000ffe0-0000-1000-8000-00805f9b34fb", notify: "0000ffe1-0000-1000-8000-00805f9b34fb", write: "0000ffe1-0000-1000-8000-00805f9b34fb" },
     { service: "e7810a71-73ae-499d-8c15-faa9aef0c3f2", notify: "bef8d6c9-9c21-4c9e-b632-bd58c100999f", write: "bef8d6c9-9c21-4c9e-b632-bd58c100999f" },
     { service: "6e400001-b5a3-f393-e0a9-e50e24dcca9e", notify: "6e400003-b5a3-f393-e0a9-e50e24dcca9e", write: "6e400002-b5a3-f393-e0a9-e50e24dcca9e" },

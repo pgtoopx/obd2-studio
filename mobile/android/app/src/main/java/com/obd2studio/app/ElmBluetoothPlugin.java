@@ -86,6 +86,7 @@ public class ElmBluetoothPlugin extends Plugin {
 
     private static final String[][] DEFAULT_BLE_PROFILES = new String[][]{
             {"0000fff0-0000-1000-8000-00805f9b34fb", "0000fff1-0000-1000-8000-00805f9b34fb", "0000fff2-0000-1000-8000-00805f9b34fb"},
+            {"0000fee0-0000-1000-8000-00805f9b34fb", "0000fee1-0000-1000-8000-00805f9b34fb", "0000fee3-0000-1000-8000-00805f9b34fb"},
             {"0000ffe0-0000-1000-8000-00805f9b34fb", "0000ffe1-0000-1000-8000-00805f9b34fb", "0000ffe1-0000-1000-8000-00805f9b34fb"},
             {"e7810a71-73ae-499d-8c15-faa9aef0c3f2", "bef8d6c9-9c21-4c9e-b632-bd58c100999f", "bef8d6c9-9c21-4c9e-b632-bd58c100999f"},
             {"6e400001-b5a3-f393-e0a9-e50e24dcca9e", "6e400003-b5a3-f393-e0a9-e50e24dcca9e", "6e400002-b5a3-f393-e0a9-e50e24dcca9e"},
@@ -804,14 +805,20 @@ public class ElmBluetoothPlugin extends Plugin {
 
         if (matchedNotify == null || matchedWrite == null) {
             JSArray svcList = new JSArray();
+            List<String> svcSummary = new ArrayList<>();
             for (BluetoothGattService svc : bluetoothGatt.getServices()) {
-                if (svc.getUuid() != null) svcList.put(svc.getUuid().toString());
+                if (svc.getUuid() != null) {
+                    String u = svc.getUuid().toString();
+                    svcList.put(u);
+                    svcSummary.add(u);
+                }
             }
             JSObject noMatchData = new JSObject();
             noMatchData.put("services", svcList);
             NativeTraceLogger.error("ble", "gatt_no_compatible_profile",
                     "No se encontraron características UART/ELM327 compatibles", noMatchData);
-            throw new IOException("No se encontraron características UART/ELM327 compatibles en este dispositivo BLE.");
+            String detail = svcSummary.isEmpty() ? "" : " (servicios: " + String.join(", ", svcSummary) + ")";
+            throw new IOException("No se encontraron características UART/ELM327 compatibles en este dispositivo BLE." + detail);
         }
 
         bleNotifyChar = matchedNotify;
