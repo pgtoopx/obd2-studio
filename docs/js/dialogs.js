@@ -66,9 +66,20 @@ function setupModalFocusManagement() {
         setTimeout(() => {
           if (modal.classList.contains("hidden")) return;
           const focusables = _getFocusableElements(modal);
-          const target = focusables.find((el) => el.tagName === "INPUT" || el.tagName === "SELECT") || focusables[0];
+          const skipInputFocus = modal.dataset.noAutofocusInput === "true";
+          let target = null;
+          if (skipInputFocus) {
+            target =
+              modal.querySelector('[role="tab"][aria-selected="true"]') ||
+              focusables.find((el) => el.tagName === "BUTTON") ||
+              focusables[0];
+          } else {
+            target = focusables.find((el) => el.tagName === "INPUT" || el.tagName === "SELECT") || focusables[0];
+          }
           if (target && typeof target.focus === "function") {
-            try { target.focus(); } catch (_) {}
+            try { target.focus({ preventScroll: true }); } catch (_) {
+              try { target.focus(); } catch (_) {}
+            }
           }
         }, 15);
       } else {

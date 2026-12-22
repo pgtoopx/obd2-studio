@@ -1117,113 +1117,208 @@
     </section>
   </main>
 
-  <!-- MODAL DE CONEXIÓN LIMPIO (#connectionModal) -->
-  <div id="connectionModal" class="hidden fixed inset-0 z-50 overflow-y-auto bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="connModalTitle">
+  <!-- MODAL DE CONEXIÓN OPTIMIZADO (#connectionModal) -->
+  <div id="connectionModal" data-no-autofocus-input="true" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="connModalTitle">
     <div class="fixed inset-0" onclick="closeConnectModal()" aria-hidden="true"></div>
 
-    <div class="relative w-full max-w-lg my-auto bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl flex flex-col max-h-[90vh] overflow-hidden z-10">
-      <div class="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-slate-800 bg-slate-900/95 shrink-0">
-        <div class="flex items-center gap-3">
-          <div class="w-9 h-9 rounded-xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400 text-lg font-bold">⚡</div>
-          <div>
-            <h2 id="connModalTitle" class="text-sm sm:text-base font-bold text-white leading-tight">Conectar Adaptador OBD-II</h2>
-            <p class="text-[11px] sm:text-xs text-slate-400">Elige una conexión guardada o un método de transporte</p>
+    <div id="connModalSheet" class="relative w-full max-w-xl bg-slate-900 border-t sm:border border-slate-700/80 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden z-10">
+      <!-- Handle sutil en móvil -->
+      <div class="sm:hidden flex justify-center pt-2 pb-0.5 shrink-0" aria-hidden="true">
+        <span class="w-10 h-1 rounded-full bg-slate-700"></span>
+      </div>
+
+      <!-- Cabecera compacta -->
+      <div class="flex items-center justify-between gap-2 px-4 py-2.5 sm:py-3 border-b border-slate-800 bg-slate-900/95 shrink-0">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-8 h-8 rounded-lg bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400 text-base font-bold shrink-0">⚡</div>
+          <div class="min-w-0">
+            <div class="flex items-center gap-2">
+              <h2 id="connModalTitle" class="text-sm sm:text-base font-bold text-white leading-tight truncate">Conexiones OBD-II</h2>
+              <span id="connModalStatusTag" class="hidden px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0"></span>
+            </div>
+            <p class="hidden sm:block text-[11px] text-slate-400 truncate">Elige un perfil guardado o configura un transporte</p>
           </div>
         </div>
-        <button type="button" onclick="closeConnectModal()" class="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
+        <button type="button" onclick="closeConnectModal()" class="w-10 h-10 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar">
           <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
         </button>
       </div>
 
-      <!-- 1. Conexiones Guardadas (1-clic) -->
-      <div class="px-4 py-2.5 bg-slate-950/80 border-b border-slate-800 shrink-0 space-y-2">
-        <div class="flex items-center justify-between text-[11px]">
-          <span class="font-bold text-slate-300 uppercase tracking-wider">Conexiones Guardadas</span>
-          <button onclick="loadSavedConnections()" class="text-sky-400 hover:underline font-semibold">Actualizar</button>
+      <!-- Barra de pestañas en una sola fila -->
+      <div class="px-2.5 sm:px-4 py-2 bg-slate-950/60 border-b border-slate-800 shrink-0">
+        <div id="connTabList" role="tablist" aria-label="Métodos de conexión" onkeydown="onConnTabKeydown(event)" class="grid grid-cols-5 gap-1 p-1 bg-slate-950 rounded-xl border border-slate-800">
+          <button type="button" role="tab" aria-selected="true" aria-controls="connPanel_saved" tabindex="0" onclick="switchConnTab('saved')" id="tabBtn_saved" class="min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-bold transition bg-sky-500 text-slate-950 shadow flex items-center justify-center gap-1 min-w-0">
+            <span aria-hidden="true">★</span>
+            <span class="truncate hidden sm:inline">Guardadas</span>
+            <span class="truncate sm:hidden">Lista</span>
+            <span id="savedConnTabCount" class="px-1.5 py-0.5 rounded-full text-[10px] leading-none font-mono bg-slate-950/20 text-slate-950">0</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" aria-controls="connPanel_ble" tabindex="-1" onclick="switchConnTab('ble')" id="tabBtn_ble" class="min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 flex items-center justify-center gap-1 min-w-0">
+            <span aria-hidden="true">🔵</span>
+            <span class="truncate sm:hidden">BT</span>
+            <span class="truncate hidden sm:inline">Bluetooth</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" aria-controls="connPanel_wifi" tabindex="-1" onclick="switchConnTab('wifi')" id="tabBtn_wifi" class="min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 flex items-center justify-center gap-1 min-w-0">
+            <span aria-hidden="true">📡</span>
+            <span class="truncate">Wi-Fi</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" aria-controls="connPanel_serial" tabindex="-1" onclick="switchConnTab('serial')" id="tabBtn_serial" class="min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 flex items-center justify-center gap-1 min-w-0">
+            <span aria-hidden="true">🔌</span>
+            <span class="truncate sm:hidden">USB</span>
+            <span class="truncate hidden sm:inline">USB Serial</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" aria-controls="connPanel_demo" tabindex="-1" onclick="switchConnTab('demo')" id="tabBtn_demo" class="min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 flex items-center justify-center gap-1 min-w-0">
+            <span aria-hidden="true">🎮</span>
+            <span class="truncate">Demo</span>
+          </button>
         </div>
-        <div id="savedConnectionsList" class="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto"></div>
       </div>
 
-      <!-- 2. Pestañas de transporte -->
-      <div class="p-2.5 sm:p-3 bg-slate-950/60 border-b border-slate-800 shrink-0">
-        <div class="grid grid-cols-4 gap-1 p-1 bg-slate-950 rounded-xl border border-slate-800">
-          <button type="button" onclick="switchConnTab('ble')" id="tabBtn_ble" class="min-h-[44px] sm:min-h-0 py-2 px-1 text-center rounded-lg text-xs font-bold transition bg-sky-500 text-slate-950 shadow">
-            <span class="block text-base sm:inline sm:mr-1">🔵</span><span class="truncate">Bluetooth</span>
-          </button>
-          <button type="button" onclick="switchConnTab('serial')" id="tabBtn_serial" class="min-h-[44px] sm:min-h-0 py-2 px-1 text-center rounded-lg text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60">
-            <span class="block text-base sm:inline sm:mr-1">🔌</span><span class="truncate">USB Serial</span>
-          </button>
-          <button type="button" onclick="switchConnTab('wifi')" id="tabBtn_wifi" class="min-h-[44px] sm:min-h-0 py-2 px-1 text-center rounded-lg text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60">
-            <span class="block text-base sm:inline sm:mr-1">📡</span><span class="truncate">Wi-Fi</span>
-          </button>
-          <button type="button" onclick="switchConnTab('demo')" id="tabBtn_demo" class="min-h-[44px] sm:min-h-0 py-2 px-1 text-center rounded-lg text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60">
-            <span class="block text-base sm:inline sm:mr-1">🎮</span><span class="truncate">Demo</span>
-          </button>
+      <!-- Área única de desplazamiento -->
+      <div id="connModalBody" class="px-3.5 sm:px-4 py-3 overflow-y-auto overscroll-contain flex-1 min-h-0 text-xs space-y-3">
+        <!-- PESTAÑA 0: CONEXIONES GUARDADAS (1-clic) -->
+        <div id="connPanel_saved" role="tabpanel" aria-labelledby="tabBtn_saved" class="space-y-2.5">
+          <div class="flex items-center justify-between gap-2 px-0.5">
+            <span class="text-[11px] font-bold text-slate-300 uppercase tracking-wider">Perfiles guardados</span>
+            <button type="button" onclick="loadSavedConnections()" class="min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold text-sky-400 hover:bg-slate-800 transition">
+              ↻ Actualizar
+            </button>
+          </div>
+          <div id="savedConnectionsList" class="space-y-2"></div>
         </div>
-      </div>
 
-      <div class="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1 text-xs">
         <!-- PESTAÑA 1: BLUETOOTH -->
-        <div id="connPanel_ble" class="space-y-3">
-          <div class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-1.5">
+        <div id="connPanel_ble" role="tabpanel" aria-labelledby="tabBtn_ble" class="hidden space-y-3">
+          <div class="px-3 py-2.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
             <div class="flex items-center justify-between gap-2">
-              <span id="bleTransportTitle" class="font-bold text-slate-200 text-xs sm:text-sm">Bluetooth Low Energy (BLE 4.0+)</span>
-              <span id="bleSupportPill" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Compatible</span>
+              <span id="bleTransportTitle" class="font-bold text-slate-200 text-xs">Bluetooth Low Energy (BLE 4.0+)</span>
+              <span id="bleSupportPill" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shrink-0">Compatible</span>
             </div>
-            <p id="bleTransportHelp" class="text-slate-400">Conexión inalámbrica directa con adaptadores vLinker, Veepeak, OBDLink y ELM327 BLE.</p>
+            <p id="bleTransportHelp" class="text-[11px] text-slate-400 leading-snug">Conexión directa con adaptadores vLinker, Veepeak, OBDLink y ELM327 BLE.</p>
           </div>
 
-          <div id="nativeBtPicker" class="hidden space-y-2.5 p-3 rounded-xl bg-slate-950/80 border border-slate-800">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-semibold text-slate-200">Adaptadores Bluetooth cercanos / emparejados</span>
-              <button type="button" onclick="scanNativeBluetoothDevices()" id="btnScanNativeBt" class="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 transition shrink-0">
+          <div id="nativeBtPicker" class="hidden space-y-2">
+            <div class="flex items-center justify-between gap-2 px-0.5">
+              <span class="text-[11px] font-bold text-slate-300 uppercase tracking-wider">Adaptadores detectados</span>
+              <button type="button" onclick="scanNativeBluetoothDevices()" id="btnScanNativeBt" class="min-h-[34px] px-3 py-1 rounded-lg text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 transition shrink-0">
                 🔍 Buscar
               </button>
             </div>
-            <div id="nativeBtDeviceList" class="space-y-1.5 max-h-44 overflow-y-auto text-xs">
-              <p class="text-slate-400 text-[11px]">Toca «Buscar» para listar adaptadores BLE y Bluetooth Clásico emparejados.</p>
+            <div id="nativeBtDeviceList" class="space-y-2 text-xs">
+              <div class="px-3 py-5 rounded-xl bg-slate-950/50 border border-dashed border-slate-800 text-center text-slate-400 text-[11px]">
+                Toca «Buscar» para listar adaptadores BLE y Bluetooth Clásico emparejados.
+              </div>
             </div>
           </div>
 
           <details class="rounded-xl bg-slate-950/60 border border-slate-800">
-            <summary class="cursor-pointer select-none px-3.5 py-2.5 font-semibold text-slate-300 text-xs flex items-center justify-between hover:text-white">
+            <summary class="cursor-pointer select-none px-3 py-2.5 font-semibold text-slate-300 text-xs flex items-center justify-between hover:text-white">
               <span>Opciones avanzadas BLE (UUIDs / Filtro)</span>
-              <span class="text-[11px] text-slate-400">Opcional</span>
+              <span class="text-[10px] text-slate-400">Opcional</span>
             </summary>
-            <div class="px-3.5 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-slate-800/80">
-              <input id="inpBleDeviceFilter" aria-label="Filtro de nombre de dispositivo BLE" type="text" placeholder="Filtro nombre (ej: V-LINK)" class="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-[13px] sm:text-xs text-white" />
-              <input id="inpBleServiceUuid" aria-label="Service UUID personalizado BLE" type="text" placeholder="Service UUID (opcional)" class="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-[13px] sm:text-xs text-white" />
-              <input id="inpBleNotifyUuid" aria-label="Notify Characteristic UUID BLE" type="text" placeholder="Notify Char UUID (opcional)" class="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-[13px] sm:text-xs text-white" />
-              <input id="inpBleWriteUuid" aria-label="Write Characteristic UUID BLE" type="text" placeholder="Write Char UUID (opcional)" class="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-[13px] sm:text-xs text-white" />
+            <div class="px-3 pb-3 pt-2 grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-slate-800/80">
+              <input id="inpBleDeviceFilter" aria-label="Filtro de nombre de dispositivo BLE" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Filtro nombre (ej: V-LINK)" class="min-h-[40px] px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-[13px] sm:text-xs text-white" />
+              <input id="inpBleServiceUuid" aria-label="Service UUID personalizado BLE" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Service UUID (opcional)" class="min-h-[40px] px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-[13px] sm:text-xs text-white" />
+              <input id="inpBleNotifyUuid" aria-label="Notify Characteristic UUID BLE" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Notify Char UUID (opcional)" class="min-h-[40px] px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-[13px] sm:text-xs text-white" />
+              <input id="inpBleWriteUuid" aria-label="Write Characteristic UUID BLE" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Write Char UUID (opcional)" class="min-h-[40px] px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-[13px] sm:text-xs text-white" />
             </div>
           </details>
-
-          <button onclick="connectMode('ble')" id="btnConnBle" class="w-full min-h-[48px] py-3 px-4 rounded-xl text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition shadow-lg shadow-sky-500/20 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed">
-            <span>🔵</span> Conectar por Bluetooth
-          </button>
         </div>
 
-        <!-- PESTAÑA 2: USB SERIAL -->
-        <div id="connPanel_serial" class="hidden space-y-4">
-          <div class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-1.5">
+        <!-- PESTAÑA 2: WI-FI -->
+        <div id="connPanel_wifi" role="tabpanel" aria-labelledby="tabBtn_wifi" class="hidden space-y-3">
+          <div id="wifiTransportBanner" class="px-3 py-2.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
             <div class="flex items-center justify-between gap-2">
-              <span class="font-bold text-slate-200 text-xs sm:text-sm">Web Serial (USB / Puerto COM)</span>
-              <span id="serialSupportPill" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Compatible</span>
+              <span id="wifiTransportTitle" class="font-bold text-slate-200 text-xs">Wi-Fi Bridge (Puente Python local)</span>
+              <span id="wifiSupportPill" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700 shrink-0">Bridge local</span>
             </div>
-            <p id="serialTransportHelp" class="text-slate-400">Para cables USB (FTDI, CH340, CP2102) o puertos serie COM emparejados.</p>
+            <p id="wifiTransportHelp" class="text-[11px] text-slate-400 leading-snug">Conecta al adaptador ELM327 Wi-Fi mediante el puente Python local.</p>
+            <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-800/80">
+              <div class="flex items-center gap-2 min-w-0">
+                <span id="bridgeStatusDot" class="w-2 h-2 rounded-full bg-slate-500 shrink-0"></span>
+                <span id="bridgeStatusText" class="text-slate-300 text-[11px] font-medium truncate">Comprobando estado...</span>
+              </div>
+              <button type="button" onclick="checkLocalBridgeAvailability()" class="text-sky-400 hover:text-sky-300 text-[11px] font-semibold shrink-0 px-1.5 py-0.5 rounded hover:bg-slate-800 transition">Comprobar</button>
+            </div>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div class="space-y-1.5">
-              <label for="inpSerialDialect" class="block text-xs font-semibold text-slate-300">Protocolo / Dialecto</label>
-              <select id="inpSerialDialect" onchange="toggleTransportDialect('serial')" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono text-slate-200 focus:border-sky-500 focus:outline-none">
+          <div class="grid grid-cols-[1fr_7rem] sm:grid-cols-[1fr_8rem] gap-2.5">
+            <div class="space-y-1">
+              <label for="inpIp" class="block text-[11px] font-semibold text-slate-300">IP del adaptador</label>
+              <input id="inpIp" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" value="192.168.0.10" class="w-full min-h-[42px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-[14px] sm:text-sm font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
+            </div>
+            <div class="space-y-1">
+              <label for="inpPort" class="block text-[11px] font-semibold text-slate-300">Puerto TCP</label>
+              <input id="inpPort" type="number" inputmode="numeric" min="1" max="65535" value="35000" class="w-full min-h-[42px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-[14px] sm:text-sm font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div class="space-y-1">
+              <label for="inpWifiDialect" class="block text-[11px] font-semibold text-slate-300">Dialecto TCP</label>
+              <select id="inpWifiDialect" onchange="toggleTransportDialect('wifi')" class="w-full min-h-[42px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs font-mono text-slate-100 focus:border-sky-500 focus:outline-none">
+                <option value="relay">ELM327 / STN Wi-Fi TCP</option>
+                <option value="slcan">SLCAN TCP (MeatPi WiCAN / ESP32-S3)</option>
+              </select>
+            </div>
+            <div id="wifiCanBaudGroup" class="hidden space-y-1">
+              <label for="inpWifiCanBaud" class="block text-[11px] font-semibold text-slate-300">Bus CAN (kbps)</label>
+              <select id="inpWifiCanBaud" class="w-full min-h-[42px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs font-mono text-slate-100 focus:border-sky-500 focus:outline-none">
+                <option value="500" selected>500 kbps (HS-CAN estándar)</option>
+                <option value="250">250 kbps (MS-CAN / J1939)</option>
+                <option value="125">125 kbps (LS/MS-CAN)</option>
+                <option value="1000">1000 kbps (1 Mbps)</option>
+                <option value="100">100 kbps</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="bridgeUrlGroup" class="space-y-1">
+            <label for="inpBridgeUrl" class="block text-[11px] font-semibold text-slate-300">URL del Bridge local</label>
+            <input id="inpBridgeUrl" type="url" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" value="http://127.0.0.1:8080" class="w-full min-h-[42px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
+          </div>
+
+          <div id="bridgeHelpWrapper" class="border border-slate-800 rounded-xl overflow-hidden">
+            <button type="button" onclick="toggleBridgeInstructions()" id="btnBridgeHelp" aria-expanded="false" aria-controls="bridgeHelpBox" class="w-full min-h-[40px] px-3 py-2 bg-slate-950/90 text-left text-xs font-semibold text-slate-300 hover:text-white flex items-center justify-between">
+              <span class="flex items-center gap-2"><span>💡</span> Puente Wi-Fi local (Bridge Python)</span>
+              <span id="bridgeChevron" class="text-slate-400 text-xs">▾</span>
+            </button>
+            <div id="bridgeHelpBox" class="hidden p-3 bg-slate-950/70 border-t border-slate-800 text-xs space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-slate-400 text-[11px]">Ejecuta el puente local para conectar por TCP desde el navegador:</span>
+                <a href="./downloads/obd2-wifi-bridge.py" download="obd2-wifi-bridge.py" class="px-2.5 py-1.5 rounded-lg font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] transition inline-flex items-center gap-1">
+                  ⬇️ obd2-wifi-bridge.py
+                </a>
+              </div>
+              <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-950 border border-slate-800">
+                <code id="cmdBridgeRun" class="text-[11px] font-mono text-slate-300 truncate select-all">python obd2-wifi-bridge.py</code>
+                <button type="button" onclick="copyCmd('cmdBridgeRun')" class="px-2 py-1 rounded text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 shrink-0">Copiar</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- PESTAÑA 3: USB SERIAL -->
+        <div id="connPanel_serial" role="tabpanel" aria-labelledby="tabBtn_serial" class="hidden space-y-3">
+          <div class="px-3 py-2.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-bold text-slate-200 text-xs">Web Serial (USB / Puerto COM)</span>
+              <span id="serialSupportPill" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shrink-0">Compatible</span>
+            </div>
+            <p id="serialTransportHelp" class="text-[11px] text-slate-400 leading-snug">Para cables USB (FTDI, CH340, CP2102) o puertos serie COM emparejados.</p>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div class="space-y-1">
+              <label for="inpSerialDialect" class="block text-[11px] font-semibold text-slate-300">Protocolo / Dialecto</label>
+              <select id="inpSerialDialect" onchange="toggleTransportDialect('serial')" class="w-full min-h-[42px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs font-mono text-slate-200 focus:border-sky-500 focus:outline-none">
                 <option value="elm">ELM327 / STN / vLinker (AT)</option>
                 <option value="slcan">SLCAN Lawicel (ESP32-S3 / CANable)</option>
               </select>
             </div>
-            <div id="serialCanBaudGroup" class="hidden space-y-1.5">
-              <label for="inpSerialCanBaud" class="block text-xs font-semibold text-slate-300">Bus CAN (kbps)</label>
-              <select id="inpSerialCanBaud" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono text-slate-200 focus:border-sky-500 focus:outline-none">
+            <div id="serialCanBaudGroup" class="hidden space-y-1">
+              <label for="inpSerialCanBaud" class="block text-[11px] font-semibold text-slate-300">Bus CAN (kbps)</label>
+              <select id="inpSerialCanBaud" class="w-full min-h-[42px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs font-mono text-slate-200 focus:border-sky-500 focus:outline-none">
                 <option value="500" selected>500 kbps (HS-CAN estándar)</option>
                 <option value="250">250 kbps (MS-CAN / J1939)</option>
                 <option value="125">125 kbps (LS/MS-CAN)</option>
@@ -1237,9 +1332,9 @@
             </div>
           </div>
 
-          <div class="space-y-1.5">
-            <label for="inpBaud" class="block text-xs font-semibold text-slate-300">Velocidad (baud)</label>
-            <select id="inpBaud" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono text-slate-200 focus:border-sky-500 focus:outline-none">
+          <div class="space-y-1">
+            <label for="inpBaud" class="block text-[11px] font-semibold text-slate-300">Velocidad (baud)</label>
+            <select id="inpBaud" class="w-full min-h-[42px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs font-mono text-slate-200 focus:border-sky-500 focus:outline-none">
               <option value="38400">38400 baud (ELM327 estándar)</option>
               <option value="115200">115200 baud (Alta velocidad / STN)</option>
               <option value="230400">230400 baud (OBDLink / vLinker)</option>
@@ -1249,117 +1344,79 @@
               <option value="9600">9600 baud (Interfaces antiguas)</option>
             </select>
           </div>
-
-          <button onclick="connectMode('serial')" id="btnConnSerial" class="w-full min-h-[48px] py-3 px-4 rounded-xl text-sm font-bold bg-indigo-500 hover:bg-indigo-400 text-white transition shadow-lg shadow-indigo-500/20 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed">
-            <span>🔌</span> Seleccionar Puerto USB Serial
-          </button>
-        </div>
-
-        <!-- PESTAÑA 3: WI-FI -->
-        <div id="connPanel_wifi" class="hidden space-y-4">
-          <div id="wifiTransportBanner" class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-1.5">
-            <div class="flex items-center justify-between gap-2">
-              <span id="wifiTransportTitle" class="font-bold text-slate-200 text-xs sm:text-sm">Wi-Fi Bridge (Puente Python local)</span>
-              <span id="wifiSupportPill" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700">Bridge local</span>
-            </div>
-            <p id="wifiTransportHelp" class="text-slate-400">Conecta al adaptador ELM327 Wi-Fi mediante el puente Python local.</p>
-          </div>
-
-          <div class="flex items-center justify-between p-3 rounded-xl bg-slate-950/80 border border-slate-800 text-xs">
-            <div class="flex items-center gap-2 min-w-0">
-              <span id="bridgeStatusDot" class="w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0"></span>
-              <span id="bridgeStatusText" class="text-slate-300 font-medium truncate">Comprobando Bridge local...</span>
-            </div>
-            <button onclick="checkLocalBridgeAvailability()" class="text-sky-400 hover:text-sky-300 text-[11px] font-semibold underline shrink-0">Comprobar</button>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div class="space-y-1">
-              <label for="inpIp" class="block text-xs font-semibold text-slate-300">IP del adaptador</label>
-              <input id="inpIp" type="text" value="192.168.0.10" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
-            </div>
-            <div class="space-y-1">
-              <label for="inpPort" class="block text-xs font-semibold text-slate-300">Puerto TCP</label>
-              <input id="inpPort" type="number" value="35000" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
-            </div>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div class="space-y-1">
-              <label for="inpWifiDialect" class="block text-xs font-semibold text-slate-300">Dialecto Bridge TCP</label>
-              <select id="inpWifiDialect" onchange="toggleTransportDialect('wifi')" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono text-slate-100 focus:border-sky-500 focus:outline-none">
-                <option value="relay">ELM327 / STN Wi-Fi TCP</option>
-                <option value="slcan">SLCAN TCP (MeatPi WiCAN / ESP32-S3)</option>
-              </select>
-            </div>
-            <div id="wifiCanBaudGroup" class="hidden space-y-1">
-              <label for="inpWifiCanBaud" class="block text-xs font-semibold text-slate-300">Bus CAN (kbps)</label>
-              <select id="inpWifiCanBaud" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono text-slate-100 focus:border-sky-500 focus:outline-none">
-                <option value="500" selected>500 kbps (HS-CAN estándar)</option>
-                <option value="250">250 kbps (MS-CAN / J1939)</option>
-                <option value="125">125 kbps (LS/MS-CAN)</option>
-                <option value="1000">1000 kbps (1 Mbps)</option>
-                <option value="100">100 kbps</option>
-              </select>
-            </div>
-          </div>
-
-          <div id="bridgeUrlGroup" class="space-y-1">
-            <label for="inpBridgeUrl" class="block text-xs font-semibold text-slate-300">URL del Bridge local</label>
-            <input id="inpBridgeUrl" type="text" value="http://127.0.0.1:8080" class="w-full min-h-[44px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono text-slate-100 focus:border-sky-500 focus:outline-none" />
-          </div>
-
-          <div class="flex flex-col sm:flex-row gap-2 pt-1">
-            <button onclick="connectMode('wifi')" id="btnConnWifi" class="flex-1 min-h-[48px] py-3 px-4 rounded-xl text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-wait">
-              <span>📡</span> Conectar por Wi-Fi
-            </button>
-            <button onclick="connectWifiVLink()" id="btnWifi" class="min-h-[48px] py-3 px-4 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition flex items-center justify-center gap-1.5">
-              <span>📶</span> <span id="wifiBtnLabel">V-LINK Wi-Fi</span>
-            </button>
-          </div>
-
-          <div id="bridgeHelpWrapper" class="border border-slate-800 rounded-xl overflow-hidden">
-            <button type="button" onclick="toggleBridgeInstructions()" id="btnBridgeHelp" aria-expanded="false" aria-controls="bridgeHelpBox" class="w-full min-h-[44px] p-3 bg-slate-950/90 text-left text-xs font-semibold text-slate-300 hover:text-white flex items-center justify-between">
-              <span class="flex items-center gap-2"><span>💡</span> Puente Wi-Fi local (Bridge Python)</span>
-              <span id="bridgeChevron" class="text-slate-400 text-xs">▾</span>
-            </button>
-            <div id="bridgeHelpBox" class="hidden p-3 bg-slate-950/70 border-t border-slate-800 text-xs space-y-2.5">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-slate-400">Ejecuta el puente local para conectar por TCP desde el navegador:</span>
-                <a href="./downloads/obd2-wifi-bridge.py" download="obd2-wifi-bridge.py" class="px-3 py-1.5 rounded-lg font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] transition inline-flex items-center gap-1">
-                  ⬇️ obd2-wifi-bridge.py
-                </a>
-              </div>
-              <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-950 border border-slate-800">
-                <code id="cmdBridgeRun" class="text-[11px] font-mono text-slate-300 truncate select-all">python obd2-wifi-bridge.py</code>
-                <button type="button" onclick="copyCmd('cmdBridgeRun')" class="px-2 py-1 rounded text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 shrink-0">Copiar</button>
-              </div>
-            </div>
-          </div>
         </div>
 
         <!-- PESTAÑA 4: DEMO -->
-        <div id="connPanel_demo" class="hidden space-y-4">
-          <div class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-1.5">
-            <span class="font-bold text-slate-200 text-xs sm:text-sm">Simulador Multi-Vehículo</span>
-            <p class="text-slate-400">Simula telemetría en vivo, detección ECU, tramas ISO-TP, DIDs UDS y DTCs según el perfil activo.</p>
-          </div>
-          <button onclick="connectMode('demo')" id="btnDemo" class="w-full min-h-[48px] py-3.5 px-4 rounded-xl text-sm font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-wait">
-            <span>🎮</span> Iniciar Simulación Demo
-          </button>
-        </div>
-
-        <!-- Guardar conexión actual (opcional) -->
-        <div class="pt-3 border-t border-slate-800 space-y-2">
-          <label for="inpSaveConnName" class="block text-[11px] font-semibold text-slate-300">Guardar conexión actual (opcional)</label>
-          <div class="flex gap-2">
-            <input id="inpSaveConnName" type="text" placeholder="Nombre (ej: Taller vLinker BLE)" class="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white" />
-            <button onclick="saveCurrentConnectionProfile()" class="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700">💾 Guardar</button>
+        <div id="connPanel_demo" role="tabpanel" aria-labelledby="tabBtn_demo" class="hidden space-y-3">
+          <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+            <div class="flex items-center gap-2">
+              <span class="text-base" aria-hidden="true">🎮</span>
+              <span class="font-bold text-slate-200 text-sm">Simulador Multi-Vehículo</span>
+            </div>
+            <p class="text-xs text-slate-400 leading-relaxed">Simula telemetría en vivo, detección ECU, tramas ISO-TP, DIDs UDS y DTCs según el perfil de vehículo activo, sin necesitar hardware conectado.</p>
           </div>
         </div>
+      </div>
 
-        <div id="connModalDisconnectSection" class="hidden pt-3 border-t border-slate-800">
-          <button onclick="disconnectOBD()" id="btnDisconnect" class="w-full min-h-[44px] py-2.5 px-4 rounded-xl text-xs font-bold bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-300 transition flex items-center justify-center gap-1.5">
+      <!-- Pie fijo con acción contextual -->
+      <div id="connModalFooter" class="px-3.5 sm:px-4 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))] border-t border-slate-800 bg-slate-900/95 shrink-0 space-y-2">
+        <!-- Panel desplegable opcional para guardar conexión -->
+        <div id="saveConnForm" class="hidden">
+          <div class="flex items-center gap-2">
+            <input id="inpSaveConnName" type="text" autocomplete="off" placeholder="Nombre del perfil (ej: Taller vLinker)" aria-label="Nombre para guardar la conexión actual" onkeydown="if(event.key==='Enter'){event.preventDefault();saveCurrentConnectionProfile();}" class="flex-1 min-w-0 min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white focus:border-emerald-500 focus:outline-none" />
+            <button type="button" onclick="saveCurrentConnectionProfile()" class="min-h-[40px] px-3 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shrink-0">Guardar</button>
+            <button type="button" onclick="toggleSaveConnForm(false)" class="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cancelar guardado">✕</button>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <div data-conn-footer="saved" class="flex-1 text-[11px] text-slate-400 py-1">
+            Toca un perfil para conectar al instante.
+          </div>
+
+          <div data-conn-footer="ble" class="hidden flex-1 min-w-0">
+            <button type="button" onclick="connectMode('ble')" id="btnConnBle" class="w-full min-h-[44px] py-2.5 px-3.5 rounded-xl text-xs sm:text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition shadow-lg shadow-sky-500/20 flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed">
+              <span aria-hidden="true">🔵</span>
+              <span id="btnConnBleLabel" class="truncate">Conectar por Bluetooth</span>
+            </button>
+          </div>
+
+          <div data-conn-footer="wifi" class="hidden flex-1 min-w-0">
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="connectMode('wifi')" id="btnConnWifi" class="flex-1 min-w-0 min-h-[44px] py-2.5 px-3.5 rounded-xl text-xs sm:text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-1.5 disabled:opacity-60 disabled:cursor-wait">
+                <span aria-hidden="true">📡</span>
+                <span class="truncate">Conectar Wi-Fi</span>
+              </button>
+              <button type="button" onclick="connectWifiVLink()" id="btnWifi" class="min-h-[44px] py-2.5 px-3 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition flex items-center justify-center gap-1 shrink-0">
+                <span aria-hidden="true">📶</span> <span id="wifiBtnLabel">V-LINK</span>
+              </button>
+            </div>
+          </div>
+
+          <div data-conn-footer="serial" class="hidden flex-1 min-w-0">
+            <button type="button" onclick="connectMode('serial')" id="btnConnSerial" class="w-full min-h-[44px] py-2.5 px-3.5 rounded-xl text-xs sm:text-sm font-bold bg-indigo-500 hover:bg-indigo-400 text-white transition shadow-lg shadow-indigo-500/20 flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed">
+              <span aria-hidden="true">🔌</span>
+              <span class="truncate">Seleccionar Puerto USB</span>
+            </button>
+          </div>
+
+          <div data-conn-footer="demo" class="hidden flex-1 min-w-0">
+            <button type="button" onclick="connectMode('demo')" id="btnDemo" class="w-full min-h-[44px] py-2.5 px-3.5 rounded-xl text-xs sm:text-sm font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition shadow-lg shadow-amber-500/20 flex items-center justify-center gap-1.5 disabled:opacity-60 disabled:cursor-wait">
+              <span aria-hidden="true">🎮</span>
+              <span class="truncate">Iniciar Simulación Demo</span>
+            </button>
+          </div>
+
+          <div id="saveConnToggleWrap" class="hidden shrink-0">
+            <button type="button" id="btnToggleSaveConn" onclick="toggleSaveConnForm()" aria-expanded="false" aria-controls="saveConnForm" class="min-h-[44px] px-3 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 transition flex items-center justify-center gap-1" title="Guardar configuración actual como perfil">
+              <span aria-hidden="true">💾</span>
+              <span class="hidden sm:inline">Guardar</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="connModalDisconnectSection" class="hidden pt-1 border-t border-slate-800/80">
+          <button type="button" onclick="disconnectOBD()" id="btnDisconnect" class="w-full min-h-[40px] py-2 px-3 rounded-xl text-xs font-bold bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-300 transition flex items-center justify-center gap-1.5">
             <span>⏹</span> Desconectar Adaptador Actual
           </button>
         </div>

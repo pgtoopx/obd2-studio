@@ -59,6 +59,41 @@ body {
   backface-visibility: hidden;
 }
 
+/* Connection Modal Sheet: bottom sheet on mobile, centered dialog on desktop */
+#connectionModal {
+  overscroll-behavior: contain;
+}
+
+#connModalSheet {
+  height: 92vh;
+  height: 92dvh;
+  max-height: calc(100vh - env(safe-area-inset-top, 0px) - 0.5rem);
+  max-height: calc(100dvh - env(safe-area-inset-top, 0px) - 0.5rem);
+}
+
+#connModalBody {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (min-width: 640px) {
+  #connModalSheet {
+    height: auto;
+    max-height: 86vh;
+    max-height: 86dvh;
+  }
+}
+
+html.theme-light #connTabList [aria-selected="true"] {
+  background-color: #0284c7 !important;
+  color: #ffffff !important;
+}
+
+html.theme-light #connTabList [aria-selected="true"] span[id="savedConnTabCount"] {
+  background-color: rgba(255, 255, 255, 0.25) !important;
+  color: #ffffff !important;
+}
+
 .glass-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-surface);

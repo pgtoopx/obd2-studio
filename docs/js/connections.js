@@ -73,23 +73,68 @@ async function loadSavedConnections() {
   renderSavedConnections();
 }
 
+function _formatConnectionMeta(c) {
+  if (!c || typeof c !== "object") return "";
+  const parts = [];
+  if (c.transport === "webbluetooth") {
+    parts.push("Bluetooth BLE");
+    if (c.device_filter) parts.push(`Filtro: ${c.device_filter}`);
+  } else if (c.transport === "webserial") {
+    parts.push("USB Serial");
+    if (c.baud_rate) parts.push(`${c.baud_rate} baud`);
+  } else if (c.transport === "demo") {
+    parts.push("Simulador local");
+  } else {
+    parts.push(`Wi-Fi TCP`);
+    if (c.host) parts.push(`${c.host}:${c.port || 35000}`);
+  }
+  if (c.vehicle_slug) parts.push(c.vehicle_slug);
+  return parts.join(" • ");
+}
+
+function _getTransportVisualMeta(transport) {
+  if (transport === "webbluetooth") {
+    return { icon: "🔵", cls: "bg-sky-500/15 border-sky-500/30 text-sky-300" };
+  }
+  if (transport === "webserial") {
+    return { icon: "🔌", cls: "bg-indigo-500/15 border-indigo-500/30 text-indigo-300" };
+  }
+  if (transport === "demo") {
+    return { icon: "🎮", cls: "bg-amber-500/15 border-amber-500/30 text-amber-300" };
+  }
+  return { icon: "📡", cls: "bg-emerald-500/15 border-emerald-500/30 text-emerald-300" };
+}
+
 function renderSavedConnections() {
   const el = document.getElementById("savedConnectionsList");
+  const countBadge = document.getElementById("savedConnTabCount");
+  if (countBadge) countBadge.innerText = String(savedConnections.length || 0);
   if (!el) return;
   if (!savedConnections.length) {
-    el.innerHTML = `<span class="text-xs text-slate-400">No hay conexiones guardadas.</span>`;
+    el.innerHTML = `
+      <div class="px-4 py-8 rounded-xl bg-slate-950/60 border border-dashed border-slate-800 text-center space-y-1.5">
+        <div class="text-sm font-semibold text-slate-300">Aún no tienes conexiones guardadas</div>
+        <p class="text-[11px] text-slate-400">Configura un transporte en Bluetooth, Wi-Fi o USB y pulsa «Guardar» para tenerlo a un toque.</p>
+      </div>
+    `;
     return;
   }
   el.innerHTML = savedConnections.map((c) => {
-    const icon = c.transport === "webbluetooth" ? "🔵" : c.transport === "webserial" ? "🔌" : c.transport === "demo" ? "🎮" : "📡";
+    const { icon, cls } = _getTransportVisualMeta(c.transport);
+    const meta = _formatConnectionMeta(c);
+    const idAttr = escapeHtml(String(c.id));
     return `
-      <div class="inline-flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-lg pl-2.5 pr-1 py-1 text-xs">
-        <button onclick="connectSavedConnection('${escapeHtml(String(c.id))}')" class="text-slate-200 hover:text-sky-300 font-semibold flex items-center gap-1.5 min-h-[28px]">
-          <span>${icon}</span>
-          <span>${escapeHtml(c.name)}</span>
+      <div class="flex items-stretch rounded-xl bg-slate-950/75 border border-slate-800 hover:border-slate-700 transition overflow-hidden">
+        <button type="button" onclick="connectSavedConnection('${idAttr}')" class="flex-1 min-w-0 flex items-center gap-3 px-3 py-2.5 text-left hover:bg-slate-800/50 active:bg-slate-800 transition min-h-[54px]">
+          <span class="w-9 h-9 rounded-lg border ${cls} flex items-center justify-center text-base shrink-0" aria-hidden="true">${icon}</span>
+          <span class="flex-1 min-w-0">
+            <span class="block text-xs sm:text-sm font-semibold text-slate-100 truncate">${escapeHtml(c.name)}</span>
+            <span class="block text-[11px] font-mono text-slate-400 truncate mt-0.5">${escapeHtml(meta)}</span>
+          </span>
+          <span class="text-[11px] font-bold text-sky-400 shrink-0 pl-1" aria-hidden="true">Conectar ›</span>
         </button>
-        <button onclick="deleteSavedConnection('${escapeHtml(String(c.id))}')" class="w-7 h-7 rounded-md flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-slate-800 transition" title="Eliminar conexión" aria-label="Eliminar conexión">
-          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        <button type="button" onclick="deleteSavedConnection('${idAttr}')" class="w-11 shrink-0 flex items-center justify-center border-l border-slate-800/80 text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition" title="Eliminar conexión" aria-label="Eliminar ${escapeHtml(c.name)}">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
         </button>
       </div>
     `;
@@ -151,6 +196,7 @@ async function saveCurrentConnectionProfile() {
       const res = await apiFetchJson("/api/connections", { method: "POST", body: JSON.stringify(payload) });
       if (res.ok && res.data?.ok) {
         document.getElementById("inpSaveConnName").value = "";
+        toggleSaveConnForm(false);
         await loadSavedConnections();
         showConnAlert(`Conexión '${name}' guardada en SQLite.`, "success");
         return;
@@ -163,6 +209,7 @@ async function saveCurrentConnectionProfile() {
   savedConnections = [...savedConnections.filter((x) => x.name !== name), payload];
   try { localStorage.setItem(LOCAL_CONNECTIONS_KEY, JSON.stringify(savedConnections)); } catch (_) {}
   document.getElementById("inpSaveConnName").value = "";
+  toggleSaveConnForm(false);
   renderSavedConnections();
   showConnAlert(`Conexión '${name}' guardada localmente.`, "success");
 }
@@ -195,17 +242,37 @@ function prefillConnectionModalDefaults() {
   setVal("inpBleWriteUuid", AppSettings.get("defaultBleWriteUuid"));
 }
 
+function toggleSaveConnForm(forceOpen = null) {
+  const form = document.getElementById("saveConnForm");
+  const btn = document.getElementById("btnToggleSaveConn");
+  if (!form) return;
+  const shouldOpen = forceOpen !== null ? Boolean(forceOpen) : form.classList.contains("hidden");
+  form.classList.toggle("hidden", !shouldOpen);
+  if (btn) btn.setAttribute("aria-expanded", String(shouldOpen));
+  if (shouldOpen) {
+    const inp = document.getElementById("inpSaveConnName");
+    if (inp) {
+      setTimeout(() => { try { inp.focus(); } catch (_) {} }, 20);
+    }
+  }
+}
+
 function openConnectModal(defaultTab = null) {
   const modal = document.getElementById("connectionModal");
   if (!modal) return;
   if (transportType === "disconnected") {
     prefillConnectionModalDefaults();
   }
-  modal.classList.remove("hidden");
   const isCapacitor = Boolean(window.OBDTransports?.isCapacitorNative?.());
   const defaultFallback = isCapacitor && window.Capacitor?.Plugins?.ElmTcp ? "wifi" : "ble";
-  const tabToOpen = defaultTab || (transportType !== "disconnected" && transportType !== "replay" ? transportType : defaultFallback);
+  const tabToOpen = defaultTab || (
+    transportType !== "disconnected" && transportType !== "replay"
+      ? transportType
+      : (savedConnections.length > 0 ? "saved" : defaultFallback)
+  );
+  toggleSaveConnForm(false);
   switchConnTab(tabToOpen);
+  modal.classList.remove("hidden");
   detectCapabilities();
   checkLocalBridgeAvailability();
   loadSavedConnections();
@@ -215,23 +282,60 @@ function openConnectModal(defaultTab = null) {
 function closeConnectModal() {
   const modal = document.getElementById("connectionModal");
   if (!modal) return;
+  toggleSaveConnForm(false);
   modal.classList.add("hidden");
   if (!_hasOtherOpenModal()) {
     document.body.classList.remove("overflow-hidden");
   }
 }
 
+const CONN_TAB_ORDER = ["saved", "ble", "wifi", "serial", "demo"];
+
 function switchConnTab(tab) {
-  ["ble", "serial", "wifi", "demo"].forEach((t) => {
+  const targetTab = CONN_TAB_ORDER.includes(tab) ? tab : "saved";
+  CONN_TAB_ORDER.forEach((t) => {
+    const isActive = t === targetTab;
     const btn = document.getElementById(`tabBtn_${t}`);
     const panel = document.getElementById(`connPanel_${t}`);
     if (btn) {
-      btn.className = t === tab
-        ? "min-h-[44px] sm:min-h-0 py-2 px-1 text-center rounded-lg text-xs font-bold transition bg-sky-500 text-slate-950 shadow"
-        : "min-h-[44px] sm:min-h-0 py-2 px-1 text-center rounded-lg text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60";
+      btn.setAttribute("aria-selected", String(isActive));
+      btn.setAttribute("tabindex", isActive ? "0" : "-1");
+      btn.className = isActive
+        ? "min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-bold transition bg-sky-500 text-slate-950 shadow flex items-center justify-center gap-1 min-w-0"
+        : "min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 flex items-center justify-center gap-1 min-w-0";
     }
-    if (panel) panel.classList.toggle("hidden", t !== tab);
+    if (panel) panel.classList.toggle("hidden", !isActive);
   });
+  const modal = document.getElementById("connectionModal");
+  modal?.querySelectorAll("[data-conn-footer]").forEach((el) => {
+    el.classList.toggle("hidden", el.getAttribute("data-conn-footer") !== targetTab);
+  });
+  const saveToggle = document.getElementById("saveConnToggleWrap") || document.getElementById("btnToggleSaveConn");
+  if (saveToggle) saveToggle.classList.toggle("hidden", targetTab === "saved");
+  if (targetTab === "saved") toggleSaveConnForm(false);
+  const body = document.getElementById("connModalBody");
+  if (body) body.scrollTop = 0;
+  const countBadge = document.getElementById("savedConnTabCount");
+  if (countBadge) {
+    countBadge.className = targetTab === "saved"
+      ? "px-1.5 py-0.5 rounded-full text-[10px] leading-none font-mono bg-slate-950/20 text-slate-950"
+      : "px-1.5 py-0.5 rounded-full text-[10px] leading-none font-mono bg-slate-800 text-slate-300";
+  }
+}
+
+function onConnTabKeydown(ev) {
+  if (ev.key !== "ArrowRight" && ev.key !== "ArrowLeft" && ev.key !== "Home" && ev.key !== "End") return;
+  const currentIdx = CONN_TAB_ORDER.findIndex((t) => document.getElementById(`tabBtn_${t}`) === document.activeElement);
+  if (currentIdx === -1) return;
+  ev.preventDefault();
+  let nextIdx = currentIdx;
+  if (ev.key === "ArrowRight") nextIdx = (currentIdx + 1) % CONN_TAB_ORDER.length;
+  else if (ev.key === "ArrowLeft") nextIdx = (currentIdx - 1 + CONN_TAB_ORDER.length) % CONN_TAB_ORDER.length;
+  else if (ev.key === "Home") nextIdx = 0;
+  else if (ev.key === "End") nextIdx = CONN_TAB_ORDER.length - 1;
+  const nextTab = CONN_TAB_ORDER[nextIdx];
+  switchConnTab(nextTab);
+  document.getElementById(`tabBtn_${nextTab}`)?.focus();
 }
 
 function toggleBridgeInstructions(forceOpen = null) {
@@ -481,7 +585,7 @@ function detectCapabilities() {
     if (bleHelp) bleHelp.innerText = "Conexión directa Android con adaptadores ELM327, vLinker, Veepeak y OBDLink (BLE o Clásico emparejado).";
     if (blePill) {
       blePill.innerText = "BT Nativo";
-      blePill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
+      blePill.className = "px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shrink-0";
     }
     if (bleBtn) {
       bleBtn.disabled = false;
@@ -492,7 +596,7 @@ function detectCapabilities() {
   } else if (navigator.bluetooth) {
     if (blePill) {
       blePill.innerText = "Compatible";
-      blePill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
+      blePill.className = "px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shrink-0";
     }
     if (bleBtn) {
       bleBtn.disabled = false;
@@ -514,7 +618,7 @@ function detectCapabilities() {
     }
     if (blePill) {
       blePill.innerText = isCapacitor ? "No en APK" : "No compatible";
-      blePill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30";
+      blePill.className = "px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0";
     }
     nativeBtPicker?.classList.add("hidden");
   }
@@ -523,7 +627,7 @@ function detectCapabilities() {
   if (navigator.serial) {
     if (serPill) {
       serPill.innerText = "Compatible";
-      serPill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
+      serPill.className = "px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shrink-0";
     }
     if (serBtn) {
       serBtn.disabled = false;
@@ -539,7 +643,7 @@ function detectCapabilities() {
     if (serHelp) serHelp.innerText = "Web Serial requiere Chrome/Edge de escritorio (no disponible en móviles/WebView).";
     if (serPill) {
       serPill.innerText = "Solo escritorio";
-      serPill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30";
+      serPill.className = "px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0";
     }
   }
 
@@ -551,7 +655,7 @@ function detectCapabilities() {
     if (wifiTitle) wifiTitle.innerText = "TCP Wi-Fi Nativo (Android)";
     if (wifiPill) {
       wifiPill.innerText = "TCP Nativo";
-      wifiPill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
+      wifiPill.className = "px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shrink-0";
     }
     if (wifiHelp) {
       wifiHelp.innerText = "Conexión TCP directa por Wi-Fi al adaptador ELM327 (192.168.0.10:35000). Conéctate primero al Wi-Fi del adaptador en Ajustes de Android.";
@@ -563,7 +667,7 @@ function detectCapabilities() {
     if (wifiTitle) wifiTitle.innerText = "Wi-Fi Bridge (Puente Python local)";
     if (wifiPill) {
       wifiPill.innerText = "Bridge local";
-      wifiPill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700";
+      wifiPill.className = "px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700 shrink-0";
     }
     if (wifiHelp) {
       wifiHelp.innerText = "Conecta al adaptador ELM327 Wi-Fi mediante el puente Python local.";
@@ -613,11 +717,11 @@ async function checkLocalBridgeAvailability() {
 
   if (isCapacitorTcp) {
     if (dot && txt) {
-      dot.className = "w-2.5 h-2.5 rounded-full bg-emerald-400";
+      dot.className = "w-2 h-2 rounded-full bg-emerald-400 shrink-0";
       txt.innerText = sqliteOk
         ? "TCP Wi-Fi Nativo y SQLite Nube activos"
         : "TCP Wi-Fi Nativo listo • Nube sin conexión";
-      txt.className = "text-emerald-300 font-medium truncate";
+      txt.className = "text-emerald-300 text-[11px] font-medium truncate";
     }
     return;
   }
@@ -640,17 +744,17 @@ async function checkLocalBridgeAvailability() {
   if (bridgeOk && bridgeData) {
     updateWifiBadge(bridgeData.wifi);
     if (dot && txt) {
-      dot.className = "w-2.5 h-2.5 rounded-full bg-emerald-400";
+      dot.className = "w-2 h-2 rounded-full bg-emerald-400 shrink-0";
       txt.innerText = sqliteOk
         ? (sameTarget ? "Bridge local y SQLite activos" : "Bridge Wi-Fi y SQLite Nube activos")
         : "Bridge Wi-Fi local activo (sin SQLite)";
-      txt.className = "text-emerald-300 font-medium truncate";
+      txt.className = "text-emerald-300 text-[11px] font-medium truncate";
     }
   } else if (sqliteOk) {
     if (dot && txt) {
-      dot.className = "w-2.5 h-2.5 rounded-full bg-sky-400";
+      dot.className = "w-2 h-2 rounded-full bg-sky-400 shrink-0";
       txt.innerText = "SQLite Nube activo • Bridge Wi-Fi no detectado";
-      txt.className = "text-sky-300 font-medium truncate";
+      txt.className = "text-sky-300 text-[11px] font-medium truncate";
     }
   } else {
     let isNonLoopbackMixed = false;
@@ -663,13 +767,13 @@ async function checkLocalBridgeAvailability() {
         bUrl.hostname !== "localhost";
     } catch (_) {}
     if (dot && txt) {
-      dot.className = "w-2.5 h-2.5 rounded-full bg-amber-500";
+      dot.className = "w-2 h-2 rounded-full bg-amber-500 shrink-0";
       txt.innerText = isNonLoopbackMixed
         ? "HTTPS bloquea bridge HTTP remoto: usa http://127.0.0.1:8080"
         : "Bridge local no detectado (opcional para BLE/Serial)";
       txt.className = isNonLoopbackMixed
-        ? "text-amber-300 font-medium truncate"
-        : "text-slate-400 font-medium truncate";
+        ? "text-amber-300 text-[11px] font-medium truncate"
+        : "text-slate-400 text-[11px] font-medium truncate";
     }
   }
 }
@@ -696,43 +800,62 @@ async function copyCmd(elId) {
 let selectedNativeBtDevice = null;
 let lastNativeBtDevices = [];
 
+function _updateBleConnectButtonLabel() {
+  const lbl = document.getElementById("btnConnBleLabel");
+  if (!lbl) return;
+  if (selectedNativeBtDevice) {
+    const name = selectedNativeBtDevice.name || selectedNativeBtDevice.address || "Bluetooth";
+    lbl.innerText = `Conectar a ${name}`;
+  } else {
+    lbl.innerText = "Conectar por Bluetooth";
+  }
+}
+
 function selectNativeBtDevice(address) {
   const dev = lastNativeBtDevices.find((d) => d.address === address) || null;
   selectedNativeBtDevice = dev;
   renderNativeBtDevices(lastNativeBtDevices);
+  _updateBleConnectButtonLabel();
 }
 
 function renderNativeBtDevices(devices) {
   const listEl = document.getElementById("nativeBtDeviceList");
   if (!listEl) return;
   if (!Array.isArray(devices) || devices.length === 0) {
-    listEl.innerHTML = `<p class="text-slate-400 text-[11px]">No se encontraron adaptadores. Enciende el Bluetooth y toca «Buscar».</p>`;
+    listEl.innerHTML = `<div class="px-3 py-5 rounded-xl bg-slate-950/50 border border-dashed border-slate-800 text-center text-slate-400 text-[11px]">No se encontraron adaptadores. Enciende el Bluetooth y toca «Buscar».</div>`;
+    _updateBleConnectButtonLabel();
     return;
   }
   listEl.innerHTML = devices.map((d) => {
     const isSel = selectedNativeBtDevice?.address === d.address;
     const typeLabel = d.type === "classic" ? "Clásico" : d.type === "dual" ? "Dual" : "BLE";
-    const bondedBadge = d.bonded ? `<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">Emparejado</span>` : "";
+    const bondedBadge = d.bonded ? `<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-semibold">Emparejado</span>` : "";
     const rssiText = d.rssi && d.rssi < 0 ? `<span class="text-slate-400 text-[10px] font-mono">${d.rssi} dBm</span>` : "";
     return `
-      <button type="button" onclick="selectNativeBtDevice('${escapeHtml(d.address)}')"
-        class="w-full text-left p-2.5 rounded-xl border transition flex items-center justify-between gap-2 ${
+      <button type="button" onclick="selectNativeBtDevice('${escapeHtml(d.address)}')" aria-pressed="${isSel ? "true" : "false"}"
+        class="w-full min-h-[54px] text-left px-3 py-2.5 rounded-xl border transition flex items-center gap-2.5 ${
           isSel
             ? "bg-sky-500/15 border-sky-400 text-white"
-            : "bg-slate-900/70 border-slate-800 hover:border-slate-600 text-slate-200"
+            : "bg-slate-950/70 border-slate-800 hover:border-slate-600 text-slate-200"
         }">
-        <div class="min-w-0">
-          <div class="font-semibold truncate">${escapeHtml(d.name || d.address)}</div>
-          <div class="text-[10px] font-mono text-slate-400 truncate">${escapeHtml(d.address)}</div>
+        <span class="w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${isSel ? "border-sky-400 bg-sky-400 text-slate-950" : "border-slate-600"}" aria-hidden="true">
+          ${isSel ? `<svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>` : ""}
+        </span>
+        <div class="flex-1 min-w-0">
+          <div class="font-semibold text-xs sm:text-sm truncate">${escapeHtml(d.name || d.address)}</div>
+          <div class="flex flex-wrap items-center gap-1.5 mt-0.5">
+            <span class="text-[10px] font-mono text-slate-400 truncate">${escapeHtml(d.address)}</span>
+            ${bondedBadge}
+          </div>
         </div>
-        <div class="flex items-center gap-1.5 shrink-0">
-          ${bondedBadge}
+        <div class="flex flex-col items-end gap-1 shrink-0">
           <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-semibold">${typeLabel}</span>
           ${rssiText}
         </div>
       </button>
     `;
   }).join("");
+  _updateBleConnectButtonLabel();
 }
 
 async function scanNativeBluetoothDevices() {
@@ -1057,10 +1180,10 @@ function updateWifiBadge(wifi) {
   if (!lbl || !btn || !wifi) return;
   if (wifi.connected && wifi.ssid && wifi.ssid.toUpperCase() === "V-LINK") {
     lbl.innerText = `V-LINK (${wifi.signal || "OK"})`;
-    btn.className = "min-h-[48px] py-3 px-4 rounded-xl text-xs font-semibold bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 flex items-center justify-center gap-1.5";
+    btn.className = "min-h-[44px] py-2.5 px-3 rounded-xl text-xs font-semibold bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 flex items-center justify-center gap-1 shrink-0";
   } else if (wifi.vlink_visible) {
-    lbl.innerText = "Conectar V-LINK";
-    btn.className = "min-h-[48px] py-3 px-4 rounded-xl text-xs font-semibold bg-amber-950/50 border border-amber-500/40 text-amber-300 flex items-center justify-center gap-1.5";
+    lbl.innerText = "V-LINK";
+    btn.className = "min-h-[44px] py-2.5 px-3 rounded-xl text-xs font-semibold bg-amber-950/50 border border-amber-500/40 text-amber-300 flex items-center justify-center gap-1 shrink-0";
   }
 }
 
@@ -1073,6 +1196,7 @@ function updateConnectionHeader() {
   const discBtnTop = document.getElementById("btnDisconnectTop");
   const toggleLbl = document.getElementById("drawerToggleLabel");
   const modalDiscSec = document.getElementById("connModalDisconnectSection");
+  const modalStatusTag = document.getElementById("connModalStatusTag");
 
   if (transportType === "disconnected") {
     if (badge) {
@@ -1085,6 +1209,10 @@ function updateConnectionHeader() {
     discBtn?.classList.add("hidden");
     discBtnTop?.classList.add("hidden");
     modalDiscSec?.classList.add("hidden");
+    if (modalStatusTag) {
+      modalStatusTag.classList.add("hidden");
+      modalStatusTag.innerText = "";
+    }
     if (toggleLbl) toggleLbl.innerText = "Conectar";
   } else {
     const labels = {
@@ -1108,6 +1236,10 @@ function updateConnectionHeader() {
     discBtn?.classList.remove("hidden");
     discBtnTop?.classList.remove("hidden");
     modalDiscSec?.classList.remove("hidden");
+    if (modalStatusTag) {
+      modalStatusTag.innerText = label;
+      modalStatusTag.className = `px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${cls}`;
+    }
     if (toggleLbl) toggleLbl.innerText = "Cambiar";
     updateReplayBanner();
   }

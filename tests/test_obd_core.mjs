@@ -2709,6 +2709,161 @@ test("Landing page, interactive guide, Cloudflare headers, and SW cache entries 
   assert.equal(fs.existsSync(path.join(ROOT_DIR, "GUIDE.md")), true);
 });
 
+test("Connection modal redesign: no input autofocus, single scroll area, ordered saved/BT lists, and tab footer state", async () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, "docs", "app.html"), "utf8");
+  const dialogsJs = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "dialogs.js"), "utf8");
+  const css = fs.readFileSync(path.join(ROOT_DIR, "docs", "css", "app.css"), "utf8");
+
+  // Modal markup invariants
+  assert.ok(html.includes('id="connectionModal" data-no-autofocus-input="true"'), "connectionModal must opt out of automatic input focus");
+  assert.ok(html.includes('id="connModalSheet"'), "connectionModal must use #connModalSheet");
+  assert.ok(html.includes('id="connModalBody"'), "connectionModal must use a single scroll container #connModalBody");
+  assert.ok(dialogsJs.includes("noAutofocusInput"), "dialogs.js must honor data-no-autofocus-input");
+  assert.ok(css.includes("#connModalSheet") && css.includes("92dvh"), "app.css must size #connModalSheet using dvh");
+
+  // No tiny nested max-height list clamps that only fit ~2 items
+  assert.ok(!html.includes('id="savedConnectionsList" class="flex flex-wrap gap-1.5 max-h-24'), "savedConnectionsList must not be clamped to max-h-24 chips");
+  assert.ok(!html.includes('id="nativeBtDeviceList" class="space-y-1.5 max-h-44'), "nativeBtDeviceList must not be clamped to max-h-44");
+
+  // No Tailwind hidden+flex clash on toggled elements in the connection modal
+  const connSliceStart = html.indexOf('id="connectionModal"');
+  const connSliceEnd = html.indexOf('id="vehicleProfileModal"');
+  const connMarkup = html.slice(connSliceStart, connSliceEnd);
+  for (const tag of ["saveConnForm", "saveConnToggleWrap"]) {
+    const m = connMarkup.match(new RegExp(`id="${tag}"[^>]*class="([^"]*)"`));
+    assert.ok(m, `Missing #${tag}`);
+    assert.ok(!/\bflex\b/.test(m[1]), `#${tag} must not combine hidden and flex on the same element: ${m[1]}`);
+  }
+  for (const id of [
+    "tabBtn_saved", "tabBtn_ble", "tabBtn_wifi", "tabBtn_serial", "tabBtn_demo",
+    "connPanel_saved", "connPanel_ble", "connPanel_wifi", "connPanel_serial", "connPanel_demo",
+    "savedConnectionsList", "savedConnTabCount", "nativeBtDeviceList", "btnConnBleLabel",
+    "inpSaveConnName", "inpIp", "inpPort", "inpBaud", "btnConnBle", "btnConnWifi", "btnConnSerial", "btnDemo",
+  ]) {
+    assert.ok(connMarkup.includes(`id="${id}"`), `connectionModal missing #${id}`);
+  }
+
+  // Runtime behavior: tabs, footer switching, ordered saved list, BT selection label
+  const { sandbox } = loadAppRuntimeSandbox({
+    Capacitor: { isNativePlatform: () => true, Plugins: { ElmTcp: {}, ElmBluetooth: {} } },
+  });
+  const localEls = new Map();
+  const makeMockEl = (id) => {
+    const cls = new Set();
+    const attrs = {};
+    const node = {
+      id,
+      innerText: "",
+      innerHTML: "",
+      value: "",
+      scrollTop: 0,
+      className: "",
+      classList: {
+        add: (...c) => c.forEach((x) => cls.add(x)),
+        remove: (...c) => c.forEach((x) => cls.delete(x)),
+        toggle: (c, force) => {
+          if (force === undefined) cls.has(c) ? cls.delete(c) : cls.add(c);
+          else if (force) cls.add(c);
+          else cls.delete(c);
+        },
+        contains: (c) => cls.has(c),
+      },
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => attrs[k] ?? null,
+      removeAttribute: (k) => { delete attrs[k]; },
+      querySelectorAll: () => [],
+      focus: () => {},
+    };
+    localEls.set(id, node);
+    return node;
+  };
+  [
+    "connectionModal", "connModalBody", "saveConnForm", "saveConnToggleWrap",
+    "btnToggleSaveConn", "inpSaveConnName", "savedConnectionsList", "savedConnTabCount",
+    "nativeBtDeviceList", "btnConnBleLabel", "connModalStatusTag", "connModalDisconnectSection",
+    "tabBtn_saved", "tabBtn_ble", "tabBtn_wifi", "tabBtn_serial", "tabBtn_demo",
+    "connPanel_saved", "connPanel_ble", "connPanel_wifi", "connPanel_serial", "connPanel_demo",
+  ].forEach(makeMockEl);
+  sandbox.document.body = makeMockEl("body");
+  sandbox.document.getElementById = (id) => localEls.get(id) || null;
+  sandbox.escapeHtml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  sandbox.checkLocalBridgeAvailability = () => {};
+  sandbox.loadSavedConnections = () => {};
+  const el = (id) => localEls.get(id);
+
+  // Set up footer mock nodes queried by querySelectorAll('[data-conn-footer]')
+  const footerEls = ["saved", "ble", "wifi", "serial", "demo"].map((t) => {
+    const cls = new Set(t === "saved" ? [] : ["hidden"]);
+    return {
+      tab: t,
+      getAttribute: (k) => (k === "data-conn-footer" ? t : null),
+      classList: {
+        toggle: (c, force) => {
+          if (force === undefined) cls.has(c) ? cls.delete(c) : cls.add(c);
+          else if (force) cls.add(c);
+          else cls.delete(c);
+        },
+        contains: (c) => cls.has(c),
+      },
+    };
+  });
+  el("connectionModal").querySelectorAll = (sel) => (sel === "[data-conn-footer]" ? footerEls : []);
+
+  // Verify saved connections rendering & count badge
+  vm.runInContext(`savedConnections = [
+    { id: 1, name: "Taller Wi-Fi <test>", transport: "wifi_tcp", host: "192.168.0.10", port: 35000, vehicle_slug: "swift" },
+    { id: 2, name: "vLinker BT", transport: "webbluetooth", device_filter: "V-LINK" },
+    { id: 3, name: "Cable USB", transport: "webserial", baud_rate: 115200 },
+  ];`, sandbox);
+  sandbox.renderSavedConnections();
+  assert.equal(el("savedConnTabCount").innerText, "3");
+  const savedHtml = el("savedConnectionsList").innerHTML;
+  assert.ok(savedHtml.includes("192.168.0.10:35000"));
+  assert.ok(savedHtml.includes("Filtro: V-LINK"));
+  assert.ok(savedHtml.includes("115200 baud"));
+  assert.ok(savedHtml.includes("Taller Wi-Fi &lt;test&gt;"));
+  assert.ok(savedHtml.includes("min-h-[54px]"));
+
+  // openConnectModal defaults to 'saved' when disconnected with saved connections
+  sandbox.openConnectModal();
+  assert.equal(el("tabBtn_saved").getAttribute("aria-selected"), "true");
+  assert.equal(el("connPanel_saved").classList.contains("hidden"), false);
+  assert.equal(el("connPanel_wifi").classList.contains("hidden"), true);
+  assert.equal(el("saveConnToggleWrap").classList.contains("hidden"), true);
+  assert.equal(footerEls.find((f) => f.tab === "saved").classList.contains("hidden"), false);
+  assert.equal(footerEls.find((f) => f.tab === "wifi").classList.contains("hidden"), true);
+
+  // Explicit tab switch updates aria-selected, footer, save toggle, and collapses save form
+  el("connModalBody").scrollTop = 180;
+  sandbox.toggleSaveConnForm(true);
+  sandbox.switchConnTab("ble");
+  assert.equal(el("tabBtn_ble").getAttribute("aria-selected"), "true");
+  assert.equal(el("tabBtn_saved").getAttribute("aria-selected"), "false");
+  assert.equal(el("connPanel_ble").classList.contains("hidden"), false);
+  assert.equal(el("saveConnToggleWrap").classList.contains("hidden"), false);
+  assert.equal(footerEls.find((f) => f.tab === "ble").classList.contains("hidden"), false);
+  assert.equal(el("connModalBody").scrollTop, 0);
+
+  // Switching back to saved collapses save form
+  sandbox.switchConnTab("saved");
+  assert.equal(el("saveConnForm").classList.contains("hidden"), true);
+
+  // BT device selection updates button label and aria-pressed
+  vm.runInContext(`lastNativeBtDevices = [
+    { address: "AA:BB:CC:11:22:33", name: "WiCAN-OBD", type: "ble", bonded: true, rssi: -62 },
+    { address: "DD:EE:FF:44:55:66", name: "ELM327 Classic", type: "classic", bonded: true },
+  ];`, sandbox);
+  sandbox.selectNativeBtDevice("AA:BB:CC:11:22:33");
+  assert.equal(el("btnConnBleLabel").innerText, "Conectar a WiCAN-OBD");
+  assert.ok(el("nativeBtDeviceList").innerHTML.includes('aria-pressed="true"'));
+  assert.ok(el("nativeBtDeviceList").innerHTML.includes("-62 dBm"));
+
+  // Explicit openConnectModal("wifi") honors requested tab
+  sandbox.openConnectModal("wifi");
+  assert.equal(el("tabBtn_wifi").getAttribute("aria-selected"), "true");
+  assert.equal(el("connPanel_wifi").classList.contains("hidden"), false);
+});
+
 
 
 
