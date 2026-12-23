@@ -719,6 +719,9 @@ function syncSettingsControlsFromStore() {
   setVal("setDefaultBleServiceUuid", s.defaultBleServiceUuid);
   setVal("setDefaultBleNotifyUuid", s.defaultBleNotifyUuid);
   setVal("setDefaultBleWriteUuid", s.defaultBleWriteUuid);
+  if (typeof updateSettingsNavSummaries === "function") {
+    updateSettingsNavSummaries();
+  }
 }
 
 function updateAppSetting(key, val) {

@@ -678,7 +678,11 @@ function _closeTopmostModal() {
   if (isOpen("moduleModal")) { closeModuleModal(); return true; }
   if (isOpen("vehicleProfileModal")) { closeVehicleModal(); return true; }
   if (isOpen("connectionModal")) { closeConnectModal(); return true; }
-  if (isOpen("settingsModal")) { closeSettingsModal(); return true; }
+  if (isOpen("settingsModal")) {
+    if (typeof goBackSettingsModal === "function") goBackSettingsModal();
+    else closeSettingsModal();
+    return true;
+  }
   return false;
 }
 

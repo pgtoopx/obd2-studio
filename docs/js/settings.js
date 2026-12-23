@@ -15,7 +15,23 @@ const SETTINGS_SECTIONS = [
   "data_backup",
 ];
 
+const SETTINGS_SECTION_TITLES = {
+  appearance: "Apariencia",
+  audio: "Audio y Alertas",
+  telemetry_network: "Telemetría y Red",
+  vehicles: "Vehículos",
+  modules: "Módulos ECU",
+  signals: "Señales y PIDs",
+  functions: "Funciones",
+  configs: "Configs y DPF",
+  connections: "Conexiones",
+  data_backup: "Datos y Respaldo",
+};
+
 let activeSettingsSection = "appearance";
+let settingsViewMode = "home";
+let lastSettingsNavTrigger = null;
+let _settingsResizeBound = false;
 let settingsVehicleSlug = null;
 let settingsSignalSearch = "";
 let settingsSignalModuleFilter = "all";
@@ -26,6 +42,111 @@ let editingSettingsConnId = null;
 let settingsConnFormOpen = false;
 let editingSettingsSessionId = null;
 let cachedSettingsSessions = [];
+
+function _isMobileSettingsLayout() {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(max-width: 767px)").matches
+    : false;
+}
+
+function _setSettingsModalAnimClass(cls) {
+  const modal = document.getElementById("settingsModal");
+  if (!modal) return;
+  modal.classList.remove("is-navigating", "is-returning");
+  if (!cls) return;
+  void modal.offsetWidth;
+  modal.classList.add(cls);
+}
+
+function _syncSettingsChrome() {
+  const modal = document.getElementById("settingsModal");
+  if (!modal) return;
+  modal.dataset.settingsView = settingsViewMode;
+  const titleEl = document.getElementById("settingsModalTitle");
+  const backBtn = document.getElementById("settingsBackBtn");
+  const backLbl = document.getElementById("settingsBackLabel");
+  const isMobileDetail = _isMobileSettingsLayout() && settingsViewMode === "detail";
+
+  if (titleEl) {
+    titleEl.textContent = isMobileDetail
+      ? (SETTINGS_SECTION_TITLES[activeSettingsSection] || "Configuración")
+      : "Configuración";
+  }
+  if (backBtn) {
+    const aria = isMobileDetail ? "Volver a Configuración" : "Volver a la aplicación";
+    backBtn.setAttribute("aria-label", aria);
+    backBtn.setAttribute("title", isMobileDetail ? "Configuración" : "Volver");
+  }
+  if (backLbl) {
+    if (isMobileDetail) {
+      backLbl.textContent = "Configuración";
+      backLbl.className = "inline";
+    } else {
+      backLbl.textContent = "Volver";
+      backLbl.className = "hidden sm:inline";
+    }
+  }
+}
+
+function updateSettingsNavSummaries() {
+  const setSum = (id, text) => {
+    const el = document.getElementById(`setNavSum_${id}`);
+    if (el) el.textContent = text;
+  };
+  if (typeof AppSettings !== "undefined" && AppSettings?.data) {
+    const s = AppSettings.data;
+    const themeLabel = s.theme === "light" ? "Claro" : "Oscuro";
+    const appParts = [themeLabel];
+    if (s.keepScreenAwake) appParts.push("Pantalla activa");
+    if (s.compactUi) appParts.push("Compacto");
+    setSum("appearance", appParts.join(" • "));
+
+    if (s.audioEnabled) {
+      setSum("audio", `Activado • ${Math.round(Number(s.audioVolume || 0.25) * 100)}%`);
+    } else {
+      setSum("audio", "Silenciado");
+    }
+
+    const modeMap = { auto: "Auto", cloud: "Cloud", bridge: "Bridge", offline: "Offline" };
+    const modeLabel = modeMap[s.cloudMode] || "Auto";
+    setSum("telemetry_network", `${modeLabel} • ${Number(s.pollIntervalMs || 450)} ms`);
+  }
+  if (typeof OBDCore !== "undefined" && OBDCore?.ProfileStore) {
+    const vehicles = OBDCore.ProfileStore.listVehicles?.() || [];
+    const activeVeh = OBDCore.ProfileStore.getActiveVehicle?.();
+    if (activeVeh) {
+      setSum("vehicles", `${activeVeh.name || activeVeh.slug} (${vehicles.length})`);
+    } else {
+      setSum("vehicles", `${vehicles.length} perfiles`);
+    }
+    const targetVeh = OBDCore.ProfileStore.getVehicle?.(_getSettingsTargetSlug()) || activeVeh;
+    if (targetVeh) {
+      setSum("modules", `${(targetVeh.modules || []).length} módulos ECU`);
+      setSum("signals", `${(targetVeh.signals || []).length} señales y PIDs`);
+      setSum("functions", `${(targetVeh.functions || []).length} funciones`);
+    }
+  }
+  if (typeof savedConnections !== "undefined" && Array.isArray(savedConnections)) {
+    setSum("connections", savedConnections.length === 1 ? "1 guardada" : `${savedConnections.length} guardadas`);
+  }
+}
+
+function _bindSettingsResizeListener() {
+  if (_settingsResizeBound || typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+  _settingsResizeBound = true;
+  const mq = window.matchMedia("(max-width: 767px)");
+  const handler = () => {
+    const modal = document.getElementById("settingsModal");
+    if (modal && !modal.classList.contains("hidden")) {
+      _syncSettingsChrome();
+    }
+  };
+  if (typeof mq.addEventListener === "function") {
+    mq.addEventListener("change", handler);
+  } else if (typeof mq.addListener === "function") {
+    mq.addListener(handler);
+  }
+}
 
 function _getSettingsTargetSlug() {
   if (settingsVehicleSlug && OBDCore.ProfileStore.getVehicle(settingsVehicleSlug)) {
@@ -58,72 +179,127 @@ function _renderMaintainerVehicleSelect(selectId, selectedSlug) {
 function openSettingsModal(section = null) {
   const modal = document.getElementById("settingsModal");
   if (!modal) return;
+  _bindSettingsResizeListener();
   _getSettingsTargetSlug();
   syncSettingsControlsFromStore();
+  settingsViewMode = section ? "detail" : "home";
+  lastSettingsNavTrigger = section ? document.getElementById(`setNav_${section}`) : null;
+  _setSettingsModalAnimClass("");
   modal.classList.remove("hidden");
   document.body.classList.add("overflow-hidden");
   const searchEl = document.getElementById("settingsSectionSearch");
   if (searchEl) {
     searchEl.value = "";
+    if (typeof searchEl.blur === "function") searchEl.blur();
     filterSettingsSections("");
   }
-  switchSettingsSection(section || activeSettingsSection);
+  switchSettingsSection(section || activeSettingsSection, { navigate: Boolean(section), animate: false });
+  _syncSettingsChrome();
+  updateSettingsNavSummaries();
+}
+
+function goBackSettingsModal() {
+  if (_isMobileSettingsLayout() && settingsViewMode === "detail") {
+    settingsViewMode = "home";
+    _setSettingsModalAnimClass("is-returning");
+    _syncSettingsChrome();
+    const target = (lastSettingsNavTrigger && document.contains(lastSettingsNavTrigger))
+      ? lastSettingsNavTrigger
+      : document.getElementById("settingsBackBtn");
+    if (target && typeof target.focus === "function") {
+      try { target.focus({ preventScroll: true }); } catch (_) {
+        try { target.focus(); } catch (_) {}
+      }
+    }
+    return;
+  }
+  closeSettingsModal();
 }
 
 function closeSettingsModal() {
+  const searchEl = document.getElementById("settingsSectionSearch");
+  if (searchEl && typeof searchEl.blur === "function") searchEl.blur();
   document.getElementById("settingsModal")?.classList.add("hidden");
+  _setSettingsModalAnimClass("");
   if (!_hasOtherOpenModal()) {
     document.body.classList.remove("overflow-hidden");
   }
 }
 
-function switchSettingsSection(sectionId) {
+function switchSettingsSection(sectionId, options = {}) {
   const target = SETTINGS_SECTIONS.includes(sectionId) ? sectionId : "appearance";
+  const navigate = options.navigate !== false;
+  const animate = options.animate !== false;
   activeSettingsSection = target;
   SETTINGS_SECTIONS.forEach((sec) => {
     const isAct = sec === target;
     document.getElementById(`setSec_${sec}`)?.classList.toggle("hidden", !isAct);
     const nav = document.getElementById(`setNav_${sec}`);
     if (nav) {
-      nav.className = isAct
-        ? "shrink-0 md:w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 bg-sky-500 text-slate-950 shadow-sm"
-        : "shrink-0 md:w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 text-slate-300 hover:bg-slate-800";
+      nav.classList.toggle("is-active", isAct);
+      if (isAct) {
+        nav.setAttribute("aria-current", "page");
+      } else {
+        nav.removeAttribute("aria-current");
+      }
     }
   });
   renderSettingsSection(target);
+  if (navigate) {
+    lastSettingsNavTrigger = document.getElementById(`setNav_${target}`);
+    settingsViewMode = "detail";
+    const pane = document.getElementById("settingsContentPane");
+    if (pane) pane.scrollTop = 0;
+    if (animate && _isMobileSettingsLayout()) {
+      _setSettingsModalAnimClass("is-navigating");
+    }
+    _syncSettingsChrome();
+    if (_isMobileSettingsLayout()) {
+      const searchEl = document.getElementById("settingsSectionSearch");
+      if (searchEl && typeof searchEl.blur === "function") searchEl.blur();
+      const backBtn = document.getElementById("settingsBackBtn");
+      if (backBtn && typeof backBtn.focus === "function") {
+        setTimeout(() => {
+          if (settingsViewMode === "detail") {
+            try { backBtn.focus({ preventScroll: true }); } catch (_) {
+              try { backBtn.focus(); } catch (_) {}
+            }
+          }
+        }, 20);
+      }
+    }
+  }
 }
 
 function filterSettingsSections(query) {
   const q = String(query || "").trim().toLowerCase();
   let firstVisible = null;
+  let visibleCount = 0;
   SETTINGS_SECTIONS.forEach((sec) => {
     const nav = document.getElementById(`setNav_${sec}`);
     if (!nav) return;
     const hay = `${nav.innerText} ${nav.getAttribute("data-keywords") || ""}`.toLowerCase();
     const match = !q || hay.includes(q);
     nav.classList.toggle("hidden", !match);
-    if (match && !firstVisible) firstVisible = sec;
-  });
-  const groupLabels = typeof document.querySelectorAll === "function"
-    ? document.querySelectorAll(".settings-group-label")
-    : [];
-  groupLabels.forEach((lbl) => {
-    let cur = lbl.nextElementSibling;
-    let hasVisible = false;
-    while (cur && !cur.classList?.contains("settings-group-label")) {
-      if (cur.tagName === "BUTTON" && !cur.classList?.contains("hidden")) {
-        hasVisible = true;
-        break;
-      }
-      cur = cur.nextElementSibling;
+    if (match) {
+      visibleCount += 1;
+      if (!firstVisible) firstVisible = sec;
     }
-    const hideLabel = Boolean(q) && !hasVisible;
-    lbl.classList?.toggle("hidden", hideLabel);
-    if (lbl.style) lbl.style.display = hideLabel ? "none" : "";
   });
+  const groupBlocks = typeof document.querySelectorAll === "function"
+    ? document.querySelectorAll(".settings-group-block")
+    : [];
+  groupBlocks.forEach((blk) => {
+    const hasVisible = Boolean(blk.querySelector("button.settings-row:not(.hidden)"));
+    blk.classList.toggle("hidden", Boolean(q) && !hasVisible);
+  });
+  const emptyEl = document.getElementById("settingsSearchEmpty");
+  if (emptyEl) {
+    emptyEl.classList.toggle("hidden", visibleCount > 0);
+  }
   const activeNav = document.getElementById(`setNav_${activeSettingsSection}`);
   if (q && activeNav && activeNav.classList.contains("hidden") && firstVisible) {
-    switchSettingsSection(firstVisible);
+    switchSettingsSection(firstVisible, { navigate: false, animate: false });
   }
 }
 
@@ -145,6 +321,7 @@ function renderSettingsSection(sectionId) {
   } else if (sectionId === "data_backup") {
     renderSettingsDataBackup();
   }
+  updateSettingsNavSummaries();
 }
 
 async function testCloudConnection() {

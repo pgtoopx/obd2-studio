@@ -1814,64 +1814,138 @@
   </div>
 
   <!-- VISTA COMPLETA DE CONFIGURACIONES Y MANTENEDORES -->
-  <div id="settingsModal" class="hidden fixed inset-0 z-50 bg-slate-950 flex flex-col" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+  <div id="settingsModal" data-no-autofocus-input="true" data-settings-view="home" class="hidden fixed inset-0 z-50 bg-slate-950 flex flex-col" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
     <div id="settingsModalShell" class="relative w-full bg-slate-950 flex flex-col overflow-hidden z-10">
       <div class="px-2.5 sm:px-5 py-2 border-b border-slate-800 bg-slate-950/95 flex items-center justify-between gap-2 shrink-0">
-        <div class="flex items-center gap-2 min-w-0">
-          <button type="button" onclick="closeSettingsModal()" class="btn-icon-sm px-2 bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 shrink-0" aria-label="Volver a la aplicación" title="Volver">
-            <span aria-hidden="true">←</span>
-            <span class="hidden sm:inline">Volver</span>
+        <div class="flex items-center gap-2 min-w-0 flex-1">
+          <button type="button" id="settingsBackBtn" onclick="goBackSettingsModal()" class="btn-icon-sm px-2.5 bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 shrink-0" aria-label="Volver a la aplicación" title="Volver">
+            <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+            <span id="settingsBackLabel" class="hidden sm:inline">Volver</span>
           </button>
           <div class="min-w-0">
             <h2 id="settingsModalTitle" class="text-sm sm:text-base font-bold text-white truncate">Configuración</h2>
           </div>
         </div>
-        <div class="flex items-center gap-1.5 min-w-0 flex-1 max-w-[190px] sm:max-w-[240px] justify-end">
-          <input id="settingsSectionSearch" type="search" oninput="filterSettingsSections(this.value)" placeholder="Filtrar..." aria-label="Filtrar secciones de configuración" class="w-full px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white focus:outline-none focus:border-sky-500" />
-          <button type="button" onclick="closeSettingsModal()" class="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar configuración">
-            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-          </button>
-        </div>
+        <button type="button" onclick="closeSettingsModal()" class="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0" aria-label="Cerrar configuración" title="Cerrar">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
 
-      <div class="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
-        <nav id="settingsNavList" aria-label="Secciones de configuración" class="settings-nav-strip w-full md:w-52 shrink-0 bg-slate-950 border-b md:border-b-0 md:border-r border-slate-800 px-2 py-1.5 md:p-2 flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto">
-          <div class="settings-group-label" aria-hidden="true">Preferencias</div>
-          <button type="button" id="setNav_appearance" onclick="switchSettingsSection('appearance')" data-group="preferencias" data-keywords="apariencia tema claro oscuro pantalla mantener activa compacto" class="shrink-0 md:w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 bg-sky-500 text-slate-950">
-            <span>🎨</span><span class="whitespace-nowrap">Apariencia</span>
-          </button>
-          <button type="button" id="setNav_audio" onclick="switchSettingsSection('audio')" data-group="preferencias" data-keywords="sonido audio alertas alarma volumen tono dtc dpf temperatura bateria" class="shrink-0 md:w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 text-slate-300 hover:bg-slate-800">
-            <span>🔔</span><span class="whitespace-nowrap">Audio y Alertas</span>
-          </button>
-          <button type="button" id="setNav_telemetry_network" onclick="switchSettingsSection('telemetry_network')" data-group="preferencias" data-keywords="telemetria red polling demo cloud bridge wifi ble serial baud" class="shrink-0 md:w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 text-slate-300 hover:bg-slate-800">
-            <span>📡</span><span class="whitespace-nowrap">Telemetría y Red</span>
-          </button>
-          <div class="settings-group-label" aria-hidden="true">Catálogo</div>
-          <button type="button" id="setNav_vehicles" onclick="switchSettingsSection('vehicles')" data-group="catalogo" data-keywords="vehiculos perfiles clonar herencia vin" class="shrink-0 md:w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 text-slate-300 hover:bg-slate-800">
-            <span>🚘</span><span class="whitespace-nowrap">Vehículos</span>
-          </button>
-          <button type="button" id="setNav_modules" onclick="switchSettingsSection('modules')" data-group="catalogo" data-keywords="modulos ecu can tx rx keepalive baud protocolo" class="shrink-0 md:w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 text-slate-300 hover:bg-slate-800">
-            <span>🧩</span><span class="whitespace-nowrap">Módulos ECU</span>
-          </button>
-          <button type="button" id="setNav_signals" onclick="switchSettingsSection('signals')" data-group="catalogo" data-keywords="senales pids dids formulas decodificacion umbrales" class="shrink-0 md:w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 text-slate-300 hover:bg-slate-800">
-            <span>📊</span><span class="whitespace-nowrap">Señales y PIDs</span>
-          </button>
-          <button type="button" id="setNav_functions" onclick="switchSettingsSection('functions')" data-group="catalogo" data-keywords="funciones presets comandos uds diagnostico" class="shrink-0 md:w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 text-slate-300 hover:bg-slate-800">
-            <span>⚡</span><span class="whitespace-nowrap">Funciones</span>
-          </button>
-          <button type="button" id="setNav_configs" onclick="switchSettingsSection('configs')" data-group="catalogo" data-keywords="configs configuraciones dpf hollin regeneracion json" class="shrink-0 md:w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 text-slate-300 hover:bg-slate-800">
-            <span>🛡️</span><span class="whitespace-nowrap">Configs y DPF</span>
-          </button>
-          <div class="settings-group-label" aria-hidden="true">Sistema</div>
-          <button type="button" id="setNav_connections" onclick="switchSettingsSection('connections')" data-group="sistema" data-keywords="conexiones guardadas wifi ble serial demo predeterminada" class="shrink-0 md:w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 text-slate-300 hover:bg-slate-800">
-            <span>🔌</span><span class="whitespace-nowrap">Conexiones</span>
-          </button>
-          <button type="button" id="setNav_data_backup" onclick="switchSettingsSection('data_backup')" data-group="sistema" data-keywords="sesiones datos respaldo backup json indexeddb sqlite apk version" class="shrink-0 md:w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 text-slate-300 hover:bg-slate-800">
-            <span>💾</span><span class="whitespace-nowrap">Datos y Respaldo</span>
-          </button>
-        </nav>
+      <div class="settings-layout flex-1 min-h-0 flex overflow-hidden">
+        <aside id="settingsNavPane" class="settings-nav-pane flex-col shrink-0 bg-slate-950 md:border-r md:border-slate-800">
+          <div class="px-3 pt-3 pb-2 shrink-0">
+            <div class="settings-search-wrap relative flex items-center">
+              <svg class="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input id="settingsSectionSearch" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" oninput="filterSettingsSections(this.value)" placeholder="Buscar ajustes..." aria-label="Buscar secciones de configuración" class="w-full min-h-[40px] pl-9 pr-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-sm md:text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-sky-500" />
+            </div>
+          </div>
 
-        <div id="settingsContentPane" class="flex-1 overflow-y-auto p-2.5 sm:p-4 text-xs">
+          <nav id="settingsNavList" aria-label="Secciones de configuración" class="settings-nav-list flex-1 min-h-0 overflow-y-auto px-3 pb-6 space-y-4">
+            <div class="settings-group-block" data-group="preferencias">
+              <div class="settings-group-label" aria-hidden="true">Preferencias</div>
+              <div class="settings-group-card">
+                <button type="button" id="setNav_appearance" onclick="switchSettingsSection('appearance')" data-group="preferencias" data-keywords="apariencia tema claro oscuro pantalla mantener activa compacto" class="settings-row is-active" aria-current="page">
+                  <span class="settings-row-icon bg-sky-500/15 text-sky-300" aria-hidden="true">🎨</span>
+                  <span class="settings-row-body">
+                    <span class="settings-row-title">Apariencia</span>
+                    <span id="setNavSum_appearance" class="settings-row-summary">Oscuro</span>
+                  </span>
+                  <svg class="settings-row-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                </button>
+                <button type="button" id="setNav_audio" onclick="switchSettingsSection('audio')" data-group="preferencias" data-keywords="sonido audio alertas alarma volumen tono dtc dpf temperatura bateria" class="settings-row">
+                  <span class="settings-row-icon bg-amber-500/15 text-amber-300" aria-hidden="true">🔔</span>
+                  <span class="settings-row-body">
+                    <span class="settings-row-title">Audio y Alertas</span>
+                    <span id="setNavSum_audio" class="settings-row-summary">Activado • 25%</span>
+                  </span>
+                  <svg class="settings-row-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                </button>
+                <button type="button" id="setNav_telemetry_network" onclick="switchSettingsSection('telemetry_network')" data-group="preferencias" data-keywords="telemetria red polling demo cloud bridge wifi ble serial baud" class="settings-row">
+                  <span class="settings-row-icon bg-cyan-500/15 text-cyan-300" aria-hidden="true">📡</span>
+                  <span class="settings-row-body">
+                    <span class="settings-row-title">Telemetría y Red</span>
+                    <span id="setNavSum_telemetry_network" class="settings-row-summary">Auto • 450 ms</span>
+                  </span>
+                  <svg class="settings-row-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="settings-group-block" data-group="catalogo">
+              <div class="settings-group-label" aria-hidden="true">Catálogo</div>
+              <div class="settings-group-card">
+                <button type="button" id="setNav_vehicles" onclick="switchSettingsSection('vehicles')" data-group="catalogo" data-keywords="vehiculos perfiles clonar herencia vin" class="settings-row">
+                  <span class="settings-row-icon bg-emerald-500/15 text-emerald-300" aria-hidden="true">🚘</span>
+                  <span class="settings-row-body">
+                    <span class="settings-row-title">Vehículos</span>
+                    <span id="setNavSum_vehicles" class="settings-row-summary">Perfiles y herencia</span>
+                  </span>
+                  <svg class="settings-row-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                </button>
+                <button type="button" id="setNav_modules" onclick="switchSettingsSection('modules')" data-group="catalogo" data-keywords="modulos ecu can tx rx keepalive baud protocolo" class="settings-row">
+                  <span class="settings-row-icon bg-indigo-500/15 text-indigo-300" aria-hidden="true">🧩</span>
+                  <span class="settings-row-body">
+                    <span class="settings-row-title">Módulos ECU</span>
+                    <span id="setNavSum_modules" class="settings-row-summary">Direcciones CAN y protocolos</span>
+                  </span>
+                  <svg class="settings-row-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                </button>
+                <button type="button" id="setNav_signals" onclick="switchSettingsSection('signals')" data-group="catalogo" data-keywords="senales pids dids formulas decodificacion umbrales" class="settings-row">
+                  <span class="settings-row-icon bg-purple-500/15 text-purple-300" aria-hidden="true">📊</span>
+                  <span class="settings-row-body">
+                    <span class="settings-row-title">Señales y PIDs</span>
+                    <span id="setNavSum_signals" class="settings-row-summary">Fórmulas y umbrales</span>
+                  </span>
+                  <svg class="settings-row-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                </button>
+                <button type="button" id="setNav_functions" onclick="switchSettingsSection('functions')" data-group="catalogo" data-keywords="funciones presets comandos uds diagnostico" class="settings-row">
+                  <span class="settings-row-icon bg-yellow-500/15 text-yellow-300" aria-hidden="true">⚡</span>
+                  <span class="settings-row-body">
+                    <span class="settings-row-title">Funciones</span>
+                    <span id="setNavSum_functions" class="settings-row-summary">Presets y rutinas UDS</span>
+                  </span>
+                  <svg class="settings-row-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                </button>
+                <button type="button" id="setNav_configs" onclick="switchSettingsSection('configs')" data-group="catalogo" data-keywords="configs configuraciones dpf hollin regeneracion json" class="settings-row">
+                  <span class="settings-row-icon bg-teal-500/15 text-teal-300" aria-hidden="true">🛡️</span>
+                  <span class="settings-row-body">
+                    <span class="settings-row-title">Configs y DPF</span>
+                    <span id="setNavSum_configs" class="settings-row-summary">Parámetros JSON y DPF</span>
+                  </span>
+                  <svg class="settings-row-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="settings-group-block" data-group="sistema">
+              <div class="settings-group-label" aria-hidden="true">Sistema</div>
+              <div class="settings-group-card">
+                <button type="button" id="setNav_connections" onclick="switchSettingsSection('connections')" data-group="sistema" data-keywords="conexiones guardadas wifi ble serial demo predeterminada" class="settings-row">
+                  <span class="settings-row-icon bg-blue-500/15 text-blue-300" aria-hidden="true">🔌</span>
+                  <span class="settings-row-body">
+                    <span class="settings-row-title">Conexiones</span>
+                    <span id="setNavSum_connections" class="settings-row-summary">Adaptadores guardados</span>
+                  </span>
+                  <svg class="settings-row-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                </button>
+                <button type="button" id="setNav_data_backup" onclick="switchSettingsSection('data_backup')" data-group="sistema" data-keywords="sesiones datos respaldo backup json indexeddb sqlite apk version" class="settings-row">
+                  <span class="settings-row-icon bg-slate-500/20 text-slate-200" aria-hidden="true">💾</span>
+                  <span class="settings-row-body">
+                    <span class="settings-row-title">Datos y Respaldo</span>
+                    <span id="setNavSum_data_backup" class="settings-row-summary">Sesiones, respaldo y versión</span>
+                  </span>
+                  <svg class="settings-row-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div id="settingsSearchEmpty" class="hidden py-10 px-4 text-center text-xs text-slate-400">
+              No se encontraron ajustes que coincidan con tu búsqueda.
+            </div>
+          </nav>
+        </aside>
+
+        <div id="settingsContentPane" class="settings-content-pane flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 text-xs">
           <div class="max-w-5xl mx-auto space-y-3">
           <!-- 1. APARIENCIA Y PANTALLA -->
           <section id="setSec_appearance" class="space-y-4">
