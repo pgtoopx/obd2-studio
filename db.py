@@ -2247,19 +2247,27 @@ class StudioDB:
         iso_time = _utc_now()
         rows = []
         for s in samples:
+            if not isinstance(s, dict):
+                continue
+            sig_key = str(s.get("signal_key") or "").strip()
+            if not sig_key:
+                continue
             val = s.get("value")
             val_num = float(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else None
             val_text = None if val_num is not None else (str(val) if val is not None else None)
+            sample_iso = str(s.get("iso_time") or "").strip() or iso_time
             rows.append((
                 session_id,
                 s.get("ts", now_ts),
-                iso_time,
-                s["signal_key"],
+                sample_iso,
+                sig_key,
                 val_num,
                 val_text,
                 s.get("unit", ""),
                 s.get("raw_hex", ""),
             ))
+        if not rows:
+            return 0
         with self._lock:
             with self._connect() as conn:
                 if replace:
@@ -2483,6 +2491,7 @@ class StudioDB:
         session_id=None,
         finalize=True,
         app_logs=None,
+        metadata=None,
     ):
         """Importa tramas desde texto JSONL (RawBusBuffer o raw_bus_logs) en una nueva sesión o anexa un lote a una existente."""
         if not isinstance(jsonl_text, str) or not jsonl_text.strip():
@@ -2605,22 +2614,31 @@ class StudioDB:
             raise ValueError("No se encontraron entradas JSONL válidas para importar")
 
         session_status = "closed" if finalize else "importing"
+        meta = metadata if isinstance(metadata, dict) else {}
 
         with self._lock:
             with self._connect() as conn:
                 if session_id is not None:
                     sid = int(session_id)
                     existing = conn.execute(
-                        "SELECT id, summary_json FROM diagnostic_sessions WHERE id = ?",
+                        "SELECT id, ended_at, summary_json FROM diagnostic_sessions WHERE id = ?",
                         (sid,),
                     ).fetchone()
                     if not existing:
                         raise LookupError(f"Sesión #{sid} no encontrada")
                 else:
-                    summary_json = json.dumps(
-                        {"filename": filename, "imported_count": len(rows_to_insert)},
-                        ensure_ascii=False,
-                    )
+                    summary = {"filename": filename, "imported_count": len(rows_to_insert)}
+                    for key in ("recording_id", "origin", "capture_mode", "transport"):
+                        val = meta.get(key)
+                        if isinstance(val, str) and val.strip():
+                            summary[key] = val.strip()
+                    started_at = str(meta.get("started_at") or "").strip() or now_iso
+                    ended_at = str(meta.get("ended_at") or "").strip() or now_iso
+                    if str(meta.get("ended_at") or "").strip():
+                        summary["ended_at_source"] = "client"
+                    protocol_val = str(meta.get("protocol") or "").strip() or "JSONL"
+                    adapter_val = str(meta.get("adapter_version") or "").strip() or (filename or "JSONL Import")
+                    summary_json = json.dumps(summary, ensure_ascii=False)
                     resolved_slug = None
                     if vehicle_slug:
                         exists = conn.execute(
@@ -2634,9 +2652,9 @@ class StudioDB:
                         """
                         INSERT INTO diagnostic_sessions
                         (vehicle_slug, connection_id, mode, adapter_version, protocol, vin, status, started_at, ended_at, summary_json)
-                        VALUES (?, NULL, 'imported_jsonl', ?, 'JSONL', ?, ?, ?, ?, ?)
+                        VALUES (?, NULL, 'imported_jsonl', ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (resolved_slug, filename or "JSONL Import", vin, session_status, now_iso, now_iso, summary_json),
+                        (resolved_slug, adapter_val, protocol_val, vin, session_status, started_at, ended_at, summary_json),
                     )
                     sid = cur.lastrowid
 
@@ -2678,6 +2696,11 @@ class StudioDB:
                     if filename and not summary.get("filename"):
                         summary["filename"] = filename
                     summary["imported_count"] = total_count
+                    next_ended_at = (
+                        existing["ended_at"]
+                        if summary.get("ended_at_source") == "client" and existing["ended_at"]
+                        else now_iso
+                    )
 
                     conn.execute(
                         """
@@ -2685,7 +2708,7 @@ class StudioDB:
                         SET status = ?, ended_at = ?, summary_json = ?
                         WHERE id = ?
                         """,
-                        (session_status, now_iso, json.dumps(summary, ensure_ascii=False), sid),
+                        (session_status, next_ended_at, json.dumps(summary, ensure_ascii=False), sid),
                     )
                 else:
                     total_count = len(rows_to_insert)

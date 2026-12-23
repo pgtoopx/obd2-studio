@@ -36,7 +36,7 @@ function renderModulesAndFunctions() {
   const modGrid = document.getElementById("modulesTopologyGrid");
   if (modGrid) {
     if (!modules.length) {
-      modGrid.innerHTML = `<div class="col-span-full text-xs text-slate-400 p-4 text-center">No hay módulos configurados para este vehículo.</div>`;
+      modGrid.innerHTML = `<div class="col-span-full text-xs text-slate-400 p-3 text-center">No hay módulos configurados para este vehículo.</div>`;
     } else {
       modGrid.innerHTML = modules.map((m) => {
         const st = m.discovery_status || "assumed";
@@ -46,32 +46,32 @@ function renderModulesAndFunctions() {
             ? "bg-sky-500/20 text-sky-300 border-sky-500/40"
             : "bg-amber-500/20 text-amber-300 border-amber-500/40";
         return `
-          <div class="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-3 min-w-0">
-            <div class="min-w-0">
-              <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0">
-                  <span class="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 font-mono text-xs font-bold">${escapeHtml(m.code)}</span>
-                  <h3 class="text-sm font-bold text-white mt-1.5 break-words">${escapeHtml(m.name)}</h3>
+          <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 flex flex-col justify-between gap-2 min-w-0">
+            <div class="min-w-0 space-y-1.5">
+              <div class="flex items-start justify-between gap-1.5">
+                <div class="min-w-0 flex flex-wrap items-center gap-1.5">
+                  <span class="chip-meta bg-sky-500/15 border border-sky-500/30 text-sky-300 font-mono font-bold">${escapeHtml(m.code)}</span>
+                  <h3 class="text-xs font-bold text-white leading-tight break-words min-w-0">${escapeHtml(m.name)}</h3>
                 </div>
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ${stCls}">${escapeHtml(_discoveryStatusLabel(st))}</span>
+                <span class="chip-meta shrink-0 font-bold border ${stCls}">${escapeHtml(_discoveryStatusLabel(st))}</span>
               </div>
-              <div class="mt-2 grid grid-cols-2 gap-1.5 text-[11px] font-mono text-slate-400">
-                <div>Proto: <span class="text-slate-200">${escapeHtml(m.protocol || "obd2_j1979")}</span></div>
-                <div>Bus: <span class="text-sky-300 font-bold">${escapeHtml(m.bus_protocol || "ATSP6")}</span></div>
-                <div>TX→RX: <span class="text-slate-200">${escapeHtml(m.tx_id || "7DF")} → ${escapeHtml(m.rx_id || "*")}</span></div>
-                <div>Sesión: <span class="text-slate-200">${escapeHtml(m.session_cmd || "--")}</span></div>
-                <div>Velocidad: <span class="text-slate-200">${escapeHtml(m.can_baud || 500)} kbps</span></div>
+              <div class="flex flex-wrap gap-1 font-mono text-slate-400">
+                <span class="chip-meta bg-slate-900 border border-slate-800">Proto: <strong class="text-slate-200 ml-1">${escapeHtml(m.protocol || "obd2_j1979")}</strong></span>
+                <span class="chip-meta bg-slate-900 border border-slate-800 text-sky-300 font-bold">${escapeHtml(m.bus_protocol || "ATSP6")}</span>
+                <span class="chip-meta bg-slate-900 border border-slate-800 text-slate-200">${escapeHtml(m.tx_id || "7DF")}→${escapeHtml(m.rx_id || "*")}</span>
+                <span class="chip-meta bg-slate-900 border border-slate-800">Ses: <strong class="text-slate-200 ml-0.5">${escapeHtml(m.session_cmd || "--")}</strong></span>
+                <span class="chip-meta bg-slate-900 border border-slate-800 text-slate-300">${escapeHtml(m.can_baud || 500)}k</span>
               </div>
-              ${m.notes ? `<p class="text-[11px] text-slate-400 mt-2">${escapeHtml(m.notes)}</p>` : ""}
+              ${m.notes ? `<p class="text-[10px] text-slate-400 leading-snug line-clamp-2">${escapeHtml(m.notes)}</p>` : ""}
             </div>
-            <div class="flex flex-wrap gap-1.5 pt-2 border-t border-slate-800/80">
-              <button onclick="readModuleIdentSheet('${escapeHtml(m.code)}')" class="min-h-[36px] px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">🪪 Ficha ECU (F180–F19E)</button>
-              <button onclick="readModuleDtcsDetailed('${escapeHtml(m.code)}')" class="min-h-[36px] px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30">🚨 DTCs UDS (19 02/04/06)</button>
-              <button onclick="clearModuleDtcs('${escapeHtml(m.code)}')" class="min-h-[36px] px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30">🧹 Borrar DTCs (14)</button>
-              <button onclick="selectModuleForDidSweep('${escapeHtml(m.code)}')" class="min-h-[36px] px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30">🔎 Barrer DIDs</button>
-              <button onclick="switchToModule('${escapeHtml(m.code)}')" class="min-h-[36px] px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">🔀 Activar Bus</button>
-              <button type="button" onclick="openModuleModal('${escapeHtml(m.code)}')" aria-label="Editar módulo ${escapeHtml(m.code)}" title="Editar módulo ${escapeHtml(m.code)}" class="min-h-[36px] px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 transition">✏️ Editar</button>
-              <button type="button" onclick="deleteModuleProfile('${escapeHtml(m.code)}')" aria-label="Eliminar módulo ${escapeHtml(m.code)}" title="Eliminar módulo ${escapeHtml(m.code)}" class="min-h-[36px] px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 transition">🗑️ Eliminar</button>
+            <div class="flex flex-wrap items-center gap-1 pt-1.5 border-t border-slate-800/80">
+              <button onclick="readModuleIdentSheet('${escapeHtml(m.code)}')" title="Ficha ECU (F180–F19E)" class="btn-icon-sm bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">🪪 Ficha ECU</button>
+              <button onclick="readModuleDtcsDetailed('${escapeHtml(m.code)}')" title="DTCs UDS (19 02/04/06)" class="btn-icon-sm bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30">🚨 DTCs</button>
+              <button onclick="clearModuleDtcs('${escapeHtml(m.code)}')" title="Borrar DTCs (14)" class="btn-icon-sm bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30">🧹 Borrar</button>
+              <button onclick="selectModuleForDidSweep('${escapeHtml(m.code)}')" title="Barrer DIDs" class="btn-icon-sm bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30">🔎 DIDs</button>
+              <button onclick="switchToModule('${escapeHtml(m.code)}')" title="Activar Bus" class="btn-icon-sm bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">🔀 Bus</button>
+              <button type="button" onclick="openModuleModal('${escapeHtml(m.code)}')" aria-label="Editar módulo ${escapeHtml(m.code)}" title="Editar módulo ${escapeHtml(m.code)}" class="btn-icon-sm bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">✏️</button>
+              <button type="button" onclick="deleteModuleProfile('${escapeHtml(m.code)}')" aria-label="Eliminar módulo ${escapeHtml(m.code)}" title="Eliminar módulo ${escapeHtml(m.code)}" class="btn-icon-sm bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30">🗑️</button>
             </div>
           </div>`;
       }).join("");
@@ -82,7 +82,7 @@ function renderModulesAndFunctions() {
   const fnGrid = document.getElementById("vehicleFunctionsGrid");
   if (fnGrid) {
     if (!funcs.length) {
-      fnGrid.innerHTML = `<div class="col-span-full text-xs text-slate-400 p-4 text-center">No hay funciones definidas para este vehículo.</div>`;
+      fnGrid.innerHTML = `<div class="col-span-full text-xs text-slate-400 p-3 text-center">No hay funciones definidas para este vehículo.</div>`;
     } else {
       fnGrid.innerHTML = funcs.map((f) => {
         const safety = f.safety_level || "read_only";
@@ -92,19 +92,19 @@ function renderModulesAndFunctions() {
         const typeLabel = f.function_type === "live_preset" ? "Preset en vivo" : f.function_type || "Función";
         const isLive = f.function_type === "live_preset";
         return `
-          <div class="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-3">
-            <div>
-              <div class="flex flex-wrap items-center justify-between gap-1.5">
-                <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-800 text-sky-300">${escapeHtml(f.module_code || "ECM")} • ${escapeHtml(typeLabel)}</span>
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ${safetyCls}">${escapeHtml(_safetyLabel(safety))}</span>
+          <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 flex flex-col justify-between gap-2 min-w-0">
+            <div class="min-w-0 space-y-1">
+              <div class="flex flex-wrap items-center justify-between gap-1">
+                <span class="chip-meta font-mono font-bold bg-slate-800 text-sky-300">${escapeHtml(f.module_code || "ECM")} • ${escapeHtml(typeLabel)}</span>
+                <span class="chip-meta font-bold border ${safetyCls}">${escapeHtml(_safetyLabel(safety))}</span>
               </div>
-              <h3 class="text-sm font-bold text-white mt-2">${escapeHtml(f.name)}</h3>
-              <p class="text-[11px] text-slate-400 mt-1">${escapeHtml(f.description || "")}</p>
-              <div class="mt-2 text-[10px] font-mono text-slate-500">
+              <h3 class="text-xs font-bold text-white leading-snug break-words">${escapeHtml(f.name)}</h3>
+              ${f.description ? `<p class="text-[10px] text-slate-400 leading-snug line-clamp-2">${escapeHtml(f.description)}</p>` : ""}
+              <div class="text-[10px] font-mono text-slate-500 truncate">
                 ${isLive ? `Señales (${(f.watch_ids || []).length}): ${escapeHtml((f.watch_ids || []).join(", "))}` : `Comandos: ${escapeHtml((f.commands || []).join(", "))}`}
               </div>
             </div>
-            <button onclick="executeVehicleFunction('${escapeHtml(f.code)}')" class="w-full py-2 rounded-xl text-xs font-bold transition ${isLive ? "bg-emerald-500 hover:bg-emerald-400 text-slate-950" : "bg-sky-500 hover:bg-sky-400 text-slate-950"}">
+            <button onclick="executeVehicleFunction('${escapeHtml(f.code)}')" class="w-full min-h-[32px] py-1.5 rounded-lg text-[11px] font-bold transition ${isLive ? "bg-emerald-500 hover:bg-emerald-400 text-slate-950" : "bg-sky-500 hover:bg-sky-400 text-slate-950"}">
               ${isLive ? "📊 Aplicar preset al Monitor" : "▶ Ejecutar función"}
             </button>
           </div>`;
@@ -156,30 +156,35 @@ async function runEcuDiscovery() {
             ? "KWP2000"
             : (e.supports_uds ? "UDS OK" : "OBD-II");
           return `
-          <div class="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-2 text-xs">
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-mono font-bold text-sky-300">${escapeHtml(e.suggested_code || "ECU")} • ${escapeHtml(e.tx_id)} → ${escapeHtml(e.rx_id)}</span>
-              <div class="flex items-center gap-1">
-                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-sky-300 border border-slate-700">${escapeHtml(e.bus_protocol || "ATSP6")}</span>
-                <span class="px-2 py-0.5 rounded text-[10px] font-bold ${e.supports_uds ? "bg-emerald-500/20 text-emerald-300" : "bg-slate-800 text-slate-300"}">
+          <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 space-y-1.5 text-xs min-w-0">
+            <div class="flex flex-wrap items-center justify-between gap-1.5">
+              <div class="flex flex-wrap items-center gap-1 min-w-0">
+                <span class="chip-meta font-mono font-bold bg-sky-500/15 border border-sky-500/30 text-sky-300">${escapeHtml(e.suggested_code || "ECU")}</span>
+                <span class="chip-meta font-mono bg-slate-950 border border-slate-800 text-slate-200">${escapeHtml(e.tx_id)}→${escapeHtml(e.rx_id)}</span>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <span class="chip-meta font-mono bg-slate-800 text-sky-300 border border-slate-700">${escapeHtml(e.bus_protocol || "ATSP6")}</span>
+                <span class="chip-meta font-bold ${e.supports_uds ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30" : "bg-slate-800 text-slate-300 border border-slate-700"}">
                   ${protoBadge}
                 </span>
               </div>
             </div>
-            <div class="text-[11px] font-mono text-slate-400">
-              Sistema: <span class="text-slate-200">${escapeHtml(e.system_name || e.name || "--")}</span><br/>
-              VIN: <span class="text-slate-200">${escapeHtml(e.vin || "--")}</span><br/>
-              Parte OEM: <span class="text-slate-200">${escapeHtml(e.part_number || "--")}</span>
+            <div class="text-[10px] font-mono text-slate-400 space-y-0.5 leading-snug">
+              <div class="truncate">Sistema: <span class="text-slate-200">${escapeHtml(e.system_name || e.name || "--")}</span></div>
+              <div class="flex flex-wrap gap-x-3 gap-y-0.5">
+                <span class="truncate">VIN: <span class="text-slate-200">${escapeHtml(e.vin || "--")}</span></span>
+                <span class="truncate">OEM: <span class="text-slate-200">${escapeHtml(e.part_number || "--")}</span></span>
+              </div>
             </div>
-            <div class="flex flex-wrap gap-1.5 pt-1">
-              <button onclick="switchDiscoveredModule(${idx})" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
-                🔀 Activar Bus
+            <div class="flex flex-wrap items-center gap-1 pt-1.5 border-t border-slate-800/80">
+              <button onclick="switchDiscoveredModule(${idx})" class="btn-icon-sm bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
+                🔀 Bus
               </button>
-              <button onclick="identifyDiscoveredModule(${idx})" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">
+              <button onclick="identifyDiscoveredModule(${idx})" class="btn-icon-sm bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">
                 🪪 Identificar
               </button>
-              <button onclick="saveDiscoveredModule(${idx})" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">
-                💾 Guardar en perfil
+              <button onclick="saveDiscoveredModule(${idx})" class="btn-icon-sm bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">
+                💾 Guardar
               </button>
             </div>
           </div>`;
@@ -460,7 +465,7 @@ async function readModuleIdentSheet(moduleCode) {
     if (typeof updateClientRawCount === "function") updateClientRawCount();
     if (!res || !res.ok) {
       span?.fail(res?.error || "Failed reading ECU ident sheet", { moduleCode });
-      if (contentEl) contentEl.innerHTML = `<div class="text-xs text-red-300 p-3 rounded-xl bg-red-950/30 border border-red-500/30">${escapeHtml(res?.error || "No se pudo leer la ficha ECU.")}</div>`;
+      if (contentEl) contentEl.innerHTML = `<div class="text-xs text-red-300 p-2.5 rounded-xl bg-red-950/30 border border-red-500/30">${escapeHtml(res?.error || "No se pudo leer la ficha ECU.")}</div>`;
       return;
     }
 
@@ -476,27 +481,27 @@ async function readModuleIdentSheet(moduleCode) {
     if (contentEl) {
       contentEl.innerHTML = `
       <div class="overflow-x-auto rounded-xl border border-slate-800">
-        <table class="w-full text-left text-xs">
-          <thead class="bg-slate-900 text-slate-400 font-mono text-[11px]">
+        <table class="w-full text-left text-[11px]">
+          <thead class="bg-slate-900 text-slate-400 font-mono text-[10px]">
             <tr>
-              <th class="py-2 px-3">DID</th>
-              <th class="py-2 px-3">Descripción ISO 14229</th>
-              <th class="py-2 px-3">Valor decodificado</th>
-              <th class="py-2 px-3">Bytes Hex</th>
-              <th class="py-2 px-3">Estado</th>
+              <th class="py-1.5 px-2">DID</th>
+              <th class="py-1.5 px-2">Descripción ISO 14229</th>
+              <th class="py-1.5 px-2">Valor decodificado</th>
+              <th class="py-1.5 px-2">Bytes Hex</th>
+              <th class="py-1.5 px-2">Estado</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-800/80 bg-slate-950/70">
             ${dids.map((d) => `
               <tr class="hover:bg-slate-900/50">
-                <td class="py-2 px-3 font-mono font-bold text-sky-300">${escapeHtml(d.did)}</td>
-                <td class="py-2 px-3 text-slate-300">${escapeHtml(d.label)}</td>
-                <td class="py-2 px-3 font-mono font-semibold ${d.ok ? "text-emerald-300" : "text-slate-500"}">${d.ok ? escapeHtml(d.value ?? "--") : "--"}</td>
-                <td class="py-2 px-3 font-mono text-[11px] text-slate-400">${d.ok ? escapeHtml(d.raw_hex || "--") : ""}</td>
-                <td class="py-2 px-3 text-[11px]">
+                <td class="py-1.5 px-2 font-mono font-bold text-sky-300 whitespace-nowrap">${escapeHtml(d.did)}</td>
+                <td class="py-1.5 px-2 text-slate-300">${escapeHtml(d.label)}</td>
+                <td class="py-1.5 px-2 font-mono font-semibold ${d.ok ? "text-emerald-300" : "text-slate-500"}">${d.ok ? escapeHtml(d.value ?? "--") : "--"}</td>
+                <td class="py-1.5 px-2 font-mono text-[10px] text-slate-400">${d.ok ? escapeHtml(d.raw_hex || "--") : ""}</td>
+                <td class="py-1.5 px-2">
                   ${d.ok
-                    ? `<span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">OK</span>`
-                    : `<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono">${escapeHtml(d.nrc ? `NRC 0x${d.nrc.nrc}` : (d.error || "N/D"))}</span>`}
+                    ? `<span class="chip-meta bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">OK</span>`
+                    : `<span class="chip-meta bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono">${escapeHtml(d.nrc ? `NRC 0x${d.nrc.nrc}` : (d.error || "N/D"))}</span>`}
                 </td>
               </tr>`).join("")}
           </tbody>
@@ -520,13 +525,13 @@ function _renderSnapshotHtml(snap) {
     return `<div class="text-[11px] text-slate-400 font-mono">Instantánea (19 04): Sin registros almacenados.</div>`;
   }
   return recs.map((r) => `
-    <div class="p-2.5 rounded-lg bg-slate-900/90 border border-slate-700/80 space-y-1.5">
-      <div class="text-[11px] font-mono font-bold text-sky-300">Instantánea registro 0x${escapeHtml(r.record_number)} (${(r.items || []).length} DIDs)</div>
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+    <div class="p-2 rounded-lg bg-slate-900/90 border border-slate-700/80 space-y-1">
+      <div class="text-[10px] font-mono font-bold text-sky-300">Instantánea registro 0x${escapeHtml(r.record_number)} (${(r.items || []).length} DIDs)</div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1">
         ${(r.items || []).map((it) => `
-          <div class="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-[11px] flex justify-between gap-2">
-            <span class="text-slate-300"><code class="text-sky-400">${escapeHtml(it.did)}</code> ${escapeHtml(it.label)}</span>
-            <span class="font-mono font-bold text-emerald-300">${escapeHtml(it.value ?? "--")} ${escapeHtml(it.unit || "")}</span>
+          <div class="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-[10px] flex justify-between gap-2">
+            <span class="text-slate-300 truncate"><code class="text-sky-400">${escapeHtml(it.did)}</code> ${escapeHtml(it.label)}</span>
+            <span class="font-mono font-bold text-emerald-300 whitespace-nowrap">${escapeHtml(it.value ?? "--")} ${escapeHtml(it.unit || "")}</span>
           </div>`).join("")}
       </div>
     </div>`).join("");
@@ -535,17 +540,17 @@ function _renderSnapshotHtml(snap) {
 function _renderExtendedDataHtml(ext) {
   if (!ext) return "";
   if (!ext.ok) {
-    return `<div class="text-[11px] text-slate-400 font-mono">Datos extendidos (19 06): ${escapeHtml(ext.nrc ? `NRC 0x${ext.nrc.nrc} (${ext.nrc.description})` : (ext.error || "No disponible"))}</div>`;
+    return `<div class="text-[10px] text-slate-400 font-mono">Datos extendidos (19 06): ${escapeHtml(ext.nrc ? `NRC 0x${ext.nrc.nrc} (${ext.nrc.description})` : (ext.error || "No disponible"))}</div>`;
   }
   const recs = ext.records || [];
   if (!recs.length) {
-    return `<div class="text-[11px] text-slate-400 font-mono">Datos extendidos (19 06): Sin registros adicionales.</div>`;
+    return `<div class="text-[10px] text-slate-400 font-mono">Datos extendidos (19 06): Sin registros adicionales.</div>`;
   }
   return `
-    <div class="p-2.5 rounded-lg bg-slate-900/90 border border-slate-700/80 space-y-1">
-      <div class="text-[11px] font-mono font-bold text-purple-300">Datos extendidos (19 06)</div>
-      <div class="flex flex-wrap gap-2 text-[11px] font-mono">
-        ${recs.map((r) => `<span class="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-slate-200">Reg 0x${escapeHtml(r.record_number)}: <strong class="text-purple-300">${escapeHtml(r.data_hex || "--")}</strong>${r.uint_be !== null && r.uint_be !== undefined ? ` (${escapeHtml(r.uint_be)})` : ""}</span>`).join("")}
+    <div class="p-2 rounded-lg bg-slate-900/90 border border-slate-700/80 space-y-1">
+      <div class="text-[10px] font-mono font-bold text-purple-300">Datos extendidos (19 06)</div>
+      <div class="flex flex-wrap gap-1 font-mono">
+        ${recs.map((r) => `<span class="chip-meta bg-slate-950 border border-slate-800 text-slate-200">Reg 0x${escapeHtml(r.record_number)}: <strong class="text-purple-300 ml-0.5">${escapeHtml(r.data_hex || "--")}</strong>${r.uint_be !== null && r.uint_be !== undefined ? ` (${escapeHtml(r.uint_be)})` : ""}</span>`).join("")}
       </div>
     </div>`;
 }
@@ -594,17 +599,17 @@ async function readModuleDtcsDetailed(moduleCode) {
   }
   if (contentEl) {
     if (!dtcs.length) {
-      contentEl.innerHTML = `<div class="px-3 py-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/30 text-xs text-emerald-300">✅ Módulo ${escapeHtml(moduleCode)} sin DTCs registrados.</div>`;
+      contentEl.innerHTML = `<div class="px-2.5 py-2 rounded-xl bg-emerald-950/30 border border-emerald-500/30 text-xs text-emerald-300">✅ Módulo ${escapeHtml(moduleCode)} sin DTCs registrados.</div>`;
     } else {
       contentEl.innerHTML = dtcs.map((dt) => {
         const flags = Object.entries(dt.status_flags || {}).filter(([, v]) => v).map(([k]) => k).join(", ");
         return `
-          <div class="p-3 rounded-xl bg-red-950/20 border border-red-500/30 space-y-2 text-xs">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="font-mono font-black text-sm text-red-300">${escapeHtml(dt.full_code || dt.code)}</span>
-              ${dt.status_hex ? `<span class="font-mono text-[10px] text-slate-400">Estado 0x${escapeHtml(dt.status_hex)}${flags ? ` (${escapeHtml(flags)})` : ""}</span>` : `<span class="font-mono text-[10px] text-slate-400">Modo ${escapeHtml(dt.mode_cmd || "03")}</span>`}
+          <div class="p-2.5 rounded-xl bg-red-950/20 border border-red-500/30 space-y-1.5 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-1.5">
+              <span class="font-mono font-black text-xs sm:text-sm text-red-300">${escapeHtml(dt.full_code || dt.code)}</span>
+              ${dt.status_hex ? `<span class="chip-meta font-mono bg-slate-950/60 border border-slate-800 text-slate-400">Estado 0x${escapeHtml(dt.status_hex)}${flags ? ` (${escapeHtml(flags)})` : ""}</span>` : `<span class="chip-meta font-mono bg-slate-950/60 border border-slate-800 text-slate-400">Modo ${escapeHtml(dt.mode_cmd || "03")}</span>`}
             </div>
-            <div class="text-slate-200">${escapeHtml(dt.description || "")}</div>
+            <div class="text-[11px] text-slate-200 leading-snug">${escapeHtml(dt.description || "")}</div>
             ${_renderSnapshotHtml(dt.snapshot)}
             ${_renderExtendedDataHtml(dt.extended_data)}
           </div>`;
@@ -794,29 +799,29 @@ async function runDidSweep() {
     const hits = res.hits || [];
     const nrcCount = res.nrc_count ?? (res.nrc_responses || []).length;
     const savedHtml = savedSummary
-      ? `<span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Catálogo: +${(savedSummary.inserted || []).length} nuevas, ${(savedSummary.updated || []).length} act., ${(savedSummary.skipped_verified || []).length} verificadas protegidas</span>`
+      ? `<span class="chip-meta bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Catálogo: +${(savedSummary.inserted || []).length} nuevas, ${(savedSummary.updated || []).length} act., ${(savedSummary.skipped_verified || []).length} protegidas</span>`
       : "";
 
     const hitsTable = hits.length
       ? `<div class="overflow-x-auto rounded-xl border border-slate-800 text-left">
-          <table class="w-full text-xs">
-            <thead class="bg-slate-900 text-slate-400 font-mono text-[11px]">
+          <table class="w-full text-[11px]">
+            <thead class="bg-slate-900 text-slate-400 font-mono text-[10px]">
               <tr>
-                <th class="py-2 px-3">DID</th>
-                <th class="py-2 px-3">Etiqueta / Nota</th>
-                <th class="py-2 px-3">Bytes</th>
-                <th class="py-2 px-3">Datos Hex (62)</th>
-                <th class="py-2 px-3">Vista previa ASCII</th>
+                <th class="py-1.5 px-2">DID</th>
+                <th class="py-1.5 px-2">Etiqueta / Nota</th>
+                <th class="py-1.5 px-2">Bytes</th>
+                <th class="py-1.5 px-2">Datos Hex (62)</th>
+                <th class="py-1.5 px-2">Vista previa ASCII</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-800/80 bg-slate-950/70">
               ${hits.map((h) => `
                 <tr class="hover:bg-slate-900/50">
-                  <td class="py-2 px-3 font-mono font-bold text-indigo-300">${escapeHtml(h.did)}</td>
-                  <td class="py-2 px-3 text-slate-300">${escapeHtml(h.known_label || "DID propietario")}</td>
-                  <td class="py-2 px-3 font-mono text-slate-400">${escapeHtml(h.byte_length)}</td>
-                  <td class="py-2 px-3 font-mono text-emerald-300">${escapeHtml(h.payload_hex)}</td>
-                  <td class="py-2 px-3 font-mono text-slate-200">${escapeHtml(h.ascii_preview || "--")}</td>
+                  <td class="py-1.5 px-2 font-mono font-bold text-indigo-300 whitespace-nowrap">${escapeHtml(h.did)}</td>
+                  <td class="py-1.5 px-2 text-slate-300">${escapeHtml(h.known_label || "DID propietario")}</td>
+                  <td class="py-1.5 px-2 font-mono text-slate-400">${escapeHtml(h.byte_length)}</td>
+                  <td class="py-1.5 px-2 font-mono text-emerald-300">${escapeHtml(h.payload_hex)}</td>
+                  <td class="py-1.5 px-2 font-mono text-slate-200">${escapeHtml(h.ascii_preview || "--")}</td>
                 </tr>`).join("")}
             </tbody>
           </table>
@@ -824,23 +829,23 @@ async function runDidSweep() {
       : `<div class="text-xs text-slate-400 py-2">No se detectaron respuestas positivas <code>62</code> en el rango ${escapeHtml(res.start_did)}..${escapeHtml(res.end_did)}.</div>`;
 
     const nrcSummaryHtml = nrcCount
-      ? `<details class="text-left bg-slate-900/60 border border-slate-800 rounded-xl p-2.5">
+      ? `<details class="text-left bg-slate-900/60 border border-slate-800 rounded-xl p-2">
           <summary class="cursor-pointer text-[11px] font-mono text-amber-300 font-semibold">Respuestas NRC 7F 22 (${nrcCount}) — clic para ver detalle</summary>
-          <div class="mt-2 flex flex-wrap gap-1.5 text-[10px] font-mono">
-            ${(res.nrc_responses || []).slice(0, 64).map((n) => `<span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300">${escapeHtml(n.did)}: <strong class="text-amber-300">0x${escapeHtml(n.nrc)}</strong></span>`).join("")}
+          <div class="mt-1.5 flex flex-wrap gap-1 font-mono">
+            ${(res.nrc_responses || []).slice(0, 64).map((n) => `<span class="chip-meta bg-slate-950 border border-slate-800 text-slate-300">${escapeHtml(n.did)}: <strong class="text-amber-300 ml-0.5">0x${escapeHtml(n.nrc)}</strong></span>`).join("")}
           </div>
         </details>`
       : "";
 
     if (outEl) {
       outEl.innerHTML = `
-        <div class="space-y-3 text-left">
-          <div class="flex flex-wrap items-center gap-2 text-[11px] font-mono">
-            <span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200">Rango: ${escapeHtml(res.start_did)}..${escapeHtml(res.end_did)}${res.truncated ? " (máx. 256)" : ""}</span>
-            <span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">Sondeados: ${escapeHtml(res.scanned_count)}</span>
-            <span class="px-2 py-0.5 rounded bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 font-bold">Respuestas 62: ${hits.length}</span>
-            <span class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300">NRCs: ${nrcCount}</span>
-            <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400">Sin datos: ${escapeHtml(res.no_data_count || 0)}</span>
+        <div class="space-y-2 text-left">
+          <div class="flex flex-wrap items-center gap-1.5 font-mono">
+            <span class="chip-meta bg-slate-900 border border-slate-700 text-slate-200">Rango: ${escapeHtml(res.start_did)}..${escapeHtml(res.end_did)}${res.truncated ? " (máx. 256)" : ""}</span>
+            <span class="chip-meta bg-slate-900 border border-slate-700 text-slate-300">Sondeados: ${escapeHtml(res.scanned_count)}</span>
+            <span class="chip-meta bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 font-bold">Respuestas 62: ${hits.length}</span>
+            <span class="chip-meta bg-amber-500/15 border border-amber-500/30 text-amber-300">NRCs: ${nrcCount}</span>
+            <span class="chip-meta bg-slate-800 text-slate-400">Sin datos: ${escapeHtml(res.no_data_count || 0)}</span>
             ${savedHtml}
           </div>
           ${hitsTable}
@@ -939,24 +944,24 @@ function renderFunctionExecutionResult(title, subtitle, res) {
   contentEl.innerHTML = results.map((r) => {
     const decodedHtml = (r.decoded || []).map((d) => {
       if (d.type === "signal") {
-        return `<div class="px-2.5 py-1.5 rounded-lg bg-emerald-950/40 border border-emerald-500/30 text-xs flex justify-between">
-          <span class="text-slate-200 font-semibold">${escapeHtml(d.name)}</span>
-          <span class="font-mono font-bold text-emerald-300">${escapeHtml(d.value)} ${escapeHtml(d.unit)}</span>
+        return `<div class="px-2 py-1 rounded-lg bg-emerald-950/40 border border-emerald-500/30 text-[11px] flex justify-between gap-2">
+          <span class="text-slate-200 font-semibold truncate">${escapeHtml(d.name)}</span>
+          <span class="font-mono font-bold text-emerald-300 whitespace-nowrap">${escapeHtml(d.value)} ${escapeHtml(d.unit)}</span>
         </div>`;
       }
       if (d.type === "uds_dtcs" && d.data) {
         const dtcs = d.data.dtcs || [];
         if (!dtcs.length) {
-          return `<div class="px-2.5 py-1.5 rounded-lg bg-emerald-950/30 border border-emerald-500/30 text-xs text-emerald-300">Sin DTCs UDS registrados (Máscara: ${escapeHtml(d.data.availability_mask || "--")}).</div>`;
+          return `<div class="px-2 py-1 rounded-lg bg-emerald-950/30 border border-emerald-500/30 text-[11px] text-emerald-300">Sin DTCs UDS registrados (Máscara: ${escapeHtml(d.data.availability_mask || "--")}).</div>`;
         }
         return dtcs.map((dt) => {
           const flags = Object.entries(dt.status_flags || {}).filter(([, v]) => v).map(([k]) => k).join(", ");
-          return `<div class="p-2.5 rounded-lg bg-red-950/30 border border-red-500/30 text-xs space-y-1">
-            <div class="flex items-center justify-between">
+          return `<div class="p-2 rounded-lg bg-red-950/30 border border-red-500/30 text-[11px] space-y-0.5">
+            <div class="flex flex-wrap items-center justify-between gap-1">
               <span class="font-mono font-black text-red-300">${escapeHtml(dt.full_code || dt.code)}</span>
-              <span class="font-mono text-[10px] text-slate-400">Estado 0x${escapeHtml(dt.status_hex)} (${escapeHtml(flags)})</span>
+              <span class="chip-meta font-mono bg-slate-950/60 border border-slate-800 text-slate-400">Estado 0x${escapeHtml(dt.status_hex)} (${escapeHtml(flags)})</span>
             </div>
-            <div class="text-slate-200">${escapeHtml(dt.description)}</div>
+            <div class="text-slate-200 leading-snug">${escapeHtml(dt.description)}</div>
           </div>`;
         }).join("");
       }
@@ -967,22 +972,22 @@ function renderFunctionExecutionResult(title, subtitle, res) {
         return _renderExtendedDataHtml(d.data);
       }
       if (d.type === "uds_clear_dtcs" && d.data) {
-        return `<div class="px-2.5 py-1.5 rounded-lg bg-emerald-950/30 border border-emerald-500/30 text-xs text-emerald-300">${escapeHtml(d.data.message || "Memoria UDS borrada (54).")}</div>`;
+        return `<div class="px-2 py-1 rounded-lg bg-emerald-950/30 border border-emerald-500/30 text-[11px] text-emerald-300">${escapeHtml(d.data.message || "Memoria UDS borrada (54).")}</div>`;
       }
       if (d.type === "im_readiness" && d.data?.ok) {
         const sc = d.data.since_clear;
         const ignLabel = d.data.ignition_type === "compression" ? "Diésel (Compresión)" : "Gasolina (Chispa)";
         const mons = [...(sc?.continuous || []), ...(sc?.non_continuous || [])];
-        return `<div class="p-2.5 rounded-lg bg-slate-900 border border-slate-700 text-xs space-y-1.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
+        return `<div class="p-2 rounded-lg bg-slate-900 border border-slate-700 text-[11px] space-y-1">
+          <div class="flex flex-wrap items-center justify-between gap-1.5">
             <span class="font-bold text-sky-300">Readiness ${escapeHtml(d.pid || "0101")} • ${escapeHtml(ignLabel)}</span>
-            <span class="font-mono text-[11px] text-slate-300">MIL: ${d.data.mil_on ? "ENCENDIDO" : "APAGADO"} • DTCs: ${d.data.dtc_count} • ${sc?.ready_count || 0}/${sc?.supported_count || 0} listos</span>
+            <span class="font-mono text-[10px] text-slate-300">MIL: ${d.data.mil_on ? "ENCENDIDO" : "APAGADO"} • DTCs: ${d.data.dtc_count} • ${sc?.ready_count || 0}/${sc?.supported_count || 0} listos</span>
           </div>
-          <div class="flex flex-wrap gap-1.5">
+          <div class="flex flex-wrap gap-1">
             ${mons.map((m) => {
               const cls = m.status === "ready" ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" : m.status === "not_ready" ? "bg-amber-500/15 text-amber-300 border-amber-500/30" : "bg-slate-800 text-slate-500 border-slate-700";
               const stTxt = m.status === "ready" ? "Completado" : m.status === "not_ready" ? "Pendiente" : "N/D";
-              return `<span class="px-2 py-0.5 rounded border text-[10px] font-mono ${cls}">${escapeHtml(m.label)}: ${stTxt}</span>`;
+              return `<span class="chip-meta border font-mono ${cls}">${escapeHtml(m.label)}: ${stTxt}</span>`;
             }).join("")}
           </div>
         </div>`;
@@ -991,26 +996,26 @@ function renderFunctionExecutionResult(title, subtitle, res) {
         const mids = d.data.supported_mids || [];
         const rows = d.data.results || [];
         if (mids.length && !rows.length) {
-          return `<div class="px-2.5 py-1.5 rounded-lg bg-sky-950/30 border border-sky-500/30 text-xs font-mono text-sky-300">MIDs Modo 06 soportados: ${escapeHtml(mids.join(", "))}</div>`;
+          return `<div class="px-2 py-1 rounded-lg bg-sky-950/30 border border-sky-500/30 text-[11px] font-mono text-sky-300">MIDs Modo 06 soportados: ${escapeHtml(mids.join(", "))}</div>`;
         }
         return rows.map((mr) => `
-          <div class="px-2.5 py-1.5 rounded-lg bg-slate-900 border ${mr.passed ? "border-emerald-500/30" : "border-red-500/40"} text-xs flex flex-wrap items-center justify-between gap-2 font-mono">
+          <div class="px-2 py-1 rounded-lg bg-slate-900 border ${mr.passed ? "border-emerald-500/30" : "border-red-500/40"} text-[11px] flex flex-wrap items-center justify-between gap-1.5 font-mono">
             <span class="text-slate-200">MID ${escapeHtml(mr.mid)} TID ${escapeHtml(mr.tid)} <span class="text-slate-400">(${escapeHtml(mr.tid_label || "")})</span></span>
             <span class="${mr.passed ? "text-emerald-300" : "text-red-300"} font-bold">${escapeHtml(mr.value)} ${escapeHtml(mr.unit)} [${escapeHtml(mr.min)}..${escapeHtml(mr.max)}] ${mr.passed ? "OK" : "FALLA"}</span>
           </div>`).join("");
       }
       if (d.type === "mode09_cvn" && d.data?.ok) {
-        return `<div class="px-2.5 py-1.5 rounded-lg bg-emerald-950/40 border border-emerald-500/30 text-xs flex justify-between">
+        return `<div class="px-2 py-1 rounded-lg bg-emerald-950/40 border border-emerald-500/30 text-[11px] flex justify-between gap-2">
           <span class="text-slate-200 font-semibold">CVN (Calibración 0906)</span>
           <span class="font-mono font-bold text-emerald-300">${escapeHtml((d.data.cvns || []).join(", ") || "--")}</span>
         </div>`;
       }
       if (d.type === "mode09_ipt" && d.data?.ok) {
         const cnts = d.data.counters || [];
-        return `<div class="p-2.5 rounded-lg bg-slate-900 border border-slate-700 text-xs space-y-1">
+        return `<div class="p-2 rounded-lg bg-slate-900 border border-slate-700 text-[11px] space-y-1">
           <div class="font-bold text-sky-300">Contadores IPT (0908)</div>
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 font-mono text-[11px]">
-            ${cnts.map((c) => `<div class="px-2 py-1 rounded bg-slate-950 border border-slate-800 flex justify-between gap-1"><span class="text-slate-400">${escapeHtml(c.code)}</span><span class="text-white font-bold">${escapeHtml(c.value)}</span></div>`).join("")}
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-1 font-mono text-[10px]">
+            ${cnts.map((c) => `<div class="px-1.5 py-1 rounded bg-slate-950 border border-slate-800 flex justify-between gap-1"><span class="text-slate-400 truncate">${escapeHtml(c.code)}</span><span class="text-white font-bold">${escapeHtml(c.value)}</span></div>`).join("")}
           </div>
         </div>`;
       }
@@ -1018,18 +1023,18 @@ function renderFunctionExecutionResult(title, subtitle, res) {
     }).join("");
 
     const nrcHtml = (r.frames || []).filter((f) => f.is_negative && f.nrc).map((f) => `
-      <div class="px-2.5 py-1.5 rounded-lg bg-amber-950/40 border border-amber-500/30 text-xs text-amber-200">
+      <div class="px-2 py-1 rounded-lg bg-amber-950/40 border border-amber-500/30 text-[11px] text-amber-200">
         NRC 0x${escapeHtml(f.nrc.nrc)} (SID ${escapeHtml(f.nrc.request_sid)}): ${escapeHtml(f.nrc.description)}
       </div>
     `).join("");
 
     return `
-      <div class="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
-        <div class="flex items-center justify-between text-xs font-mono">
+      <div class="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1.5">
+        <div class="flex items-center justify-between text-[11px] font-mono">
           <span class="text-sky-300 font-bold">&gt;&gt; ${escapeHtml(r.cmd)}</span>
-          <span class="text-slate-500">${(r.frames || []).length} trama(s)</span>
+          <span class="chip-meta bg-slate-900 border border-slate-800 text-slate-400">${(r.frames || []).length} trama(s)</span>
         </div>
-        <pre class="text-[11px] font-mono text-slate-300 bg-slate-900 p-2 rounded-lg overflow-x-auto">${escapeHtml(r.raw || "(sin respuesta)")}</pre>
+        <pre class="text-[10px] font-mono text-slate-300 bg-slate-900 p-1.5 rounded-lg overflow-x-auto leading-snug">${escapeHtml(r.raw || "(sin respuesta)")}</pre>
         ${decodedHtml}
         ${nrcHtml}
       </div>
@@ -1096,12 +1101,12 @@ function renderReadinessResult(res) {
 
   const statusBadge = (mon) => {
     if (!mon || mon.status === "na") {
-      return `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-500 border border-slate-700">N/D</span>`;
+      return `<span class="chip-meta font-bold bg-slate-800 text-slate-500 border border-slate-700">N/D</span>`;
     }
     if (mon.status === "ready") {
-      return `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">Completado</span>`;
+      return `<span class="chip-meta font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">Completado</span>`;
     }
-    return `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">Pendiente</span>`;
+    return `<span class="chip-meta font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">Pendiente</span>`;
   };
 
   const scMonitors = [...(sc?.continuous || []), ...(sc?.non_continuous || [])];
@@ -1110,29 +1115,29 @@ function renderReadinessResult(res) {
   const monitorRowsHtml = scMonitors.length
     ? scMonitors.map((m) => `
       <tr class="hover:bg-slate-900/60">
-        <td class="py-2 px-2.5 text-slate-200 font-medium">${escapeHtml(m.label)}</td>
-        <td class="py-2 px-2.5 text-[11px] font-mono text-slate-400">${m.group === "continuous" ? "Continuo" : "No continuo"}</td>
-        <td class="py-2 px-2.5">${statusBadge(m)}</td>
-        <td class="py-2 px-2.5">${tc ? statusBadge(tcMap[m.key]) : `<span class="text-[11px] text-slate-500">--</span>`}</td>
+        <td class="py-1.5 px-2 text-slate-200 font-medium">${escapeHtml(m.label)}</td>
+        <td class="py-1.5 px-2 text-[10px] font-mono text-slate-400 whitespace-nowrap">${m.group === "continuous" ? "Continuo" : "No continuo"}</td>
+        <td class="py-1.5 px-2">${statusBadge(m)}</td>
+        <td class="py-1.5 px-2">${tc ? statusBadge(tcMap[m.key]) : `<span class="text-[10px] text-slate-500">--</span>`}</td>
       </tr>`).join("")
-    : `<tr><td colspan="4" class="py-3 text-center text-slate-500">Sin datos de monitores 0101 disponibles.</td></tr>`;
+    : `<tr><td colspan="4" class="py-2.5 text-center text-slate-500">Sin datos de monitores 0101 disponibles.</td></tr>`;
 
   const mode06Rows = res.mode06?.results || [];
   const mode06Html = mode06Rows.length
     ? mode06Rows.map((r) => `
-      <tr class="hover:bg-slate-900/60 font-mono text-xs">
-        <td class="py-2 px-2.5 text-sky-300 font-bold">${escapeHtml(r.mid)} <span class="font-sans font-normal text-[11px] text-slate-400">${escapeHtml(r.mid_label || "")}</span></td>
-        <td class="py-2 px-2.5 text-slate-200">${escapeHtml(r.tid)} <span class="font-sans text-[11px] text-slate-400">${escapeHtml(r.tid_label || "")}</span></td>
-        <td class="py-2 px-2.5 text-white font-bold">${escapeHtml(r.value)} ${escapeHtml(r.unit || "")}</td>
-        <td class="py-2 px-2.5 text-slate-400">${escapeHtml(r.min)}</td>
-        <td class="py-2 px-2.5 text-slate-400">${escapeHtml(r.max)}</td>
-        <td class="py-2 px-2.5">
-          <span class="px-2 py-0.5 rounded text-[10px] font-bold border ${r.passed ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40" : "bg-red-500/20 text-red-300 border-red-500/40"}">
+      <tr class="hover:bg-slate-900/60 font-mono text-[11px]">
+        <td class="py-1.5 px-2 text-sky-300 font-bold">${escapeHtml(r.mid)} <span class="font-sans font-normal text-[10px] text-slate-400">${escapeHtml(r.mid_label || "")}</span></td>
+        <td class="py-1.5 px-2 text-slate-200">${escapeHtml(r.tid)} <span class="font-sans text-[10px] text-slate-400">${escapeHtml(r.tid_label || "")}</span></td>
+        <td class="py-1.5 px-2 text-white font-bold whitespace-nowrap">${escapeHtml(r.value)} ${escapeHtml(r.unit || "")}</td>
+        <td class="py-1.5 px-2 text-slate-400">${escapeHtml(r.min)}</td>
+        <td class="py-1.5 px-2 text-slate-400">${escapeHtml(r.max)}</td>
+        <td class="py-1.5 px-2">
+          <span class="chip-meta font-bold border ${r.passed ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40" : "bg-red-500/20 text-red-300 border-red-500/40"}">
             ${r.passed ? "OK" : "FALLA"}
           </span>
         </td>
       </tr>`).join("")
-    : `<tr><td colspan="6" class="py-3 text-center text-slate-500">Sin resultados de prueba Modo 06 reportados por la ECU.</td></tr>`;
+    : `<tr><td colspan="6" class="py-2.5 text-center text-slate-500">Sin resultados de prueba Modo 06 reportados por la ECU.</td></tr>`;
 
   const cvns = res.mode09?.cvns || [];
   const iptCounters = res.mode09?.ipt_counters || [];
@@ -1140,67 +1145,67 @@ function renderReadinessResult(res) {
   const fmtHist = (val, unit = "") => (val !== null && val !== undefined ? `${val}${unit ? " " + unit : ""}` : "--");
 
   bodyEl.innerHTML = `
-    <div class="space-y-4">
-      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div class="p-3 rounded-xl bg-slate-950/80 border border-slate-800">
-          <div class="text-[11px] text-slate-400">Testigo MIL (0101)</div>
-          <div class="mt-1 text-sm font-black ${res.mil_on ? "text-red-300" : "text-emerald-300"}">
+    <div class="space-y-2.5">
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-2">
+        <div class="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+          <div class="text-[10px] text-slate-400">Testigo MIL (0101)</div>
+          <div class="mt-0.5 text-xs sm:text-sm font-black ${res.mil_on ? "text-red-300" : "text-emerald-300"}">
             ${res.mil_on ? "⚠️ ENCENDIDO" : "✅ APAGADO"}
           </div>
-          <div class="text-[11px] font-mono text-slate-400 mt-0.5">DTCs en memoria: <strong class="text-white">${escapeHtml(res.dtc_count ?? 0)}</strong></div>
+          <div class="text-[10px] font-mono text-slate-400 mt-0.5">DTCs: <strong class="text-white">${escapeHtml(res.dtc_count ?? 0)}</strong></div>
         </div>
-        <div class="p-3 rounded-xl bg-slate-950/80 border border-slate-800">
-          <div class="text-[11px] text-slate-400">Combustible (0151)</div>
-          <div class="mt-1 text-sm font-bold text-sky-300">${escapeHtml(fuelLabel)}</div>
-          <div class="text-[11px] font-mono text-slate-400 mt-0.5">Encendido: <strong class="text-slate-200">${escapeHtml(ignLabel)}</strong></div>
+        <div class="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+          <div class="text-[10px] text-slate-400">Combustible (0151)</div>
+          <div class="mt-0.5 text-xs sm:text-sm font-bold text-sky-300 truncate">${escapeHtml(fuelLabel)}</div>
+          <div class="text-[10px] font-mono text-slate-400 mt-0.5 truncate">Encendido: <strong class="text-slate-200">${escapeHtml(ignLabel)}</strong></div>
         </div>
-        <div class="p-3 rounded-xl bg-slate-950/80 border border-slate-800">
-          <div class="text-[11px] text-slate-400">Monitores listos (0101)</div>
-          <div class="mt-1 text-sm font-black font-mono text-white">${escapeHtml(sc?.ready_count ?? 0)} / ${escapeHtml(sc?.supported_count ?? 0)}</div>
-          <div class="text-[11px] font-mono text-slate-400 mt-0.5">Pendientes: <strong class="${(sc?.pending_count || 0) > 0 ? "text-amber-300" : "text-emerald-300"}">${escapeHtml(sc?.pending_count ?? 0)}</strong></div>
+        <div class="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+          <div class="text-[10px] text-slate-400">Monitores listos (0101)</div>
+          <div class="mt-0.5 text-xs sm:text-sm font-black font-mono text-white">${escapeHtml(sc?.ready_count ?? 0)} / ${escapeHtml(sc?.supported_count ?? 0)}</div>
+          <div class="text-[10px] font-mono text-slate-400 mt-0.5">Pendientes: <strong class="${(sc?.pending_count || 0) > 0 ? "text-amber-300" : "text-emerald-300"}">${escapeHtml(sc?.pending_count ?? 0)}</strong></div>
         </div>
-        <div class="p-3 rounded-xl bg-slate-950/80 border border-slate-800">
-          <div class="text-[11px] text-slate-400">CVN Modo 09 (0906)</div>
-          <div class="mt-1 text-xs font-mono font-bold text-emerald-300 break-all">${escapeHtml(cvns.length ? cvns.join(", ") : "--")}</div>
-          <div class="text-[11px] font-mono text-slate-400 mt-0.5">MIDs Modo 06: <strong class="text-slate-200">${escapeHtml((res.mode06?.supported_mids || []).join(", ") || "--")}</strong></div>
+        <div class="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+          <div class="text-[10px] text-slate-400">CVN Modo 09 (0906)</div>
+          <div class="mt-0.5 text-[11px] font-mono font-bold text-emerald-300 break-all">${escapeHtml(cvns.length ? cvns.join(", ") : "--")}</div>
+          <div class="text-[10px] font-mono text-slate-400 mt-0.5 truncate">MIDs 06: <strong class="text-slate-200">${escapeHtml((res.mode06?.supported_mids || []).join(", ") || "--")}</strong></div>
         </div>
       </div>
 
-      <div class="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800">
-        <div class="text-xs font-bold text-slate-200 mb-2">Historial post-borrado y MIL (0121 / 0130 / 0131 / 014D / 014E)</div>
-        <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs font-mono">
-          <div class="p-2 rounded-lg bg-slate-900 border border-slate-800">
-            <div class="text-[10px] text-slate-400">Dist. con MIL (0121)</div>
+      <div class="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+        <div class="text-[11px] font-bold text-slate-200 mb-1.5">Historial post-borrado y MIL (0121 / 0130 / 0131 / 014D / 014E)</div>
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px] font-mono">
+          <div class="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
+            <div class="text-[10px] text-slate-400">Dist. MIL (0121)</div>
             <div class="font-bold text-white mt-0.5">${escapeHtml(fmtHist(hist["0121"], "km"))}</div>
           </div>
-          <div class="p-2 rounded-lg bg-slate-900 border border-slate-800">
+          <div class="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
             <div class="text-[10px] text-slate-400">Calentamientos (0130)</div>
             <div class="font-bold text-white mt-0.5">${escapeHtml(fmtHist(hist["0130"], "ciclos"))}</div>
           </div>
-          <div class="p-2 rounded-lg bg-slate-900 border border-slate-800">
-            <div class="text-[10px] text-slate-400">Dist. post-borrado (0131)</div>
+          <div class="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
+            <div class="text-[10px] text-slate-400">Dist. borrado (0131)</div>
             <div class="font-bold text-white mt-0.5">${escapeHtml(fmtHist(hist["0131"], "km"))}</div>
           </div>
-          <div class="p-2 rounded-lg bg-slate-900 border border-slate-800">
-            <div class="text-[10px] text-slate-400">Tiempo con MIL (014D)</div>
+          <div class="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
+            <div class="text-[10px] text-slate-400">Tiempo MIL (014D)</div>
             <div class="font-bold text-white mt-0.5">${escapeHtml(fmtHist(hist["014D"], "min"))}</div>
           </div>
-          <div class="p-2 rounded-lg bg-slate-900 border border-slate-800">
-            <div class="text-[10px] text-slate-400">Tiempo post-borrado (014E)</div>
+          <div class="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
+            <div class="text-[10px] text-slate-400">Tiempo borrado (014E)</div>
             <div class="font-bold text-white mt-0.5">${escapeHtml(fmtHist(hist["014E"], "min"))}</div>
           </div>
         </div>
       </div>
 
-      <div class="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 overflow-x-auto">
-        <div class="text-xs font-bold text-slate-200 mb-2">Monitores de emisiones (0101 vs 0141)</div>
-        <table class="w-full text-left text-xs border-collapse">
+      <div class="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 overflow-x-auto">
+        <div class="text-[11px] font-bold text-slate-200 mb-1.5">Monitores de emisiones (0101 vs 0141)</div>
+        <table class="w-full text-left text-[11px] border-collapse">
           <thead>
-            <tr class="text-[11px] text-slate-400 border-b border-slate-800">
-              <th class="py-2 px-2.5">Monitor</th>
-              <th class="py-2 px-2.5">Tipo</th>
-              <th class="py-2 px-2.5">Desde borrado (0101)</th>
-              <th class="py-2 px-2.5">Ciclo actual (0141)</th>
+            <tr class="text-[10px] text-slate-400 border-b border-slate-800">
+              <th class="py-1.5 px-2">Monitor</th>
+              <th class="py-1.5 px-2">Tipo</th>
+              <th class="py-1.5 px-2">Desde borrado (0101)</th>
+              <th class="py-1.5 px-2">Ciclo actual (0141)</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-800/60">
@@ -1209,17 +1214,17 @@ function renderReadinessResult(res) {
         </table>
       </div>
 
-      <div class="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 overflow-x-auto">
-        <div class="text-xs font-bold text-slate-200 mb-2">Pruebas de monitores a bordo (Modo 06)</div>
-        <table class="w-full text-left text-xs border-collapse">
+      <div class="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 overflow-x-auto">
+        <div class="text-[11px] font-bold text-slate-200 mb-1.5">Pruebas de monitores a bordo (Modo 06)</div>
+        <table class="w-full text-left text-[11px] border-collapse">
           <thead>
-            <tr class="text-[11px] text-slate-400 border-b border-slate-800">
-              <th class="py-2 px-2.5">MID</th>
-              <th class="py-2 px-2.5">TID</th>
-              <th class="py-2 px-2.5">Valor</th>
-              <th class="py-2 px-2.5">Mín</th>
-              <th class="py-2 px-2.5">Máx</th>
-              <th class="py-2 px-2.5">Estado</th>
+            <tr class="text-[10px] text-slate-400 border-b border-slate-800">
+              <th class="py-1.5 px-2">MID</th>
+              <th class="py-1.5 px-2">TID</th>
+              <th class="py-1.5 px-2">Valor</th>
+              <th class="py-1.5 px-2">Mín</th>
+              <th class="py-1.5 px-2">Máx</th>
+              <th class="py-1.5 px-2">Estado</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-800/60">
@@ -1228,12 +1233,12 @@ function renderReadinessResult(res) {
         </table>
       </div>
 
-      <div class="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800">
-        <div class="text-xs font-bold text-slate-200 mb-2">Seguimiento en servicio — IPT (Modo 09 PID 0908)</div>
+      <div class="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+        <div class="text-[11px] font-bold text-slate-200 mb-1.5">Seguimiento en servicio — IPT (Modo 09 PID 0908)</div>
         ${iptCounters.length
-          ? `<div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-2 text-xs font-mono">
+          ? `<div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-1.5 text-[11px] font-mono">
               ${iptCounters.map((c) => `
-                <div class="p-2 rounded-lg bg-slate-900 border border-slate-800" title="${escapeHtml(c.label)}">
+                <div class="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800" title="${escapeHtml(c.label)}">
                   <div class="text-[10px] text-slate-400 truncate">${escapeHtml(c.code)}</div>
                   <div class="font-bold text-white mt-0.5">${escapeHtml(c.value)}</div>
                 </div>`).join("")}

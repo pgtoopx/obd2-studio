@@ -3421,13 +3421,22 @@ class TestSessionExecutionLogging(unittest.TestCase):
                 self.assertIn("raw_logs", exp_json)
                 self.assertIn("telemetry_samples", exp_json)
 
-                # POST /api/sessions/import-jsonl with optional app_logs array alongside content
+                # POST /api/sessions/import-jsonl with optional app_logs array and metadata alongside content
                 st, imp_with_app = _http_json(
                     f"{base}/api/sessions/import-jsonl",
                     method="POST",
                     payload={
                         "content": json.dumps({"command": "010C", "raw_response": "7E8 04 41 0C 0C 80"}),
                         "filename": "with_app_logs.jsonl",
+                        "metadata": {
+                            "recording_id": "rec_meta_1",
+                            "origin": "manual",
+                            "capture_mode": "obd_poll",
+                            "transport": "ble",
+                            "protocol": "BLE",
+                            "started_at": "2026-12-22T23:32:04.000Z",
+                            "ended_at": "2026-12-22T23:33:51.000Z",
+                        },
                         "app_logs": [
                             {"level": "info", "layer": "js", "scope": "sessions", "event": "sync_bundle", "message": "Synced"}
                         ],
@@ -3436,6 +3445,77 @@ class TestSessionExecutionLogging(unittest.TestCase):
                 self.assertEqual(st, 201)
                 self.assertEqual(imp_with_app["imported_count"], 1)
                 self.assertEqual(imp_with_app["app_log_count"], 1)
+                meta_sid = imp_with_app["session_id"]
+                meta_session = test_db.get_session(meta_sid)
+                self.assertEqual(meta_session["protocol"], "BLE")
+                self.assertEqual(meta_session["started_at"], "2026-12-22T23:32:04.000Z")
+                self.assertEqual(meta_session["ended_at"], "2026-12-22T23:33:51.000Z")
+                meta_summary = json.loads(meta_session["summary_json"])
+                self.assertEqual(meta_summary["recording_id"], "rec_meta_1")
+                self.assertEqual(meta_summary["transport"], "ble")
+
+                # POST /api/sessions/<id>/samples (valid batch, iso_time preservation, replace, 400, 404)
+                st, smp_missing = _http_json(
+                    f"{base}/api/sessions/999999/samples",
+                    method="POST",
+                    payload={"samples": [{"signal_key": "010C", "value": 850}]},
+                )
+                self.assertEqual(st, 404)
+                self.assertFalse(smp_missing["ok"])
+
+                st, smp_bad = _http_json(
+                    f"{base}/api/sessions/{meta_sid}/samples",
+                    method="POST",
+                    payload={"samples": [{"value": 850}]},
+                )
+                self.assertEqual(st, 400)
+                self.assertFalse(smp_bad["ok"])
+
+                st, smp_ok = _http_json(
+                    f"{base}/api/sessions/{meta_sid}/samples",
+                    method="POST",
+                    payload={
+                        "samples": [
+                            {
+                                "ts": 1797982326.94,
+                                "iso_time": "2026-12-22T23:32:06.940Z",
+                                "signal_key": "010C",
+                                "value": 850,
+                                "unit": "rpm",
+                            },
+                            {
+                                "ts": 1797982329.0,
+                                "iso_time": "2026-12-22T23:32:09.000Z",
+                                "signal_key": "_event",
+                                "value": "reconnect_ok",
+                            },
+                        ]
+                    },
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(smp_ok["imported"], 2)
+
+                st, smp_get = _http_json(f"{base}/api/sessions/{meta_sid}/samples")
+                self.assertEqual(st, 200)
+                self.assertEqual(len(smp_get["samples"]), 2)
+                self.assertEqual(smp_get["samples"][0]["iso_time"], "2026-12-22T23:32:06.940Z")
+                self.assertEqual(smp_get["samples"][0]["value_num"], 850.0)
+                self.assertEqual(smp_get["samples"][1]["signal_key"], "_event")
+                self.assertEqual(smp_get["samples"][1]["value_text"], "reconnect_ok")
+
+                st, smp_rep = _http_json(
+                    f"{base}/api/sessions/{meta_sid}/samples",
+                    method="POST",
+                    payload={
+                        "replace": True,
+                        "samples": [{"signal_key": "0105", "value": 88, "unit": "°C"}],
+                    },
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(smp_rep["imported"], 1)
+                st, smp_after = _http_json(f"{base}/api/sessions/{meta_sid}/samples")
+                self.assertEqual(len(smp_after["samples"]), 1)
+                self.assertEqual(smp_after["samples"][0]["signal_key"], "0105")
 
                 # Unexpected 500 error in handler is logged to app_logger
                 with mock.patch.object(test_db, "list_sessions", side_effect=RuntimeError("boom")):

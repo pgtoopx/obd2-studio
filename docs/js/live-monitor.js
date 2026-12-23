@@ -85,10 +85,10 @@ function syncDisconnectedHero() {
 async function scanDTCs() {
   const container = document.getElementById("dtcContainer");
   if (!activeTransport) {
-    container.innerHTML = `<div class="text-xs text-amber-300 p-4 text-center bg-amber-950/20 border border-amber-500/30 rounded-xl">Conecte primero por Bluetooth, USB Serial, Wi-Fi o Modo Demo.</div>`;
+    container.innerHTML = `<div class="text-xs text-amber-300 p-3 text-center bg-amber-950/20 border border-amber-500/30 rounded-xl">Conecte primero por Bluetooth, USB Serial, Wi-Fi o Modo Demo.</div>`;
     return;
   }
-  container.innerHTML = `<div class="text-xs text-sky-300 p-4 text-center">Consultando ECU (Modos 0101, 03, 07, 0A y Freeze Frame 02)...</div>`;
+  container.innerHTML = `<div class="text-xs text-sky-300 p-3 text-center">Consultando ECU (Modos 0101, 03, 07, 0A y Freeze Frame 02)...</div>`;
   const span = typeof OBDAppLogger !== "undefined" ? OBDAppLogger.span("live_monitor", "scan_dtcs", "Scanning OBD-II DTCs") : null;
   let res;
   try {
@@ -100,7 +100,7 @@ async function scanDTCs() {
   lastDtcResult = res;
   if (!res.ok) {
     span?.fail(res.error || "Failed scanning DTCs");
-    container.innerHTML = `<div class="text-xs text-red-300 bg-red-950/40 border border-red-500/30 rounded-xl p-4">${escapeHtml(res.error)}</div>`;
+    container.innerHTML = `<div class="text-xs text-red-300 bg-red-950/40 border border-red-500/30 rounded-xl p-3">${escapeHtml(res.error)}</div>`;
     return;
   }
   span?.end("DTC scan complete", {
@@ -118,24 +118,24 @@ async function scanDTCs() {
   }
 
   const milBadge = res.mil_on
-    ? `<span class="px-2.5 py-1 rounded-lg bg-red-500/20 border border-red-500/40 text-red-300 font-bold text-xs">⚠️ Testigo MIL: ENCENDIDO</span>`
-    : `<span class="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-xs">✅ Testigo MIL: APAGADO</span>`;
+    ? `<span class="px-2 py-0.5 rounded-lg bg-red-500/20 border border-red-500/40 text-red-300 font-bold text-[11px] sm:text-xs">⚠️ Testigo MIL: ENCENDIDO</span>`
+    : `<span class="px-2 py-0.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[11px] sm:text-xs">✅ Testigo MIL: APAGADO</span>`;
 
   const renderList = (title, items, badgeClass) => {
     if (!items || !items.length) {
       return `
-        <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3">
-          <div class="text-xs font-bold text-slate-300 mb-1">${title}</div>
-          <div class="text-xs text-emerald-400">Sin códigos detectados</div>
+        <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-2.5">
+          <div class="text-xs font-bold text-slate-300 mb-0.5">${title}</div>
+          <div class="text-[11px] text-emerald-400">Sin códigos detectados</div>
         </div>`;
     }
     return `
-      <div class="bg-slate-950/60 border border-red-500/30 rounded-xl p-3 space-y-2">
+      <div class="bg-slate-950/60 border border-red-500/30 rounded-xl p-2.5 space-y-1.5">
         <div class="text-xs font-bold text-red-300">${title} (${items.length})</div>
         ${items.map((c) => `
-          <div class="p-2 rounded-lg bg-slate-900 border border-slate-800">
-            <span class="px-1.5 py-0.5 rounded text-xs font-mono font-black ${badgeClass}">${escapeHtml(c.code)}</span>
-            <p class="text-xs text-slate-300 mt-1">${escapeHtml(c.description)}</p>
+          <div class="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
+            <span class="chip-meta font-mono font-black ${badgeClass}">${escapeHtml(c.code)}</span>
+            <p class="text-[11px] text-slate-300 mt-0.5 leading-snug">${escapeHtml(c.description)}</p>
           </div>`).join("")}
       </div>`;
   };
@@ -144,9 +144,9 @@ async function scanDTCs() {
   if (res.monitors && Object.keys(res.monitors).length) {
     const monLabels = res.readiness?.since_clear?.monitors || {};
     monitorsHtml = `
-      <div class="mt-3 flex flex-wrap gap-2">
+      <div class="mt-2.5 flex flex-wrap gap-1.5">
         ${Object.entries(res.monitors).map(([k, v]) => `
-          <span class="px-2.5 py-1 rounded-lg text-[11px] font-mono border ${v === "OK" ? "bg-emerald-950/40 border-emerald-500/30 text-emerald-300" : "bg-amber-950/40 border-amber-500/30 text-amber-300"}">
+          <span class="chip-meta font-mono border ${v === "OK" ? "bg-emerald-950/40 border-emerald-500/30 text-emerald-300" : "bg-amber-950/40 border-amber-500/30 text-amber-300"}">
             ${escapeHtml(monLabels[k]?.label || k.toUpperCase())}: ${escapeHtml(v)}
           </span>`).join("")}
       </div>`;
@@ -163,28 +163,28 @@ async function scanDTCs() {
     const isConnected = activeTransport && activeTransport.mode !== "disconnected";
 
     ffHtml = `
-      <div class="mt-4 bg-slate-900/95 border border-amber-500/40 rounded-2xl p-4 shadow-xl">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
+      <div class="mt-3 bg-slate-900/95 border border-amber-500/40 rounded-xl p-3 shadow-xl">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 pb-2 border-b border-slate-800">
           <div>
-            <div class="flex items-center gap-2">
-              <span class="text-sm sm:text-base font-black text-amber-300">📦 Freeze Frame vs En Vivo</span>
-              <span class="px-2 py-0.5 rounded font-mono font-black text-xs bg-amber-500/20 text-amber-300 border border-amber-500/40">${escapeHtml(ff.dtc)}</span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-xs sm:text-sm font-black text-amber-300">📦 Freeze Frame vs En Vivo</span>
+              <span class="chip-meta font-mono font-black bg-amber-500/20 text-amber-300 border border-amber-500/40">${escapeHtml(ff.dtc)}</span>
             </div>
-            <p class="text-xs text-slate-400 mt-0.5">${escapeHtml(ff.description || "Instantánea registrada por la ECU")}</p>
+            <p class="text-[11px] text-slate-400 mt-0.5">${escapeHtml(ff.description || "Instantánea registrada por la ECU")}</p>
           </div>
-          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300">
-            <span class="w-2 h-2 rounded-full ${isConnected ? "bg-emerald-400 animate-pulse" : "bg-slate-500"}"></span>
+          <span class="chip-meta gap-1.5 bg-slate-950 border border-slate-800 font-mono text-slate-300 self-start sm:self-auto">
+            <span class="w-1.5 h-1.5 rounded-full ${isConnected ? "bg-emerald-400 animate-pulse" : "bg-slate-500"}"></span>
             ${isConnected ? "Telemetría en vivo activa" : "Conecte para comparar en vivo"}
           </span>
         </div>
-        <div class="mt-3 overflow-x-auto">
+        <div class="mt-2 overflow-x-auto">
           <table class="w-full text-left text-xs border-collapse">
             <thead>
-              <tr class="text-[11px] text-slate-400 border-b border-slate-800">
-                <th class="py-2 px-2.5 font-medium">Sensor / Parámetro</th>
-                <th class="py-2 px-2.5 text-amber-300 font-bold">📸 Instantánea ECU</th>
-                <th class="py-2 px-2.5 text-sky-300 font-bold">📡 En vivo</th>
-                <th class="py-2 px-2.5 text-right font-medium">Variación (Δ)</th>
+              <tr class="text-[10px] text-slate-400 border-b border-slate-800 uppercase tracking-wider">
+                <th class="py-1.5 px-2 font-medium">Sensor / Parámetro</th>
+                <th class="py-1.5 px-2 text-amber-300 font-bold">📸 Instantánea</th>
+                <th class="py-1.5 px-2 text-sky-300 font-bold">📡 En vivo</th>
+                <th class="py-1.5 px-2 text-right font-medium">Δ</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-800/60 font-mono">
@@ -200,10 +200,10 @@ async function scanDTCs() {
                 const diffColor = diff === null ? "text-slate-500" : Math.abs(diff) < 0.05 ? "text-slate-400" : diff > 0 ? "text-amber-400" : "text-sky-400";
                 return `
                   <tr class="hover:bg-slate-800/30 transition">
-                    <td class="py-2.5 px-2.5"><div class="font-sans font-bold text-slate-200 text-xs">${escapeHtml(it.name || it.short)}</div><div class="text-[10px] text-slate-500">${it.pid ? `PID: ${escapeHtml(it.pid)}` : escapeHtml(it.short)}</div></td>
-                    <td class="py-2.5 px-2.5 font-bold text-amber-200 bg-amber-950/20 rounded">${escapeHtml(it.formatted || `${it.value} ${it.unit}`)}</td>
-                    <td class="py-2.5 px-2.5 font-bold text-sky-200"><span id="ffLive_${escapeHtml(it.pid)}">${liveVal !== null ? `${liveVal} ${escapeHtml(it.unit)}` : "--"}</span></td>
-                    <td class="py-2.5 px-2.5 text-right"><span id="ffDelta_${escapeHtml(it.pid)}" class="px-2 py-0.5 rounded text-[11px] font-bold ${diffColor} bg-slate-950 border border-slate-800">${escapeHtml(deltaLabel)}</span></td>
+                    <td class="py-1.5 px-2"><div class="font-sans font-bold text-slate-200 text-xs">${escapeHtml(it.name || it.short)}</div><div class="text-[10px] text-slate-500">${it.pid ? `PID: ${escapeHtml(it.pid)}` : escapeHtml(it.short)}</div></td>
+                    <td class="py-1.5 px-2 font-bold text-amber-200 bg-amber-950/20 rounded">${escapeHtml(it.formatted || `${it.value} ${it.unit}`)}</td>
+                    <td class="py-1.5 px-2 font-bold text-sky-200"><span id="ffLive_${escapeHtml(it.pid)}">${liveVal !== null ? `${liveVal} ${escapeHtml(it.unit)}` : "--"}</span></td>
+                    <td class="py-1.5 px-2 text-right"><span id="ffDelta_${escapeHtml(it.pid)}" class="chip-meta font-bold ${diffColor} bg-slate-950 border border-slate-800">${escapeHtml(deltaLabel)}</span></td>
                   </tr>`;
               }).join("")}
             </tbody>
@@ -213,11 +213,11 @@ async function scanDTCs() {
   }
 
   container.innerHTML = `
-    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
       ${milBadge}
       ${res.note ? `<span class="text-xs text-sky-300">${escapeHtml(res.note)}</span>` : ""}
     </div>
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
       ${renderList("Confirmados (Modo 03)", res.confirmed, "bg-red-500/20 text-red-300")}
       ${renderList("Pendientes (Modo 07)", res.pending, "bg-amber-500/20 text-amber-300")}
       ${renderList("Permanentes (Modo 0A)", res.permanent, "bg-purple-500/20 text-purple-300")}
@@ -327,8 +327,8 @@ function _syncMonitorViewToggleUI(mode) {
   const listWrap = document.getElementById("intakeLevelsListWrap");
   const gridEl = document.getElementById("intakeLevelsGrid");
 
-  const activeCls = "px-2.5 py-1 rounded-lg text-xs font-bold bg-sky-500 text-slate-950 transition";
-  const idleCls = "px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-300 hover:text-white transition";
+  const activeCls = "px-2 py-1 rounded-lg text-[11px] font-bold bg-sky-500 text-slate-950 transition";
+  const idleCls = "px-2 py-1 rounded-lg text-[11px] font-semibold text-slate-300 hover:text-white transition";
   if (btnList) btnList.className = mode === "list" ? activeCls : idleCls;
   if (btnCards) btnCards.className = mode === "cards" ? activeCls : idleCls;
   if (listWrap) listWrap.classList.toggle("hidden", mode !== "list");
@@ -352,13 +352,13 @@ function renderPostAssemblySkeleton() {
     thermalGrid.innerHTML = THERMAL_MINI_IDS.map((id) => {
       const s = getSignalMeta(id);
       return `
-        <div id="pa_card_${id}" class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 min-w-0">
+        <div id="pa_card_${id}" class="bg-slate-950/70 border border-slate-800 rounded-xl p-2 sm:p-2.5 min-w-0">
           <div class="text-[11px] text-slate-300 truncate" title="${escapeHtml(s.name)}">${escapeHtml(s.short)}</div>
-          <div class="mt-1 flex items-baseline gap-1 min-w-0">
-            <span id="pa_val_${id}" class="text-xl font-black font-mono tabular-nums text-white">--</span>
-            <span class="text-xs text-slate-400 shrink-0">${escapeHtml(s.unit)}</span>
+          <div class="mt-0.5 flex items-baseline gap-1 min-w-0">
+            <span id="pa_val_${id}" class="text-lg sm:text-xl font-black font-mono tabular-nums text-white">--</span>
+            <span class="text-[11px] text-slate-400 shrink-0">${escapeHtml(s.unit)}</span>
           </div>
-          <div id="mm_${id}" class="text-[11px] font-mono text-slate-400 mt-0.5 truncate">-- / --</div>
+          <div id="mm_${id}" class="text-[10px] font-mono text-slate-400 mt-0.5 truncate">-- / --</div>
         </div>`;
     }).join("");
   }
@@ -379,22 +379,22 @@ function renderPostAssemblySkeleton() {
         const mod = s.module_code || "ECM";
         return `
           <tr id="ml_row_${id}" class="hover:bg-slate-900/50 transition-colors">
-            <td class="hidden sm:table-cell py-1.5 px-2.5">
-              <span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-slate-800 text-slate-300">${escapeHtml(mod)}</span>
+            <td class="hidden sm:table-cell py-1 px-2">
+              <span class="chip-meta font-mono font-semibold bg-slate-800 text-slate-300">${escapeHtml(mod)}</span>
             </td>
-            <td class="py-1.5 px-2.5 min-w-0">
-              <div class="font-semibold text-slate-100 truncate" title="${escapeHtml(s.description || s.name)}">${escapeHtml(s.short)}</div>
+            <td class="py-1 px-2 min-w-0">
+              <div class="font-semibold text-slate-100 truncate leading-tight" title="${escapeHtml(s.description || s.name)}">${escapeHtml(s.short)}</div>
               <div class="sm:hidden text-[10px] font-mono text-slate-400">${escapeHtml(mod)} · ${escapeHtml(s.pid)}</div>
             </td>
-            <td class="hidden sm:table-cell py-1.5 px-2.5 font-mono text-[11px] text-slate-400">${escapeHtml(s.pid)}</td>
-            <td class="py-1.5 px-2.5 text-right whitespace-nowrap">
+            <td class="hidden sm:table-cell py-1 px-2 font-mono text-[11px] text-slate-400">${escapeHtml(s.pid)}</td>
+            <td class="py-1 px-2 text-right whitespace-nowrap">
               <span id="ml_val_${id}" class="text-sm sm:text-base font-black font-mono tabular-nums text-white">--</span>
-              <span class="text-[11px] text-slate-400 ml-0.5">${escapeHtml(s.unit)}</span>
+              <span class="text-[10px] text-slate-400 ml-0.5">${escapeHtml(s.unit)}</span>
             </td>
-            <td id="ml_mm_${id}" class="py-1.5 px-2.5 text-right font-mono text-[11px] text-slate-400 whitespace-nowrap">-- / --</td>
+            <td id="ml_mm_${id}" class="py-1 px-2 text-right font-mono text-[10px] sm:text-[11px] text-slate-400 whitespace-nowrap">-- / --</td>
           </tr>`;
       }).join("")
-      : `<tr><td colspan="5" class="py-4 px-3 text-center text-xs text-slate-400">Ningún sensor coincide con el filtro actual.</td></tr>`;
+      : `<tr><td colspan="5" class="py-3 px-2.5 text-center text-xs text-slate-400">Ningún sensor coincide con el filtro actual.</td></tr>`;
   }
 
   const intakeGrid = document.getElementById("intakeLevelsGrid");
@@ -404,22 +404,22 @@ function renderPostAssemblySkeleton() {
         const s = getSignalMeta(id);
         const mod = s.module_code || "ECM";
         return `
-          <div id="pa_card_${id}" class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 min-w-0 flex flex-col justify-between transition-colors">
-            <div class="flex justify-between items-center gap-1.5 min-w-0">
+          <div id="pa_card_${id}" class="bg-slate-950/70 border border-slate-800 rounded-xl p-2 sm:p-2.5 min-w-0 flex flex-col justify-between transition-colors">
+            <div class="flex justify-between items-center gap-1 min-w-0">
               <span class="text-[11px] text-slate-300 font-medium truncate" title="${escapeHtml(s.description || s.name)}">${escapeHtml(s.short)}</span>
-              <span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-slate-800 text-slate-300 shrink-0">${escapeHtml(mod)}</span>
+              <span class="chip-meta font-mono font-semibold bg-slate-800 text-slate-300 shrink-0">${escapeHtml(mod)}</span>
             </div>
-            <div class="mt-1.5 flex items-baseline gap-1 min-w-0">
-              <span id="pa_val_${id}" class="text-xl font-black font-mono tabular-nums text-white">--</span>
-              <span class="text-xs text-slate-400 shrink-0">${escapeHtml(s.unit)}</span>
+            <div class="mt-1 flex items-baseline gap-1 min-w-0">
+              <span id="pa_val_${id}" class="text-lg sm:text-xl font-black font-mono tabular-nums text-white">--</span>
+              <span class="text-[11px] text-slate-400 shrink-0">${escapeHtml(s.unit)}</span>
             </div>
-            <div class="mt-1 flex items-center justify-between gap-1.5 text-[10px] font-mono text-slate-400 min-w-0">
+            <div class="mt-0.5 flex items-center justify-between gap-1 text-[10px] font-mono text-slate-400 min-w-0">
               <span id="mm_${id}" class="truncate">Mín -- / Máx --</span>
               <span class="shrink-0 text-slate-500">${escapeHtml(s.pid)}</span>
             </div>
           </div>`;
       }).join("")
-      : `<div class="col-span-full text-center text-xs text-slate-400 p-4 bg-slate-950/60 border border-slate-800 rounded-xl">Ningún sensor coincide con el filtro actual.</div>`;
+      : `<div class="col-span-full text-center text-xs text-slate-400 p-3 bg-slate-950/60 border border-slate-800 rounded-xl">Ningún sensor coincide con el filtro actual.</div>`;
   }
 
   const countEl = document.getElementById("monitorVisibleCount");
@@ -458,24 +458,24 @@ function updatePostAssemblyUI() {
 
     if (v >= ectCrit) {
       if (bar) bar.className = "h-full bg-red-500 transition-all duration-300";
-      if (tag) { tag.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300"; tag.innerText = "CRÍTICO"; }
-      if (phase) { phase.className = "px-3 py-1 rounded-full text-xs font-bold bg-red-500/20 text-red-300 border border-red-500/40"; phase.innerText = "🔥 ALERTA SOBRETEMPERATURA"; }
-      if (card) card.className = "bg-red-950/30 border border-red-500 rounded-2xl p-4 flex flex-col justify-between";
+      if (tag) { tag.className = "chip-meta font-bold bg-red-500/20 text-red-300"; tag.innerText = "CRÍTICO"; }
+      if (phase) { phase.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-red-500/20 text-red-300 border border-red-500/40"; phase.innerText = "🔥 ALERTA SOBRETEMPERATURA"; }
+      if (card) card.className = "bg-red-950/30 border border-red-500 rounded-xl p-3 flex flex-col justify-between";
     } else if (v >= ectWarn) {
       if (bar) bar.className = "h-full bg-amber-400 transition-all duration-300";
-      if (tag) { tag.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300"; tag.innerText = "ALTO"; }
-      if (phase) { phase.className = "px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40"; phase.innerText = `⚠️ Vigilancia térmica (>=${ectWarn}°C)`; }
-      if (card) card.className = "bg-amber-950/20 border border-amber-500/60 rounded-2xl p-4 flex flex-col justify-between";
+      if (tag) { tag.className = "chip-meta font-bold bg-amber-500/20 text-amber-300"; tag.innerText = "ALTO"; }
+      if (phase) { phase.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40"; phase.innerText = `⚠️ Vigilancia térmica (>=${ectWarn}°C)`; }
+      if (card) card.className = "bg-amber-950/20 border border-amber-500/60 rounded-xl p-3 flex flex-col justify-between";
     } else if (v >= 80) {
       if (bar) bar.className = "h-full bg-emerald-400 transition-all duration-300";
-      if (tag) { tag.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/20 text-emerald-300"; tag.innerText = "ÓPTIMO"; }
-      if (phase) { phase.className = "px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"; phase.innerText = "✅ Régimen normal (80–95°C)"; }
-      if (card) card.className = "bg-slate-950/80 border border-emerald-500/30 rounded-2xl p-4 flex flex-col justify-between";
+      if (tag) { tag.className = "chip-meta font-bold bg-emerald-500/20 text-emerald-300"; tag.innerText = "ÓPTIMO"; }
+      if (phase) { phase.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"; phase.innerText = "✅ Régimen normal (80–95°C)"; }
+      if (card) card.className = "bg-slate-950/80 border border-emerald-500/30 rounded-xl p-3 flex flex-col justify-between";
     } else {
       if (bar) bar.className = "h-full bg-sky-400 transition-all duration-300";
-      if (tag) { tag.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-sky-500/20 text-sky-300"; tag.innerText = "CALENTANDO"; }
-      if (phase) { phase.className = "px-3 py-1 rounded-full text-xs font-bold bg-sky-500/20 text-sky-300 border border-sky-500/40"; phase.innerText = "🌡️ Calentamiento inicial (<80°C)"; }
-      if (card) card.className = "bg-slate-950/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between";
+      if (tag) { tag.className = "chip-meta font-bold bg-sky-500/20 text-sky-300"; tag.innerText = "CALENTANDO"; }
+      if (phase) { phase.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/40"; phase.innerText = "🌡️ Calentamiento inicial (<80°C)"; }
+      if (card) card.className = "bg-slate-950/80 border border-slate-800 rounded-xl p-3 flex flex-col justify-between";
     }
   }
 
@@ -493,16 +493,16 @@ function updatePostAssemblyUI() {
     if (mmEl) mmEl.innerText = mm ? `Mín ${mm.min} / Máx ${mm.max}` : "Mín -- / Máx --";
 
     if (!hasData) {
-      cardEl.className = "bg-slate-950/70 border border-slate-800 rounded-xl p-3";
-      valEl.className = "text-xl font-black font-mono text-white";
+      cardEl.className = "bg-slate-950/70 border border-slate-800 rounded-xl p-2 sm:p-2.5 min-w-0 flex flex-col justify-between transition-colors";
+      valEl.className = "text-lg sm:text-xl font-black font-mono tabular-nums text-white";
     } else {
       const status = evaluateAlert(getSignalMeta(id), entry.value);
       cardEl.className = status === "crit"
-        ? "bg-red-950/30 border border-red-500/60 rounded-xl p-3"
+        ? "bg-red-950/30 border border-red-500/60 rounded-xl p-2 sm:p-2.5 min-w-0 flex flex-col justify-between transition-colors"
         : status === "warn"
-          ? "bg-amber-950/20 border border-amber-500/50 rounded-xl p-3"
-          : "bg-slate-950/70 border border-slate-800 rounded-xl p-3";
-      valEl.className = `text-xl font-black font-mono ${_statusTextClass(status)}`;
+          ? "bg-amber-950/20 border border-amber-500/50 rounded-xl p-2 sm:p-2.5 min-w-0 flex flex-col justify-between transition-colors"
+          : "bg-slate-950/70 border border-slate-800 rounded-xl p-2 sm:p-2.5 min-w-0 flex flex-col justify-between transition-colors";
+      valEl.className = `text-lg sm:text-xl font-black font-mono tabular-nums ${_statusTextClass(status)}`;
     }
   });
 
@@ -584,7 +584,7 @@ function updateFreezeFrameLiveDeltas() {
         const pct = it.value !== 0 ? Math.round((diff / Math.abs(it.value)) * 100) : null;
         const pctStr = pct !== null ? (pct > 0 ? `+${pct}%` : `${pct}%`) : "";
         elDelta.innerText = `${diffStr} ${it.unit} ${pctStr ? `(${pctStr})` : ""}`;
-        elDelta.className = `px-2 py-0.5 rounded text-[11px] font-bold bg-slate-950 border border-slate-800 ${
+        elDelta.className = `chip-meta font-bold bg-slate-950 border border-slate-800 ${
           Math.abs(diff) < 0.05 ? "text-slate-400" : (diff > 0 ? "text-amber-400" : "text-sky-400")
         }`;
       }
@@ -628,7 +628,7 @@ function updateDpfRegenUI(latest = {}) {
   const badgeEl = document.getElementById("dpfStatusBadge");
   const iconEl = document.getElementById("dpfStatusIcon");
   const labelEl = document.getElementById("dpfStatusLabel");
-  if (badgeEl && evalRes.badgeCls) badgeEl.className = "px-3 py-1 rounded-full text-xs font-bold border flex items-center gap-1.5 " + evalRes.badgeCls;
+  if (badgeEl && evalRes.badgeCls) badgeEl.className = "px-2.5 py-0.5 rounded-full text-[11px] font-bold border flex items-center gap-1.5 " + evalRes.badgeCls;
   if (iconEl && evalRes.icon) iconEl.innerText = evalRes.icon;
   if (labelEl && evalRes.label) labelEl.innerText = evalRes.label;
 
@@ -651,19 +651,19 @@ function updateDpfRegenUI(latest = {}) {
   }
   if (egtTagEl) {
     if (evalRes.egt === null) {
-      egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-300";
+      egtTagEl.className = "chip-meta font-bold bg-slate-800 text-slate-300";
       egtTagEl.innerText = "--";
     } else if (evalRes.egt >= tempCritical) {
-      egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300 animate-pulse";
+      egtTagEl.className = "chip-meta font-bold bg-red-500/20 text-red-300 animate-pulse";
       egtTagEl.innerText = "CRÍTICO";
     } else if (evalRes.isRegenerating) {
-      egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300";
+      egtTagEl.className = "chip-meta font-bold bg-red-500/20 text-red-300";
       egtTagEl.innerText = "QUEMADO ACTIVO";
     } else if (evalRes.egt >= (resolvedDpf.temp_preheat || 450)) {
-      egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300";
+      egtTagEl.className = "chip-meta font-bold bg-amber-500/20 text-amber-300";
       egtTagEl.innerText = "PRECALENTANDO";
     } else {
-      egtTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/20 text-emerald-300";
+      egtTagEl.className = "chip-meta font-bold bg-emerald-500/20 text-emerald-300";
       egtTagEl.innerText = "NORMAL";
     }
   }
@@ -674,16 +674,16 @@ function updateDpfRegenUI(latest = {}) {
   if (dpValEl) dpValEl.innerText = evalRes.dp !== null ? evalRes.dp : "--";
   if (dpTagEl) {
     if (evalRes.dp === null) {
-      dpTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-400";
+      dpTagEl.className = "chip-meta font-bold bg-slate-800 text-slate-400";
       dpTagEl.innerText = "--";
     } else if (evalRes.dp > (resolvedDpf.dp_load_warn || 45)) {
-      dpTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300";
+      dpTagEl.className = "chip-meta font-bold bg-red-500/20 text-red-300";
       dpTagEl.innerText = "MUY ALTA";
     } else if (evalRes.dp > (resolvedDpf.dp_idle_warn || 20)) {
-      dpTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300";
+      dpTagEl.className = "chip-meta font-bold bg-amber-500/20 text-amber-300";
       dpTagEl.innerText = "ELEVADA";
     } else {
-      dpTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/20 text-emerald-300";
+      dpTagEl.className = "chip-meta font-bold bg-emerald-500/20 text-emerald-300";
       dpTagEl.innerText = "ÓPTIMA";
     }
   }
@@ -695,16 +695,16 @@ function updateDpfRegenUI(latest = {}) {
   if (sootValEl) sootValEl.innerText = evalRes.soot !== null ? evalRes.soot : "--";
   if (sootTagEl) {
     if (evalRes.soot === null) {
-      sootTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-400";
+      sootTagEl.className = "chip-meta font-bold bg-slate-800 text-slate-400";
       sootTagEl.innerText = "--";
     } else if (evalRes.soot >= sootCrit) {
-      sootTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-red-500/20 text-red-300";
+      sootTagEl.className = "chip-meta font-bold bg-red-500/20 text-red-300";
       sootTagEl.innerText = "SATURADO";
     } else if (evalRes.soot >= sootWarn) {
-      sootTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300";
+      sootTagEl.className = "chip-meta font-bold bg-amber-500/20 text-amber-300";
       sootTagEl.innerText = "MEDIO";
     } else {
-      sootTagEl.className = "px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/20 text-emerald-300";
+      sootTagEl.className = "chip-meta font-bold bg-emerald-500/20 text-emerald-300";
       sootTagEl.innerText = "LIMPIO";
     }
   }
@@ -722,8 +722,8 @@ function updateDpfRegenUI(latest = {}) {
       const isSimActive = !!activeTransport?.demoDpfRegen;
       btnDemoTrigger.innerText = isSimActive ? "⏹️ Detener regeneración" : "🧪 Simular regeneración";
       btnDemoTrigger.className = isSimActive
-        ? "px-2.5 py-1 rounded-lg text-xs font-bold bg-red-500/20 hover:bg-red-500/30 border border-red-500/50 text-red-200 transition"
-        : "px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 transition";
+        ? "btn-icon-sm bg-red-500/20 hover:bg-red-500/30 border border-red-500/50 text-red-200"
+        : "btn-icon-sm bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300";
     } else {
       btnDemoTrigger.classList.add("hidden");
     }

@@ -2674,7 +2674,23 @@
       } catch (_) {}
     },
 
-    async init(baseUrl = "") {
+    async _fetchWithTimeout(url, opts = {}, timeoutMs = 2500) {
+      if (typeof globalThis !== "undefined" && typeof globalThis.fetchWithTimeout === "function") {
+        return globalThis.fetchWithTimeout(url, opts, timeoutMs);
+      }
+      if (typeof AbortController === "undefined") {
+        return fetch(url, opts);
+      }
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        return await fetch(url, { ...opts, signal: ctrl.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+
+    async init(baseUrl = "", timeoutMs = 2500) {
       this.baseUrl = baseUrl || "";
       let loadedFromBackend = false;
 
@@ -2691,7 +2707,7 @@
       if (!syncDisabled && (this.baseUrl || sameOriginApi)) {
         const prefix = this.baseUrl && window.location?.origin !== this.baseUrl ? this.baseUrl : "";
         try {
-          const listResp = await fetch(`${prefix}/api/vehicles`, { method: "GET" });
+          const listResp = await this._fetchWithTimeout(`${prefix}/api/vehicles`, { method: "GET" }, timeoutMs);
           if (listResp.ok) {
             const listData = await listResp.json();
             if (listData && Array.isArray(listData.vehicles)) {
@@ -2699,7 +2715,7 @@
               await Promise.all(
                 listData.vehicles.map(async (v) => {
                   try {
-                    const r = await fetch(`${prefix}/api/vehicles/${encodeURIComponent(v.slug)}`);
+                    const r = await this._fetchWithTimeout(`${prefix}/api/vehicles/${encodeURIComponent(v.slug)}`, {}, timeoutMs);
                     if (r.ok) {
                       const d = await r.json();
                       if (d && d.vehicle) resolvedMap[v.slug] = d.vehicle;

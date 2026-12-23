@@ -382,7 +382,7 @@ function renderCategoryPills() {
   const cats = OBDCore.ProfileStore.categories || OBDCore.CATEGORIES;
   const pills = [{ id: "all", name: "Todas", icon: "📋" }, ...cats, { id: "identification", name: "Identificación", icon: "🪪" }];
   document.getElementById("categoryPills").innerHTML = pills.map((c) => `
-    <button onclick="setCategoryFilter('${c.id}')" class="px-3 py-1.5 rounded-xl text-xs font-bold transition ${activeCategoryFilter === c.id ? "bg-sky-500 text-slate-950" : "bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800"}">
+    <button onclick="setCategoryFilter('${c.id}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition whitespace-nowrap ${activeCategoryFilter === c.id ? "bg-sky-500 text-slate-950" : "bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800"}">
       ${c.icon} ${escapeHtml(c.name)}
     </button>`).join("");
 }
@@ -420,32 +420,32 @@ function renderAllSensors() {
       const st = s.validation_status || "verified";
       const stCls = st === "verified" ? "text-emerald-300 bg-emerald-500/15" : st === "captured" ? "text-sky-300 bg-sky-500/15" : "text-amber-300 bg-amber-500/15";
       return `
-        <div class="glass-card rounded-xl p-4 flex flex-col justify-between gap-2 min-w-0">
+        <div class="glass-card rounded-xl p-2.5 flex flex-col justify-between gap-1.5 min-w-0">
           <div class="min-w-0">
-            <div class="flex items-start justify-between gap-2">
+            <div class="flex items-start justify-between gap-1.5">
               <span class="text-xs font-bold text-white leading-snug min-w-0 break-words">${escapeHtml(s.name)}</span>
-              <button onclick="openQuickAdd('${escapeHtml(s.id)}')" class="shrink-0 min-h-[28px] px-2.5 py-1 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 text-[11px] font-bold border border-sky-500/30">+ Visor</button>
+              <button onclick="openQuickAdd('${escapeHtml(s.id)}')" class="btn-icon-sm shrink-0 bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">+ Visor</button>
             </div>
             <div class="flex flex-wrap items-center gap-1 mt-1">
-              <span class="px-1.5 py-0.5 rounded text-[11px] font-mono bg-slate-800 text-slate-300">${escapeHtml(s.module_code || "ECM")}</span>
-              <span class="px-1.5 py-0.5 rounded text-[11px] font-mono ${stCls}">${escapeHtml(_validationBadgeLabel(st))}</span>
+              <span class="chip-meta font-mono bg-slate-800 text-slate-300">${escapeHtml(s.module_code || "ECM")}</span>
+              <span class="chip-meta font-mono ${stCls}">${escapeHtml(_validationBadgeLabel(st))}</span>
             </div>
-            <p class="text-[11px] text-slate-400 mt-1 line-clamp-2">${escapeHtml(s.description || "")}</p>
+            ${s.description ? `<p class="text-[10px] text-slate-400 mt-1 line-clamp-1 leading-snug">${escapeHtml(s.description)}</p>` : ""}
           </div>
-          <div class="pt-2 border-t border-slate-800/80 flex items-end justify-between gap-2">
+          <div class="pt-1.5 border-t border-slate-800/80 flex items-end justify-between gap-1.5">
             <div class="flex items-baseline gap-1 min-w-0">
-              <span id="all_val_${escapeHtml(s.id)}" class="text-2xl font-black font-mono text-emerald-400">${entry ? escapeHtml(entry.value) : "--"}</span>
-              <span class="text-xs text-slate-400">${escapeHtml(s.unit || "")}</span>
+              <span id="all_val_${escapeHtml(s.id)}" class="text-xl font-black font-mono text-emerald-400 leading-none">${entry ? escapeHtml(entry.value) : "--"}</span>
+              <span class="text-[11px] text-slate-400">${escapeHtml(s.unit || "")}</span>
             </div>
-            <span id="all_raw_${escapeHtml(s.id)}" class="text-[11px] font-mono text-slate-400 truncate">${entry?.raw ? "HEX: " + escapeHtml(entry.raw) : "CMD " + escapeHtml(s.pid)}</span>
+            <span id="all_raw_${escapeHtml(s.id)}" class="text-[10px] font-mono text-slate-400 truncate">${entry?.raw ? "HEX: " + escapeHtml(entry.raw) : "CMD " + escapeHtml(s.pid)}</span>
           </div>
-          <div class="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-end gap-1.5">
-            <button type="button" onclick="openSignalModal('${escapeHtml(s.signal_key || s.id)}')" aria-label="Editar señal ${escapeHtml(s.name)}" title="Editar señal" class="min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-[11px] font-semibold border border-slate-700 transition">✏️ Editar</button>
-            <button type="button" onclick="deleteSignalProfile('${escapeHtml(s.signal_key || s.id)}')" aria-label="Eliminar señal ${escapeHtml(s.name)}" title="Eliminar señal" class="min-h-[36px] px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 text-[11px] font-semibold border border-red-500/30 transition">🗑️ Eliminar</button>
+          <div class="pt-1.5 border-t border-slate-800/80 flex flex-wrap items-center justify-end gap-1">
+            <button type="button" onclick="openSignalModal('${escapeHtml(s.signal_key || s.id)}')" aria-label="Editar señal ${escapeHtml(s.name)}" title="Editar señal" class="btn-icon-sm bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">✏️ Editar</button>
+            <button type="button" onclick="deleteSignalProfile('${escapeHtml(s.signal_key || s.id)}')" aria-label="Eliminar señal ${escapeHtml(s.name)}" title="Eliminar señal" class="btn-icon-sm bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30">🗑️</button>
           </div>
         </div>`;
     }).join("")
-    : `<div class="col-span-full text-xs text-slate-400 p-6 text-center glass-card rounded-2xl">No hay señales que coincidan con los filtros seleccionados.</div>`;
+    : `<div class="col-span-full text-xs text-slate-400 p-4 text-center glass-card rounded-xl">No hay señales que coincidan con los filtros seleccionados.</div>`;
 }
 
 function updateAllSensorsValues() {
@@ -550,7 +550,7 @@ function importCustomViews(ev) {
 
 function renderCustomViewTabs() {
   document.getElementById("customViewTabs").innerHTML = customViews.map((v) => `
-    <button onclick="selectCustomView('${escapeHtml(v.id)}')" class="px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${v.id === activeCustomViewId ? "bg-emerald-500 text-slate-950 shadow" : "bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800"}">
+    <button onclick="selectCustomView('${escapeHtml(v.id)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition flex items-center gap-1 whitespace-nowrap ${v.id === activeCustomViewId ? "bg-emerald-500 text-slate-950 shadow" : "bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800"}">
       <span>${v.icon || "🎛️"}</span>
       <span>${escapeHtml(v.name)}</span>
       <span class="opacity-70 font-mono text-[10px]">(${v.widgets.length})</span>
@@ -570,7 +570,7 @@ function renderActiveCustomView() {
 
   if (!view) {
     header.classList.add("hidden");
-    container.innerHTML = `<div class="col-span-full text-center text-xs text-slate-400 p-8 glass-card rounded-2xl">No hay visores personalizados. Presione "+ Nuevo Visor" para crear uno.</div>`;
+    container.innerHTML = `<div class="col-span-full text-center text-xs text-slate-400 p-5 glass-card rounded-xl">No hay visores personalizados. Presione "+ Nuevo Visor" para crear uno.</div>`;
     return;
   }
 
@@ -582,29 +582,29 @@ function renderActiveCustomView() {
     const meta = getSignalMeta(w.sensor_id);
     if (w.type === "chart") {
       return `
-        <div class="glass-card rounded-2xl p-4 md:col-span-2 flex flex-col justify-between">
-          <div class="flex justify-between items-center mb-2">
-            <div><span class="text-xs font-bold text-white">${escapeHtml(meta.name)}</span><span class="text-[11px] font-mono text-slate-400 ml-2">${escapeHtml(meta.pid)}</span></div>
-            <div class="flex items-baseline gap-1"><span id="cv_val_${idx}" class="text-2xl font-black font-mono text-sky-400">--</span><span class="text-xs text-slate-400">${escapeHtml(meta.unit)}</span></div>
+        <div class="glass-card rounded-xl p-2.5 sm:p-3 md:col-span-2 flex flex-col justify-between min-w-0">
+          <div class="flex justify-between items-center gap-2 mb-1.5">
+            <div class="min-w-0 truncate"><span class="text-xs font-bold text-white">${escapeHtml(meta.name)}</span><span class="text-[10px] font-mono text-slate-400 ml-1.5">${escapeHtml(meta.pid)}</span></div>
+            <div class="flex items-baseline gap-1 shrink-0"><span id="cv_val_${idx}" class="text-xl font-black font-mono text-sky-400 leading-none">--</span><span class="text-[11px] text-slate-400">${escapeHtml(meta.unit)}</span></div>
           </div>
-          <div class="h-36 w-full bg-slate-950/70 rounded-xl p-1 border border-slate-800"><canvas id="cv_canvas_${idx}" class="w-full h-full"></canvas></div>
+          <div class="h-32 w-full bg-slate-950/70 rounded-lg p-1 border border-slate-800"><canvas id="cv_canvas_${idx}" class="w-full h-full"></canvas></div>
         </div>`;
     }
     if (w.type === "gauge") {
       return `
-        <div class="glass-card rounded-2xl p-4 flex flex-col justify-between">
-          <div class="flex justify-between items-start"><span class="text-xs font-bold text-slate-200">${escapeHtml(meta.name)}</span><span class="text-[11px] font-mono text-slate-400">${escapeHtml(meta.pid)}</span></div>
-          <div class="my-3 flex items-baseline gap-1.5"><span id="cv_val_${idx}" class="text-3xl font-black font-mono text-sky-400">--</span><span class="text-sm text-slate-400">${escapeHtml(meta.unit)}</span></div>
+        <div class="glass-card rounded-xl p-2.5 sm:p-3 flex flex-col justify-between min-w-0">
+          <div class="flex justify-between items-start gap-1.5"><span class="text-xs font-bold text-slate-200 leading-snug min-w-0 break-words">${escapeHtml(meta.name)}</span><span class="chip-meta font-mono bg-slate-900 border border-slate-800 text-slate-400 shrink-0">${escapeHtml(meta.pid)}</span></div>
+          <div class="my-2 flex items-baseline gap-1"><span id="cv_val_${idx}" class="text-2xl font-black font-mono text-sky-400 leading-none">--</span><span class="text-xs text-slate-400">${escapeHtml(meta.unit)}</span></div>
           <div>
-            <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden"><div id="cv_bar_${idx}" class="h-full bg-emerald-400 transition-all duration-300" style="width: 0%"></div></div>
-            <div class="flex justify-between text-[11px] font-mono text-slate-400 mt-1"><span>${meta.min ?? 0}</span><span>${meta.max ?? 100} ${escapeHtml(meta.unit)}</span></div>
+            <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden"><div id="cv_bar_${idx}" class="h-full bg-emerald-400 transition-all duration-300" style="width: 0%"></div></div>
+            <div class="flex justify-between text-[10px] font-mono text-slate-400 mt-1"><span>${meta.min ?? 0}</span><span>${meta.max ?? 100} ${escapeHtml(meta.unit)}</span></div>
           </div>
         </div>`;
     }
     return `
-      <div class="glass-card rounded-2xl p-4 flex flex-col justify-between">
-        <div class="flex justify-between items-start"><span class="text-xs font-bold text-slate-200">${escapeHtml(meta.name)}</span><span class="text-[11px] font-mono text-slate-400">${escapeHtml(meta.pid)}</span></div>
-        <div class="mt-3 flex items-baseline gap-1.5"><span id="cv_val_${idx}" class="text-3xl font-black font-mono text-sky-400">--</span><span class="text-sm text-slate-400">${escapeHtml(meta.unit)}</span></div>
+      <div class="glass-card rounded-xl p-2.5 sm:p-3 flex flex-col justify-between min-w-0">
+        <div class="flex justify-between items-start gap-1.5"><span class="text-xs font-bold text-slate-200 leading-snug min-w-0 break-words">${escapeHtml(meta.name)}</span><span class="chip-meta font-mono bg-slate-900 border border-slate-800 text-slate-400 shrink-0">${escapeHtml(meta.pid)}</span></div>
+        <div class="mt-2 flex items-baseline gap-1"><span id="cv_val_${idx}" class="text-2xl font-black font-mono text-sky-400 leading-none">--</span><span class="text-xs text-slate-400">${escapeHtml(meta.unit)}</span></div>
       </div>`;
   }).join("");
 
@@ -630,7 +630,7 @@ function updateCustomViewValues() {
     const meta = getSignalMeta(w.sensor_id);
     const entry = latest[w.sensor_id];
     const valEl = document.getElementById(`cv_val_${idx}`);
-    const sizeCls = w.type === "chart" ? "text-2xl" : "text-3xl";
+    const sizeCls = w.type === "chart" ? "text-xl leading-none" : "text-2xl leading-none";
     if (valEl && entry) {
       valEl.innerText = entry.value;
       const st = evaluateAlert(meta, entry.value);
@@ -698,15 +698,15 @@ function renderBuilderSensorList() {
     const selected = !!builderSelections[s.id];
     const wType = builderSelections[s.id] || "gauge";
     return `
-      <div class="flex items-center justify-between gap-2 p-2 rounded-xl border ${selected ? "bg-sky-950/30 border-sky-500/40" : "bg-slate-950/60 border-slate-800"}">
-        <label class="flex items-center gap-2 cursor-pointer flex-1">
-          <input type="checkbox" ${selected ? "checked" : ""} onchange="toggleBuilderSensor('${escapeHtml(s.id)}', this.checked)" class="accent-sky-400 w-4 h-4" />
-          <div>
-            <div class="text-white font-semibold">${escapeHtml(s.name)} <span class="text-slate-500 font-mono">(${escapeHtml(s.unit || "")})</span></div>
-            <div class="text-[10px] text-slate-400">${escapeHtml(s.category || "")} • CMD ${escapeHtml(s.pid)}</div>
+      <div class="row-compact ${selected ? "is-active" : ""}">
+        <label class="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
+          <input type="checkbox" ${selected ? "checked" : ""} onchange="toggleBuilderSensor('${escapeHtml(s.id)}', this.checked)" class="accent-sky-400 w-4 h-4 shrink-0" />
+          <div class="min-w-0">
+            <div class="text-[11px] text-white font-semibold truncate">${escapeHtml(s.name)} <span class="text-slate-500 font-mono">(${escapeHtml(s.unit || "")})</span></div>
+            <div class="text-[10px] text-slate-400 font-mono truncate">${escapeHtml(s.category || "")} • CMD ${escapeHtml(s.pid)}</div>
           </div>
         </label>
-        <select onchange="changeBuilderWidgetType('${escapeHtml(s.id)}', this.value)" class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 text-[11px]" ${selected ? "" : "disabled"}>
+        <select onchange="changeBuilderWidgetType('${escapeHtml(s.id)}', this.value)" class="shrink-0 px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 text-[11px]" ${selected ? "" : "disabled"}>
           <option value="gauge" ${wType === "gauge" ? "selected" : ""}>Barra / Medidor</option>
           <option value="chart" ${wType === "chart" ? "selected" : ""}>Gráfica en vivo</option>
           <option value="card" ${wType === "card" ? "selected" : ""}>Tarjeta</option>

@@ -2709,6 +2709,165 @@ test("Landing page, interactive guide, Cloudflare headers, and SW cache entries 
   assert.equal(fs.existsSync(path.join(ROOT_DIR, "GUIDE.md")), true);
 });
 
+test("HTML pages and SW bundle Tailwind locally for full offline APK support", () => {
+  const tailwindPath = path.join(ROOT_DIR, "docs", "js", "vendor", "tailwindcss.min.js");
+  assert.equal(fs.existsSync(tailwindPath), true, "Vendored tailwindcss.min.js must exist");
+  assert.ok(fs.statSync(tailwindPath).size > 100000, "Vendored tailwindcss.min.js must be non-empty");
+
+  for (const page of ["index.html", "app.html", "guide.html"]) {
+    const html = fs.readFileSync(path.join(ROOT_DIR, "docs", page), "utf8");
+    assert.ok(
+      html.includes('src="./js/vendor/tailwindcss.min.js"'),
+      `${page} must load vendored ./js/vendor/tailwindcss.min.js`
+    );
+    assert.equal(
+      /<script[^>]+src=["']https?:\/\//i.test(html),
+      false,
+      `${page} must not load external script libraries`
+    );
+    assert.equal(
+      /<link[^>]+rel=["']stylesheet["'][^>]+href=["']https?:\/\//i.test(html),
+      false,
+      `${page} must not load external stylesheets`
+    );
+  }
+
+  const sw = fs.readFileSync(path.join(ROOT_DIR, "docs", "sw.js"), "utf8");
+  const localBlock = sw.slice(sw.indexOf("const LOCAL_ASSETS"), sw.indexOf("const OPTIONAL_ASSETS"));
+  assert.ok(
+    localBlock.includes('"./js/vendor/tailwindcss.min.js"'),
+    "sw.js LOCAL_ASSETS must precache ./js/vendor/tailwindcss.min.js"
+  );
+  assert.equal(
+    sw.includes("gstatic.com"),
+    false,
+    "sw.js must not reference external gstatic Tailwind CDN"
+  );
+});
+
+function loadOBDCoreWithFetch(fetchImpl) {
+  const code = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "obd-core.js"), "utf8");
+  const storageMap = new Map();
+  const sandbox = {
+    window: null,
+    localStorage: {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => storageMap.set(k, String(v)),
+      removeItem: (k) => storageMap.delete(k),
+    },
+    fetch: fetchImpl,
+    AbortController,
+    console,
+    TextEncoder,
+    TextDecoder,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    Date,
+    Math,
+    JSON,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Map,
+    Set,
+    RegExp,
+    Error,
+    Promise,
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(code, sandbox);
+  return sandbox.OBDCore;
+}
+
+test("ProfileStore.init times out stalled backend requests and falls back to local catalog.json", async () => {
+  const seenUrls = [];
+  const abortedUrls = [];
+  const obd = loadOBDCoreWithFetch((url, opts = {}) => {
+    const s = String(url);
+    seenUrls.push(s);
+    if (s.includes("/api/vehicles")) {
+      return new Promise((_, reject) => {
+        const onAbort = () => {
+          abortedUrls.push(s);
+          reject(new Error("aborted"));
+        };
+        if (opts.signal?.aborted) return onAbort();
+        opts.signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+    if (s === "./profiles/catalog.json") {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          active_vehicle_slug: "generic_obd2",
+          vehicles: { generic_obd2: { slug: "generic_obd2", label: "Generic OBD-II" } },
+        }),
+      });
+    }
+    return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+  });
+
+  const startedAt = Date.now();
+  await obd.ProfileStore.init("https://offline.example.test", 40);
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(obd.ProfileStore.backendAvailable, false);
+  assert.equal(obd.ProfileStore.activeSlug, "generic_obd2");
+  assert.deepEqual(abortedUrls, ["https://offline.example.test/api/vehicles"]);
+  assert.ok(seenUrls.includes("./profiles/catalog.json"));
+  assert.ok(elapsedMs >= 30 && elapsedMs < 1000, `Expected timeout around 40ms, got ${elapsedMs}ms`);
+});
+
+test("ProfileStore.init times out stalled per-vehicle detail requests and falls back to local catalog.json", async () => {
+  const abortedUrls = [];
+  const obd = loadOBDCoreWithFetch((url, opts = {}) => {
+    const s = String(url);
+    if (s === "https://offline.example.test/api/vehicles") {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          active_slug: "demo_car",
+          vehicles: [{ slug: "demo_car" }],
+        }),
+      });
+    }
+    if (s === "https://offline.example.test/api/vehicles/demo_car") {
+      return new Promise((_, reject) => {
+        const onAbort = () => {
+          abortedUrls.push(s);
+          reject(new Error("aborted"));
+        };
+        if (opts.signal?.aborted) return onAbort();
+        opts.signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+    if (s === "./profiles/catalog.json") {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          active_vehicle_slug: "generic_obd2",
+          vehicles: { generic_obd2: { slug: "generic_obd2", label: "Generic OBD-II" } },
+        }),
+      });
+    }
+    return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+  });
+
+  const startedAt = Date.now();
+  await obd.ProfileStore.init("https://offline.example.test", 40);
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(obd.ProfileStore.backendAvailable, false);
+  assert.equal(obd.ProfileStore.activeSlug, "generic_obd2");
+  assert.deepEqual(abortedUrls, ["https://offline.example.test/api/vehicles/demo_car"]);
+  assert.ok(elapsedMs >= 30 && elapsedMs < 1000, `Expected timeout around 40ms, got ${elapsedMs}ms`);
+});
+
 test("Connection modal redesign: no input autofocus, single scroll area, ordered saved/BT lists, and tab footer state", async () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, "docs", "app.html"), "utf8");
   const dialogsJs = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "dialogs.js"), "utf8");

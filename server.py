@@ -890,6 +890,10 @@ class StudioHandler(SimpleHTTPRequestHandler):
             if app_logs_arg is not None and not isinstance(app_logs_arg, list):
                 self._app_logger.warn("http", "import_jsonl_invalid", "Importación JSONL rechazada: app_logs inválido")
                 return self._send_json({"ok": False, "error": "app_logs debe ser una lista"}, 400)
+            metadata_arg = body.get("metadata")
+            if metadata_arg is not None and not isinstance(metadata_arg, dict):
+                self._app_logger.warn("http", "import_jsonl_invalid", "Importación JSONL rechazada: metadata inválida")
+                return self._send_json({"ok": False, "error": "metadata debe ser un objeto"}, 400)
             session_id = body.get("session_id")
             if session_id is not None:
                 if isinstance(session_id, bool):
@@ -910,6 +914,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     session_id=session_id,
                     finalize=finalize,
                     app_logs=app_logs_arg,
+                    metadata=metadata_arg,
                 )
                 self._app_logger.info(
                     "http",
@@ -966,6 +971,23 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": "Se requiere 'logs' o 'content'"}, 400)
 
             imported = self._db.log_app_events_batch(sid, entries)
+            return self._send_json({"ok": True, "session_id": sid, "imported": imported})
+
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "sessions" and parts[3] == "samples":
+            try:
+                sid = int(parts[2])
+            except ValueError:
+                return self._send_json({"ok": False, "error": "ID de sesión inválido"}, 400)
+            if not self._db.get_session(sid):
+                return self._send_json({"ok": False, "error": "Sesión no encontrada"}, 404)
+            samples = body.get("samples")
+            if not isinstance(samples, list) or any(
+                not isinstance(item, dict) or not str(item.get("signal_key") or "").strip()
+                for item in samples
+            ):
+                return self._send_json({"ok": False, "error": "'samples' debe ser una lista de objetos con 'signal_key'"}, 400)
+            replace = bool(body.get("replace", False))
+            imported = self._db.log_telemetry_batch(sid, samples, replace=replace)
             return self._send_json({"ok": True, "session_id": sid, "imported": imported})
 
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "sessions" and parts[3] == "analyze":

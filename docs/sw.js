@@ -1,4 +1,4 @@
-const CACHE_NAME = "obd2-studio-v28";
+const CACHE_NAME = "obd2-studio-v30";
 const LOCAL_ASSETS = [
   "./",
   "./index.html",
@@ -8,6 +8,7 @@ const LOCAL_ASSETS = [
   "./icon.svg",
   "./css/app.css",
   "./profiles/catalog.json",
+  "./js/vendor/tailwindcss.min.js",
   "./js/obd-core.js",
   "./js/app-logger.js",
   "./js/storage.js",
@@ -24,10 +25,9 @@ const LOCAL_ASSETS = [
   "./js/settings.js",
   "./js/app.js",
 ];
-// Optional assets: absent inside Capacitor APK (sync-web.mjs skips downloads/) or external CDN
+// Optional assets: absent inside Capacitor APK (sync-web.mjs skips downloads/)
 const OPTIONAL_ASSETS = [
   "./downloads/obd2-wifi-bridge.py",
-  "https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js",
 ];
 
 function cleanResponse(resp) {

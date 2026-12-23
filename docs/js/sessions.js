@@ -36,7 +36,7 @@ async function refreshSqliteSessions() {
   if (!listEl) return;
 
   if (!OBDCore.ProfileStore.backendAvailable) {
-    listEl.innerHTML = `<div class="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-3">Servidor SQLite sin conexión. Usa <strong>Bus Local</strong> para inspeccionar y exportar las tramas de la sesión actual.</div>`;
+    listEl.innerHTML = `<div class="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-lg p-2.5">Servidor SQLite sin conexión. Usa <strong>Bus Local</strong> para inspeccionar y exportar las tramas de la sesión actual.</div>`;
     return;
   }
 
@@ -44,39 +44,39 @@ async function refreshSqliteSessions() {
     const res = await apiFetchJson("/api/sessions?limit=30");
     const sessions = res.data?.sessions || [];
     if (!sessions.length) {
-      listEl.innerHTML = `<div class="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-3">No hay sesiones registradas en SQLite aún.</div>`;
+      listEl.innerHTML = `<div class="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-lg p-2.5">No hay sesiones registradas en SQLite aún.</div>`;
       return;
     }
     listEl.innerHTML = sessions.map((s) => `
-      <div class="p-3 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs min-w-0">
-        <div class="min-w-0">
-          <div class="flex flex-wrap items-center gap-2">
+      <div class="row-compact text-xs min-w-0">
+        <div class="min-w-0 flex-1 basis-[220px]">
+          <div class="flex flex-wrap items-center gap-1.5">
             <span class="font-bold text-white">Sesión #${s.id}</span>
-            <span class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono text-[10px]">${escapeHtml(s.vehicle_slug || "--")}</span>
-            <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px]">${escapeHtml(s.mode)} • ${escapeHtml(s.status)}</span>
-            ${s.vin ? `<span class="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 font-mono text-[10px]">VIN ${escapeHtml(s.vin)}</span>` : ""}
+            <span class="chip-meta bg-sky-500/15 text-sky-300 font-mono">${escapeHtml(s.vehicle_slug || "--")}</span>
+            <span class="chip-meta bg-slate-800 text-slate-300 font-mono">${escapeHtml(s.mode)} • ${escapeHtml(s.status)}</span>
+            ${s.vin ? `<span class="chip-meta bg-purple-500/15 text-purple-300 font-mono">VIN ${escapeHtml(s.vin)}</span>` : ""}
           </div>
-          <div class="text-[11px] font-mono text-slate-400 mt-1">
-            Inicio: ${escapeHtml((s.started_at || "").slice(0, 19).replace("T", " "))} • Tramas: <strong class="text-white">${s.raw_count || 0}</strong> • Muestras: <strong class="text-white">${s.sample_count || 0}</strong> • App logs: <strong class="text-white">${s.app_log_count || 0}</strong>
+          <div class="text-[11px] font-mono text-slate-400 mt-0.5 leading-snug">
+            ${escapeHtml((s.started_at || "").slice(0, 19).replace("T", " "))} • Tramas: <strong class="text-white">${s.raw_count || 0}</strong> • Muestras: <strong class="text-white">${s.sample_count || 0}</strong> • App logs: <strong class="text-white">${s.app_log_count || 0}</strong>
           </div>
         </div>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <button onclick="startSqliteReplay(${s.id})" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-purple-500 hover:bg-purple-400 text-slate-950">
+        <div class="flex flex-wrap items-center gap-1 shrink-0">
+          <button onclick="startSqliteReplay(${s.id})" class="btn-icon-sm bg-purple-500 hover:bg-purple-400 text-slate-950" title="Reproducir sesión">
             ▶ Replay
           </button>
-          <button onclick="inspectSqliteSession(${s.id})" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">
-            🔍 Inspeccionar Bus
+          <button onclick="inspectSqliteSession(${s.id})" class="btn-icon-sm bg-sky-500 hover:bg-sky-400 text-slate-950" title="Inspeccionar Bus" aria-label="Inspeccionar Bus">
+            🔍 Bus
           </button>
-          <button onclick="redecodeSqliteSession(${s.id}, this)" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30">
-            🔄 Re-decodificar
+          <button onclick="redecodeSqliteSession(${s.id}, this)" class="btn-icon-sm bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30" title="Re-decodificar" aria-label="Re-decodificar">
+            🔄 Re-dec.
           </button>
-          <button onclick="inspectSqliteAppLogs(${s.id})" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30">
-            📋 App Log
+          <button onclick="inspectSqliteAppLogs(${s.id})" class="btn-icon-sm bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30" title="Ver App Log" aria-label="Ver App Log">
+            📋 Log
           </button>
-          <a href="${escapeHtml(getApiPrefix())}/api/sessions/${s.id}/export?format=csv" download="session_${s.id}.csv" onclick="return handleSqliteExport(event, ${s.id}, 'csv')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">
-            ⬇ Procesado
+          <a href="${escapeHtml(getApiPrefix())}/api/sessions/${s.id}/export?format=csv" download="session_${s.id}.csv" onclick="return handleSqliteExport(event, ${s.id}, 'csv')" class="btn-icon-sm bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30" title="Exportar procesado (CSV)" aria-label="Exportar procesado">
+            ⬇ CSV
           </a>
-          <a href="${escapeHtml(getApiPrefix())}/api/sessions/${s.id}/export?format=jsonl" download="obd2_session_${s.id}.jsonl" onclick="return handleSqliteExport(event, ${s.id}, 'jsonl')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">
+          <a href="${escapeHtml(getApiPrefix())}/api/sessions/${s.id}/export?format=jsonl" download="obd2_session_${s.id}.jsonl" onclick="return handleSqliteExport(event, ${s.id}, 'jsonl')" class="btn-icon-sm bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30" title="Exportar tramas raw (JSONL)" aria-label="Exportar raw">
             ⬇ Raw
           </a>
         </div>
@@ -162,7 +162,7 @@ function renderAppLogInspector() {
   if (metaEl) metaEl.innerText = `${filtered.length} mostrados de ${currentAppLogRows.length} eventos registrados`;
 
   if (!filtered.length) {
-    tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-slate-400">Sin logs para los filtros seleccionados.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="py-4 text-center text-slate-400">Sin logs para los filtros seleccionados.</td></tr>`;
     return;
   }
 
@@ -181,19 +181,19 @@ function renderAppLogInspector() {
     const dataPretty = e.data !== null && e.data !== undefined ? JSON.stringify(e.data, null, 2) : "";
     return `
       <tr id="appLogRow_${idx}" class="hover:bg-slate-900/60">
-        <td class="py-2 px-2 text-slate-400 whitespace-nowrap">${escapeHtml(tStr)}</td>
-        <td class="py-2 px-2 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded border text-[10px] font-bold ${lvCls}">${escapeHtml(lv.toUpperCase())}</span></td>
-        <td class="py-2 px-2 text-purple-300 whitespace-nowrap">${escapeHtml(e.layer || "js")}</td>
-        <td class="py-2 px-2 text-sky-300 whitespace-nowrap">${escapeHtml(e.scope || "")}<span class="text-slate-500">.</span><span class="text-white">${escapeHtml(e.event || "")}</span></td>
-        <td class="py-2 px-2 text-slate-200 max-w-[220px] sm:max-w-md truncate" title="${escapeHtml(e.message || "")}">
+        <td class="py-1.5 px-2 text-slate-400 whitespace-nowrap">${escapeHtml(tStr)}</td>
+        <td class="py-1.5 px-2 whitespace-nowrap"><span class="chip-meta border font-bold ${lvCls}">${escapeHtml(lv.toUpperCase())}</span></td>
+        <td class="py-1.5 px-2 text-purple-300 whitespace-nowrap">${escapeHtml(e.layer || "js")}</td>
+        <td class="py-1.5 px-2 text-sky-300 whitespace-nowrap">${escapeHtml(e.scope || "")}<span class="text-slate-500">.</span><span class="text-white">${escapeHtml(e.event || "")}</span></td>
+        <td class="py-1.5 px-2 text-slate-200 max-w-[220px] sm:max-w-md truncate" title="${escapeHtml(e.message || "")}">
           <button type="button" onclick="toggleAppLogRow(${idx})" aria-expanded="false" aria-controls="appLogDetail_${idx}" class="text-left w-full truncate hover:text-sky-300 focus:outline-none">
             <span class="text-sky-400 mr-1">▸</span>${escapeHtml(e.message || "(sin mensaje)")}
           </button>
         </td>
-        <td class="py-2 px-2 text-right text-slate-400 whitespace-nowrap">${escapeHtml(durStr)}</td>
+        <td class="py-1.5 px-2 text-right text-slate-400 whitespace-nowrap">${escapeHtml(durStr)}</td>
       </tr>
       <tr id="appLogDetail_${idx}" class="hidden bg-slate-900/70">
-        <td colspan="6" class="px-3 py-2.5 text-xs font-mono text-slate-200 break-all border-t border-slate-800/60">
+        <td colspan="6" class="px-2.5 py-2 text-xs font-mono text-slate-200 break-all border-t border-slate-800/60">
           <div class="text-[11px] text-slate-400 mb-1">${escapeHtml(e.iso_time || "")} • ${escapeHtml(e.layer || "js")} • ${escapeHtml(e.scope || "")}.${escapeHtml(e.event || "")}</div>
           <div class="p-2 rounded-lg bg-slate-950 border border-slate-800 select-all whitespace-pre-wrap">${escapeHtml(e.message || "")}${dataPretty ? `\n${escapeHtml(dataPretty)}` : ""}</div>
         </td>
@@ -405,7 +405,7 @@ function splitJsonlIntoChunks(contentOrLines, maxSerializedBytes = JSONL_CHUNK_M
   return chunks;
 }
 
-async function uploadJsonlInChunks({ content, filename, vehicle_slug = null, vin = null, onProgress = null }) {
+async function uploadJsonlInChunks({ content, filename, vehicle_slug = null, vin = null, metadata = null, onProgress = null }) {
   const normalized = normalizeJsonlUploadInput(content, vehicle_slug, vin);
   const chunks = splitJsonlIntoChunks(normalized.lines);
   if (!chunks.length) {
@@ -425,6 +425,9 @@ async function uploadJsonlInChunks({ content, filename, vehicle_slug = null, vin
       payload.filename = filename;
       payload.vehicle_slug = normalized.vehicle_slug;
       payload.vin = normalized.vin;
+      if (metadata && typeof metadata === "object") {
+        payload.metadata = metadata;
+      }
     } else {
       payload.session_id = sessionId;
     }
@@ -508,11 +511,16 @@ async function uploadLocalBusToSql() {
       vehicle_slug: OBDCore.ProfileStore.getActiveVehicleSlug(),
       vin: vehicleInfo?.vin || null,
     });
+    const appLogs = (typeof OBDAppLogger !== "undefined" && typeof OBDAppLogger?.list === "function")
+      ? OBDAppLogger.list()
+      : [];
+    const logUploadRes = await _uploadAppLogsBatched(res.session_id, appLogs);
     OBDCore.ProfileStore.backendAvailable = true;
     updateBackendBadge();
     await refreshSqliteSessions();
+    const extraLogMsg = logUploadRes.uploaded > 0 ? ` y ${logUploadRes.uploaded} app logs` : "";
     showConnAlert(
-      `Bus Local guardado en SQLite como Sesión #${res.session_id} (${res.imported_count} tramas).`,
+      `Bus Local guardado en SQLite como Sesión #${res.session_id} (${res.imported_count} tramas${extraLogMsg}).`,
       "success"
     );
   } catch (e) {
@@ -595,7 +603,7 @@ function renderRawBusInspector(title, meta) {
   if (metaEl) metaEl.innerText = meta;
 
   if (!currentRawBusRows.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="py-4 text-center text-slate-400">Sin tramas registradas todavía.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="py-3 text-center text-slate-400">Sin tramas registradas todavía.</td></tr>`;
     return;
   }
 
@@ -607,20 +615,20 @@ function renderRawBusInspector(title, meta) {
     const tStr = (r.iso_time || "").slice(11, 19) || "--";
     return `
       <tr id="rawBusRow_${idx}" class="hover:bg-slate-900/60">
-        <td class="py-2 px-2 text-slate-400 whitespace-nowrap">${escapeHtml(tStr)}</td>
-        <td class="py-2 px-2 text-sky-300 font-bold whitespace-nowrap">${escapeHtml(r.module_code || "ECM")}</td>
-        <td class="py-2 px-2 text-slate-300 whitespace-nowrap">${escapeHtml(r.tx_id || "7DF")} → ${escapeHtml(r.rx_id || "--")}</td>
-        <td class="py-2 px-2 text-white font-bold whitespace-nowrap">${escapeHtml(r.cmd)}</td>
-        <td class="py-2 px-2 text-slate-300 max-w-[160px] sm:max-w-xs truncate" title="${escapeHtml(r.raw)}">
+        <td class="py-1.5 px-2 text-slate-400 whitespace-nowrap">${escapeHtml(tStr)}</td>
+        <td class="py-1.5 px-2 text-sky-300 font-bold whitespace-nowrap">${escapeHtml(r.module_code || "ECM")}</td>
+        <td class="py-1.5 px-2 text-slate-300 whitespace-nowrap">${escapeHtml(r.tx_id || "7DF")} → ${escapeHtml(r.rx_id || "--")}</td>
+        <td class="py-1.5 px-2 text-white font-bold whitespace-nowrap">${escapeHtml(r.cmd)}</td>
+        <td class="py-1.5 px-2 text-slate-300 max-w-[160px] sm:max-w-xs truncate" title="${escapeHtml(r.raw)}">
           <button type="button" onclick="toggleRawBusRow(${idx})" aria-expanded="false" aria-controls="rawBusDetail_${idx}" class="text-left w-full truncate hover:text-sky-300 focus:outline-none">
             <span class="text-sky-400 mr-1">▸</span>${escapeHtml(r.raw)}
           </button>
         </td>
-        <td class="py-2 px-2 ${nrcCls}">${escapeHtml(nrcTxt)}</td>
-        <td class="py-2 px-2 text-right text-slate-400 whitespace-nowrap">${escapeHtml(r.latency_ms)} ms</td>
+        <td class="py-1.5 px-2 ${nrcCls}">${escapeHtml(nrcTxt)}</td>
+        <td class="py-1.5 px-2 text-right text-slate-400 whitespace-nowrap">${escapeHtml(r.latency_ms)} ms</td>
       </tr>
       <tr id="rawBusDetail_${idx}" class="hidden bg-slate-900/70">
-        <td colspan="7" class="px-3 py-2.5 text-xs font-mono text-slate-200 break-all border-t border-slate-800/60">
+        <td colspan="7" class="px-2.5 py-2 text-xs font-mono text-slate-200 break-all border-t border-slate-800/60">
           <div class="text-[11px] text-slate-400 mb-1">Trama completa (${escapeHtml(r.cmd)} • ${escapeHtml(r.tx_id || "7DF")} → ${escapeHtml(r.rx_id || "--")}):</div>
           <div class="p-2 rounded-lg bg-slate-950 border border-slate-800 select-all">${escapeHtml(r.raw || "(sin respuesta)")}</div>
         </td>
@@ -847,11 +855,19 @@ function updateRecordingStatusUI() {
   const autoActive = Boolean(typeof isAutoRecording !== "undefined" && isAutoRecording && typeof autoRecording !== "undefined" && autoRecording);
   const pureCanActive = Boolean(typeof isPureCanCapture !== "undefined" && isPureCanCapture);
 
-  if (dot) dot.className = manualActive ? "w-2 h-2 rounded-full bg-red-500 pulse-dot" : "w-2 h-2 rounded-full bg-slate-500";
+  if (dot) {
+    dot.className = manualActive
+      ? "w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-red-400/50 pulse-dot"
+      : "w-2.5 h-2.5 rounded-full bg-slate-400 ring-2 ring-slate-600/60";
+  }
   if (lbl) lbl.innerText = manualActive ? "Detener" : "Grabar";
   if (btn) {
+    btn.setAttribute("aria-pressed", String(manualActive));
+    btn.title = manualActive ? "Detener grabación en curso" : "Grabar sesión (procesado y raw)";
     btn.classList.toggle("text-red-300", manualActive);
-    btn.classList.toggle("bg-red-500/10", manualActive);
+    btn.classList.toggle("bg-red-500/15", manualActive);
+    btn.classList.toggle("ring-1", manualActive);
+    btn.classList.toggle("ring-red-500/40", manualActive);
   }
   if (pill) pill.classList.toggle("hidden", !manualActive);
   if (cnt && manualActive) {
@@ -863,10 +879,10 @@ function updateRecordingStatusUI() {
 
   const fieldManualBtn = document.getElementById("btnFieldManualRecord");
   if (fieldManualBtn) {
-    fieldManualBtn.innerText = manualActive ? "⏹ Detener Sesión Manual" : "🔴 Grabar Sesión Manual";
+    fieldManualBtn.innerText = manualActive ? "⏹ Detener Manual" : "🔴 Grabar Manual";
     fieldManualBtn.className = manualActive
-      ? "min-h-[44px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-red-500 hover:bg-red-400 text-slate-950 transition shadow-lg shadow-red-500/20 flex items-center justify-center gap-2"
-      : "min-h-[44px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2";
+      ? "min-h-[36px] sm:min-h-[34px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold bg-red-500 hover:bg-red-400 text-slate-950 transition shadow shadow-red-500/20 flex items-center justify-center gap-1.5 whitespace-nowrap"
+      : "min-h-[36px] sm:min-h-[34px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow shadow-emerald-500/20 flex items-center justify-center gap-1.5 whitespace-nowrap";
   }
 
   const fieldCanBtn = document.getElementById("btnFieldPureCan");
@@ -875,23 +891,23 @@ function updateRecordingStatusUI() {
     ? activeTransport.supportsPassiveBusMonitor()
     : (typeof activeTransport?.startBusMonitor === "function" && ["serial", "slcan", "wifi"].includes(transportType));
   if (fieldCanBtn) {
-    fieldCanBtn.innerText = pureCanActive ? "⏹ Detener Traza CAN Pura" : "📡 Grabar Traza CAN Pura (Sin Filtrar)";
+    fieldCanBtn.innerText = pureCanActive ? "⏹ Detener CAN" : "📡 CAN Puro";
     fieldCanBtn.disabled = !pureCanActive && (!activeTransport || transportType === "disconnected" || !canSupported);
     fieldCanBtn.className = pureCanActive
-      ? "min-h-[44px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2"
-      : "min-h-[44px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-indigo-500 hover:bg-indigo-400 text-white transition shadow-lg shadow-indigo-500/20 disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-2";
+      ? "min-h-[36px] sm:min-h-[34px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition shadow shadow-amber-500/20 flex items-center justify-center gap-1.5 whitespace-nowrap"
+      : "min-h-[36px] sm:min-h-[34px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold bg-indigo-500 hover:bg-indigo-400 text-white transition shadow shadow-indigo-500/20 disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 whitespace-nowrap";
   }
   if (fieldCanBadge) {
     if (pureCanActive && activeRecording) {
       const rawCnt = activeRecording.rawChunkedCount || activeRecording.rawRows?.length || 0;
-      fieldCanBadge.innerText = `📡 CAN Puro activo: ${rawCnt} tramas`;
-      fieldCanBadge.className = "px-2.5 py-1 rounded-full text-[11px] font-mono font-bold bg-amber-500/20 text-amber-200 border border-amber-500/40";
+      fieldCanBadge.innerText = `📡 CAN Puro: ${rawCnt} tramas`;
+      fieldCanBadge.className = "chip-meta font-mono font-bold bg-amber-500/20 text-amber-200 border border-amber-500/40";
     } else if (activeTransport && transportType !== "disconnected" && !canSupported) {
       fieldCanBadge.innerText = "CAN puro no disponible en este driver";
-      fieldCanBadge.className = "px-2.5 py-1 rounded-full text-[11px] font-mono bg-slate-900 text-slate-400 border border-slate-800";
+      fieldCanBadge.className = "chip-meta font-mono bg-slate-900 text-slate-400 border border-slate-800";
     } else {
-      fieldCanBadge.innerText = "Traza CAN pura lista";
-      fieldCanBadge.className = "px-2.5 py-1 rounded-full text-[11px] font-mono bg-slate-900 text-slate-300 border border-slate-800";
+      fieldCanBadge.innerText = "CAN puro listo";
+      fieldCanBadge.className = "chip-meta font-mono bg-slate-900 text-slate-300 border border-slate-800";
     }
   }
 
@@ -1133,8 +1149,8 @@ function _syncRecordingFilterUI(filteredCount, totalCount) {
     const isAct = originVal === key;
     btn.setAttribute("aria-pressed", String(isAct));
     btn.className = isAct
-      ? "px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-slate-950 shadow transition"
-      : "px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-slate-300 border border-slate-700 hover:text-white transition";
+      ? "px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-bold bg-sky-500 text-slate-950 shadow transition"
+      : "px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-semibold bg-slate-900 text-slate-300 border border-slate-700 hover:text-white transition";
   }
   const cntEl = document.getElementById("recFilterCount");
   if (cntEl) cntEl.innerText = `${filteredCount} / ${totalCount}`;
@@ -1152,12 +1168,12 @@ async function refreshStoredRecordingsList() {
   _syncRecordingFilterUI(filtered.length, list.length);
 
   if (!list.length) {
-    container.innerHTML = `<div class="glass-card rounded-2xl p-6 text-center text-xs text-slate-400">No hay grabaciones guardadas aún. Presione <strong>Grabar</strong> en la barra superior o en <strong>Monitor</strong> para iniciar una sesión.</div>`;
+    container.innerHTML = `<div class="glass-card panel-compact text-center text-xs text-slate-400">No hay grabaciones guardadas aún. Presione <strong>Grabar</strong> en la barra superior o en <strong>Monitor</strong> para iniciar una sesión.</div>`;
     return;
   }
 
   if (!filtered.length) {
-    container.innerHTML = `<div class="glass-card rounded-2xl p-6 text-center text-xs text-slate-400">Ninguna grabación coincide con el filtro actual.</div>`;
+    container.innerHTML = `<div class="glass-card panel-compact text-center text-xs text-slate-400">Ninguna grabación coincide con el filtro actual.</div>`;
     return;
   }
 
@@ -1173,39 +1189,39 @@ async function refreshStoredRecordingsList() {
     const isAuto = rec.origin === "auto";
     const isCanRaw = rec.captureMode === "can_raw";
     const originBadge = isAuto
-      ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-200 border border-amber-500/35">AUTO (GENERAL)</span>`
-      : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">MANUAL</span>`;
+      ? `<span class="chip-meta font-bold bg-amber-500/15 text-amber-200 border border-amber-500/35">AUTO</span>`
+      : `<span class="chip-meta font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">MANUAL</span>`;
     const modeBadge = isCanRaw
-      ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/20 text-indigo-200 border border-indigo-500/40">CAN PURO</span>`
+      ? `<span class="chip-meta font-bold bg-indigo-500/20 text-indigo-200 border border-indigo-500/40">CAN PURO</span>`
       : (rec.captureMode === "mixed"
-        ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">COMPLETO</span>`
-        : `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">OBD + RAW</span>`);
+        ? `<span class="chip-meta font-mono bg-slate-800 text-slate-300 border border-slate-700">COMPLETO</span>`
+        : `<span class="chip-meta font-mono bg-slate-800 text-slate-300 border border-slate-700">OBD+RAW</span>`);
     const maxCool = rows.reduce((m, r) => (typeof r["0105"] === "number" && r["0105"] > m ? r["0105"] : m), -99);
     const maxRpm = rows.reduce((m, r) => (typeof r["010C"] === "number" && r["010C"] > m ? r["010C"] : m), 0);
     return `
-      <div class="glass-card rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
-        <div class="min-w-0">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="text-sm font-bold text-white">Grabación ${recNum}</span>
-            <span class="text-xs text-slate-400 font-mono">${escapeHtml(dt)}</span>
+      <div class="row-compact${isCurrent ? " is-active" : ""} text-xs min-w-0">
+        <div class="min-w-0 flex-1 basis-[220px]">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="font-bold text-white">Grab. ${recNum}</span>
+            <span class="text-[11px] text-slate-400 font-mono">${escapeHtml(dt)}</span>
             ${originBadge}
             ${modeBadge}
-            ${isCurrent ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-500/20 text-red-300 border border-red-500/40">GRABANDO</span>` : ""}
-            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-sky-300">${escapeHtml((rec.transport || "obd").toUpperCase())}</span>
+            ${isCurrent ? `<span class="chip-meta font-bold bg-red-500/20 text-red-300 border border-red-500/40">GRABANDO</span>` : ""}
+            <span class="chip-meta font-mono bg-slate-800 text-sky-300">${escapeHtml((rec.transport || "obd").toUpperCase())}</span>
           </div>
-          <div class="text-xs text-slate-400 font-mono mt-1">
-            Muestras: <strong class="text-white">${rows.length}</strong> • Raw: <strong class="text-white">${rawCount}</strong> • App logs: <strong class="text-white">${appLogCount}</strong> • VIN: ${escapeHtml(rec.vin || "--")} • Máx ECT: ${maxCool > -99 ? maxCool + "°C" : "--"} • Máx RPM: ${maxRpm || "--"}
+          <div class="text-[11px] text-slate-400 font-mono mt-0.5 leading-snug">
+            Muestras: <strong class="text-white">${rows.length}</strong> • Raw: <strong class="text-white">${rawCount}</strong> • Logs: <strong class="text-white">${appLogCount}</strong> • VIN: ${escapeHtml(rec.vin || "--")} • Máx ECT: ${maxCool > -99 ? maxCool + "°C" : "--"} • Máx RPM: ${maxRpm || "--"}
           </div>
         </div>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <button onclick="viewStoredRecording('${escapeHtml(rec.id)}')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950">👁️ Ver gráfica</button>
-          <button onclick="reprocessStoredRecording('${escapeHtml(rec.id)}', this)" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30">🔄 Reprocesar</button>
-          <button onclick="downloadStoredCsv('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">⬇️ Descargar procesado</button>
-          <button onclick="downloadStoredRaw('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30">⬇️ Descargar raw</button>
-          <button onclick="inspectStoredAppLogs('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30">📋 App Log</button>
-          <button onclick="downloadStoredAppLog('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/30">⬇ App Log</button>
-          <button onclick="uploadStoredRecordingToCloud('${escapeHtml(rec.id)}', this)" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30">☁️ Subir a la nube</button>
-          <button onclick="deleteStoredRecording('${escapeHtml(rec.id)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30" aria-label="Eliminar grabación">🗑️</button>
+        <div class="flex flex-wrap items-center gap-1 shrink-0">
+          <button onclick="viewStoredRecording('${escapeHtml(rec.id)}')" class="btn-icon-sm bg-sky-500 hover:bg-sky-400 text-slate-950" title="Ver gráfica" aria-label="Ver gráfica">👁️ Ver</button>
+          <button onclick="reprocessStoredRecording('${escapeHtml(rec.id)}', this)" class="btn-icon-sm bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30" title="Reprocesar" aria-label="Reprocesar">🔄</button>
+          <button onclick="downloadStoredCsv('${escapeHtml(rec.id)}')" class="btn-icon-sm bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30" title="Descargar procesado (CSV)" aria-label="Descargar procesado">⬇ CSV</button>
+          <button onclick="downloadStoredRaw('${escapeHtml(rec.id)}')" class="btn-icon-sm bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30" title="Descargar raw (JSONL)" aria-label="Descargar raw">⬇ Raw</button>
+          <button onclick="inspectStoredAppLogs('${escapeHtml(rec.id)}')" class="btn-icon-sm bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30" title="Ver App Log" aria-label="Ver App Log">📋 Log</button>
+          <button onclick="downloadStoredAppLog('${escapeHtml(rec.id)}')" class="btn-icon-sm bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/30" title="Descargar App Log" aria-label="Descargar App Log">⬇ Log</button>
+          <button onclick="uploadStoredRecordingToCloud('${escapeHtml(rec.id)}', this)" class="btn-icon-sm bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30" title="Subir a la nube" aria-label="Subir a la nube">☁️ Subir</button>
+          <button onclick="deleteStoredRecording('${escapeHtml(rec.id)}')" class="btn-icon-sm bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30" title="Eliminar grabación" aria-label="Eliminar grabación">🗑️</button>
         </div>
       </div>`;
   }).join("");
@@ -1227,10 +1243,10 @@ async function viewStoredRecording(id) {
     return vals.length ? fn(vals) : "--";
   };
   document.getElementById("rvStatsGrid").innerHTML = `
-    <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5"><div class="text-[10px] text-slate-400">Refrigerante Máx</div><div class="text-base font-bold font-mono text-sky-400">${calcStats("0105", (a) => Math.max(...a) + " °C")}</div></div>
-    <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5"><div class="text-[10px] text-slate-400">MAP Máx</div><div class="text-base font-bold font-mono text-purple-400">${calcStats("010B", (a) => Math.max(...a) + " kPa")}</div></div>
-    <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5"><div class="text-[10px] text-slate-400">RPM Máx</div><div class="text-base font-bold font-mono text-emerald-400">${calcStats("010C", (a) => Math.max(...a) + " RPM")}</div></div>
-    <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5"><div class="text-[10px] text-slate-400">Batería Mín</div><div class="text-base font-bold font-mono text-amber-300">${calcStats("ATRV", (a) => Math.min(...a) + " V")}</div></div>
+    <div class="bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-2"><div class="text-[10px] text-slate-400 leading-tight">Refrigerante Máx</div><div class="text-sm sm:text-base font-bold font-mono tabular-nums text-sky-400">${calcStats("0105", (a) => Math.max(...a) + " °C")}</div></div>
+    <div class="bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-2"><div class="text-[10px] text-slate-400 leading-tight">MAP Máx</div><div class="text-sm sm:text-base font-bold font-mono tabular-nums text-purple-400">${calcStats("010B", (a) => Math.max(...a) + " kPa")}</div></div>
+    <div class="bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-2"><div class="text-[10px] text-slate-400 leading-tight">RPM Máx</div><div class="text-sm sm:text-base font-bold font-mono tabular-nums text-emerald-400">${calcStats("010C", (a) => Math.max(...a) + " RPM")}</div></div>
+    <div class="bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-2"><div class="text-[10px] text-slate-400 leading-tight">Batería Mín</div><div class="text-sm sm:text-base font-bold font-mono tabular-nums text-amber-300">${calcStats("ATRV", (a) => Math.min(...a) + " V")}</div></div>
   `;
 
   const recHist = {
@@ -1298,6 +1314,67 @@ async function _uploadAppLogsBatched(sessionId, appLogs) {
   return { uploaded, unsupported: false };
 }
 
+function _buildTelemetrySamplesFromRows(rows) {
+  if (!Array.isArray(rows) || !rows.length) return [];
+  const unitMap = new Map();
+  const catalog = typeof getResolvedCatalog === "function" ? getResolvedCatalog() : (OBDCore?.SENSOR_CATALOG || []);
+  for (const s of catalog) {
+    const key = s?.id || s?.signal_key;
+    if (key && s?.unit) unitMap.set(key, String(s.unit));
+  }
+  const samples = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const isoTime = typeof row.Timestamp === "string" && row.Timestamp.trim()
+      ? row.Timestamp.trim()
+      : new Date().toISOString();
+    const parsedMs = Date.parse(isoTime);
+    const ts = Number.isFinite(parsedMs) ? parsedMs / 1000 : Date.now() / 1000;
+    for (const [k, v] of Object.entries(row)) {
+      if (k === "Timestamp" || v === "" || v === null || v === undefined) continue;
+      samples.push({
+        ts,
+        iso_time: isoTime,
+        signal_key: k,
+        value: v,
+        unit: unitMap.get(k) || "",
+        raw_hex: "",
+      });
+    }
+  }
+  return samples;
+}
+
+async function _uploadSamplesBatched(sessionId, rows) {
+  if (!sessionId || !Array.isArray(rows) || !rows.length) return { uploaded: 0, unsupported: false };
+  const samples = _buildTelemetrySamplesFromRows(rows);
+  if (!samples.length) return { uploaded: 0, unsupported: false };
+  const BATCH_SIZE = 500;
+  let uploaded = 0;
+  for (let i = 0; i < samples.length; i += BATCH_SIZE) {
+    const batch = samples.slice(i, i + BATCH_SIZE);
+    try {
+      const resp = await apiFetchJson(`/api/sessions/${sessionId}/samples`, {
+        method: "POST",
+        body: JSON.stringify({ samples: batch }),
+      });
+      if (!resp.ok) {
+        if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
+          _sessLog("warn", "upload_samples_unsupported", `Server does not support /samples (HTTP ${resp.status})`, { sessionId, status: resp.status });
+          return { uploaded, unsupported: true };
+        }
+        _sessLog("warn", "upload_samples_batch_failed", resp.data?.error || `HTTP ${resp.status}`, { sessionId, batchIndex: i / BATCH_SIZE, status: resp.status });
+        break;
+      }
+      uploaded += batch.length;
+    } catch (err) {
+      _sessLog("warn", "upload_samples_error", err?.message || String(err), { sessionId, error: err });
+      break;
+    }
+  }
+  return { uploaded, unsupported: false };
+}
+
 async function uploadStoredRecordingToCloud(id, btnEl = null) {
   if (_activeCloudUploads.has(id)) return;
   const rec = await OBDStorage.getRecording(id);
@@ -1314,24 +1391,38 @@ async function uploadStoredRecordingToCloud(id, btnEl = null) {
   }
   try {
     const content = rawRows.map((r) => JSON.stringify(r)).join("\n");
+    const metadata = {
+      recording_id: rec.id || id,
+      origin: rec.origin || "manual",
+      capture_mode: rec.captureMode || "obd_poll",
+      transport: rec.transport || "",
+      started_at: rec.startedAt || null,
+      ended_at: rec.endedAt || null,
+      protocol: rec.transport ? String(rec.transport).toUpperCase() : "JSONL",
+    };
     const res = await uploadJsonlInChunks({
       content,
       filename: `grabacion_${stamp}.jsonl`,
-      vehicle_slug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+      vehicle_slug: rec.vehicleSlug || OBDCore.ProfileStore.getActiveVehicleSlug(),
       vin: rec.vin && rec.vin !== "--" ? rec.vin : (vehicleInfo?.vin || null),
+      metadata,
       onProgress: ({ chunk, totalChunks }) => {
         if (btnEl && totalChunks > 1) {
           btnEl.innerText = `⏳ Subiendo ${chunk}/${totalChunks}...`;
         }
       },
     });
+    const recRows = Array.isArray(rec.rows) ? rec.rows : [];
+    const sampleUploadRes = await _uploadSamplesBatched(res.session_id, recRows);
     const appLogs = Array.isArray(rec.appLogs) ? rec.appLogs : [];
     const logUploadRes = await _uploadAppLogsBatched(res.session_id, appLogs);
     OBDCore.ProfileStore.backendAvailable = true;
     updateBackendBadge();
     await refreshSqliteSessions();
-    const extraLogMsg = logUploadRes.uploaded > 0 ? ` y ${logUploadRes.uploaded} app logs` : "";
-    showConnAlert(`Grabación subida a la nube como Sesión #${res.session_id} (${res.imported_count} tramas${extraLogMsg}).`, "success");
+    const parts = [`${res.imported_count} tramas`];
+    if (sampleUploadRes.uploaded > 0) parts.push(`${sampleUploadRes.uploaded} muestras`);
+    if (logUploadRes.uploaded > 0) parts.push(`${logUploadRes.uploaded} app logs`);
+    showConnAlert(`Grabación subida a la nube como Sesión #${res.session_id} (${parts.join(", ")}).`, "success");
   } catch (e) {
     _sessLog("error", "upload_recording_error", e?.message || String(e), { recordingId: id, error: e });
     showConnAlert(`Error subiendo a la nube: ${e.message}`, "error");
@@ -1469,8 +1560,8 @@ function _updateMonitorUiState(active, count = null) {
   if (badge) {
     badge.innerText = active ? "Monitor: Activo" : "Monitor: Inactivo";
     badge.className = active
-      ? "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-      : "px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700";
+      ? "chip-meta font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+      : "chip-meta font-bold bg-slate-800 text-slate-300 border border-slate-700";
   }
   if (countEl && count !== null && count !== undefined) {
     countEl.innerText = `${count} tramas`;
@@ -1655,18 +1746,18 @@ function _renderReprocessSummary(title, summary, signals = {}, passiveCan = {}) 
   const sigEntries = Object.values(signals || {});
   const passiveEntries = Object.values(passiveCan || {});
   const sigHtml = sigEntries.slice(0, 12).map((s) =>
-    `<span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[11px] text-emerald-300">${escapeHtml(s.signal_key)}: ${escapeHtml(s.last)} ${escapeHtml(s.unit || "")} (${s.count})</span>`
+    `<span class="chip-meta bg-slate-900 border border-slate-700 font-mono text-emerald-300">${escapeHtml(s.signal_key)}: ${escapeHtml(s.last)} ${escapeHtml(s.unit || "")} (${s.count})</span>`
   ).join(" ");
   const passiveHtml = passiveEntries.slice(0, 10).map((p) =>
-    `<span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[11px] text-sky-300">${escapeHtml(p.can_id)} (${p.count})</span>`
+    `<span class="chip-meta bg-slate-900 border border-slate-700 font-mono text-sky-300">${escapeHtml(p.can_id)} (${p.count})</span>`
   ).join(" ");
   box.innerHTML = `
-    <div class="flex items-center justify-between gap-2">
-      <strong class="text-purple-200">${escapeHtml(title)}</strong>
-      <span class="font-mono text-slate-400">${summary?.total_entries || 0} tramas • ${summary?.total_samples_decoded || 0} muestras • ${summary?.decoded_signal_count || 0} señales</span>
+    <div class="flex flex-wrap items-center justify-between gap-1.5">
+      <strong class="text-purple-200 text-xs">${escapeHtml(title)}</strong>
+      <span class="font-mono text-[11px] text-slate-400">${summary?.total_entries || 0} tramas • ${summary?.total_samples_decoded || 0} muestras • ${summary?.decoded_signal_count || 0} señales</span>
     </div>
-    ${sigHtml ? `<div class="flex flex-wrap gap-1.5">${sigHtml}</div>` : `<div class="text-slate-400">Sin señales conocidas decodificadas; importa un archivo .DBC o verifica el perfil del vehículo.</div>`}
-    ${passiveHtml ? `<div class="text-[11px] text-slate-400">IDs CAN pasivos detectados: ${passiveHtml}</div>` : ""}
+    ${sigHtml ? `<div class="flex flex-wrap gap-1">${sigHtml}</div>` : `<div class="text-slate-400 text-xs">Sin señales conocidas decodificadas; importa un archivo .DBC o verifica el perfil del vehículo.</div>`}
+    ${passiveHtml ? `<div class="flex flex-wrap items-center gap-1 text-[11px] text-slate-400"><span>IDs CAN pasivos:</span>${passiveHtml}</div>` : ""}
   `;
   box.classList.remove("hidden");
 }
