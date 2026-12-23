@@ -107,6 +107,9 @@ public class ElmBluetoothPlugin extends Plugin {
     private BluetoothGattCharacteristic bleWriteChar;
     private BluetoothGattCharacteristic bleNotifyChar;
     private volatile int bleMaxWriteBytes = 20;
+    private volatile int bleDescriptorWriteStatus = -1;
+    private volatile int bleCharWriteStatus = -1;
+    private volatile BluetoothGatt connectingGatt;
 
     private final Object bleLock = new Object();
     private final StringBuilder bleRxBuffer = new StringBuilder();
@@ -465,6 +468,7 @@ public class ElmBluetoothPlugin extends Plugin {
                 startData.put("name", devName);
                 startData.put("requestedTransport", requestedTransport);
                 startData.put("deviceType", mapDeviceType(device.getType()));
+                startData.put("bondState", bondStateName(device.getBondState()));
                 startData.put("timeoutMs", timeoutMs);
                 NativeTraceLogger.info("bt", "connect_start",
                         "Conectando adaptador Bluetooth " + devName + " (" + address + ")", startData);
@@ -626,12 +630,23 @@ public class ElmBluetoothPlugin extends Plugin {
         bleConnected = false;
         bleConnectError = null;
         bleMaxWriteBytes = 20;
+        bleDescriptorWriteStatus = -1;
+        bleCharWriteStatus = -1;
         bleConnectLatch = new CountDownLatch(1);
         bleServicesLatch = new CountDownLatch(1);
 
         BluetoothGattCallback cb = new BluetoothGattCallback() {
             @Override
             public void onConnectionStateChange(BluetoothGatt gatt, int status, int newState) {
+                if (!isCurrentGatt(gatt)) {
+                    if (newState == BluetoothProfile.STATE_DISCONNECTED && gatt != null) {
+                        try {
+                            gatt.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    return;
+                }
                 JSObject stateData = new JSObject();
                 stateData.put("address", gatt != null && gatt.getDevice() != null ? gatt.getDevice().getAddress() : "");
                 stateData.put("status", status);
@@ -665,6 +680,9 @@ public class ElmBluetoothPlugin extends Plugin {
                             bluetoothGatt = null;
                             gattToClose = gatt;
                         }
+                        if (connectingGatt == gatt) {
+                            connectingGatt = null;
+                        }
                     }
                     if (gattToClose != null) {
                         try {
@@ -688,6 +706,7 @@ public class ElmBluetoothPlugin extends Plugin {
 
             @Override
             public void onServicesDiscovered(BluetoothGatt gatt, int status) {
+                if (!isCurrentGatt(gatt)) return;
                 JSObject discData = new JSObject();
                 discData.put("status", status);
                 if (status != BluetoothGatt.GATT_SUCCESS) {
@@ -704,6 +723,7 @@ public class ElmBluetoothPlugin extends Plugin {
 
             @Override
             public void onMtuChanged(BluetoothGatt gatt, int mtu, int status) {
+                if (!isCurrentGatt(gatt)) return;
                 if (status == BluetoothGatt.GATT_SUCCESS && mtu > 23) {
                     bleMaxWriteBytes = Math.min(mtu - 3, 240);
                 }
@@ -723,6 +743,8 @@ public class ElmBluetoothPlugin extends Plugin {
 
             @Override
             public void onDescriptorWrite(BluetoothGatt gatt, BluetoothGattDescriptor descriptor, int status) {
+                if (!isCurrentGatt(gatt)) return;
+                bleDescriptorWriteStatus = status;
                 JSObject descData = new JSObject();
                 descData.put("status", status);
                 descData.put("uuid", descriptor != null && descriptor.getUuid() != null ? descriptor.getUuid().toString() : "");
@@ -737,6 +759,8 @@ public class ElmBluetoothPlugin extends Plugin {
 
             @Override
             public void onCharacteristicWrite(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, int status) {
+                if (!isCurrentGatt(gatt)) return;
+                bleCharWriteStatus = status;
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     JSObject writeData = new JSObject();
                     writeData.put("status", status);
@@ -749,20 +773,25 @@ public class ElmBluetoothPlugin extends Plugin {
 
             @Override
             public void onCharacteristicChanged(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic) {
+                if (!isCurrentGatt(gatt)) return;
                 byte[] val = characteristic.getValue();
                 handleBleNotificationBytes(val);
             }
 
             @Override
             public void onCharacteristicChanged(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, byte[] value) {
+                if (!isCurrentGatt(gatt)) return;
                 handleBleNotificationBytes(value);
             }
         };
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            bluetoothGatt = device.connectGatt(ctx, false, cb, BluetoothDevice.TRANSPORT_LE);
-        } else {
-            bluetoothGatt = device.connectGatt(ctx, false, cb);
+        synchronized (bleLock) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                bluetoothGatt = device.connectGatt(ctx, false, cb, BluetoothDevice.TRANSPORT_LE);
+            } else {
+                bluetoothGatt = device.connectGatt(ctx, false, cb);
+            }
+            connectingGatt = bluetoothGatt;
         }
 
         if (bluetoothGatt == null) {
@@ -823,16 +852,22 @@ public class ElmBluetoothPlugin extends Plugin {
 
         bleNotifyChar = matchedNotify;
         bleWriteChar = matchedWrite;
+        int notifyProps = bleNotifyChar.getProperties();
+        int writeProps = bleWriteChar.getProperties();
+        int initialBondState = device.getBondState();
         JSObject matchData = new JSObject();
         matchData.put("notifyUuid", bleNotifyChar.getUuid() != null ? bleNotifyChar.getUuid().toString() : "");
+        matchData.put("notifyProps", formatCharProps(notifyProps));
         matchData.put("writeUuid", bleWriteChar.getUuid() != null ? bleWriteChar.getUuid().toString() : "");
+        matchData.put("writeProps", formatCharProps(writeProps));
+        matchData.put("bondState", bondStateName(initialBondState));
         NativeTraceLogger.info("ble", "gatt_profile_matched", "Perfil UART/ELM327 BLE emparejado", matchData);
 
         // Request larger MTU and await onMtuChanged so writeDescriptor does not collide in GATT queue
         try {
             bleMtuLatch = new CountDownLatch(1);
             if (bluetoothGatt.requestMtu(247)) {
-                if (!bleMtuLatch.await(1000, TimeUnit.MILLISECONDS)) {
+                if (!bleMtuLatch.await(1500, TimeUnit.MILLISECONDS)) {
                     NativeTraceLogger.warn("ble", "gatt_mtu_timeout", "Timeout esperando onMtuChanged(247)");
                 }
             } else {
@@ -844,8 +879,9 @@ public class ElmBluetoothPlugin extends Plugin {
         } finally {
             bleMtuLatch = null;
         }
+        sleepQuietly(180);
 
-        // Enable notifications / indications
+        // Enable notifications / indications and fail fast if CCCD fails or times out
         boolean notifySet = bluetoothGatt.setCharacteristicNotification(bleNotifyChar, true);
         if (!notifySet) {
             NativeTraceLogger.warn("ble", "gatt_set_notification_failed", "setCharacteristicNotification devolvió false");
@@ -854,27 +890,134 @@ public class ElmBluetoothPlugin extends Plugin {
         if (cccd == null) {
             NativeTraceLogger.warn("ble", "gatt_cccd_missing", "Característica notify sin descriptor CCCD (0x2902)");
         } else {
-            int props = bleNotifyChar.getProperties();
-            byte[] enableVal = (props & BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
+            byte[] enableVal = (notifyProps & BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
                     ? BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                     : BluetoothGattDescriptor.ENABLE_INDICATION_VALUE;
+            bleDescriptorWriteStatus = -1;
             bleDescriptorLatch = new CountDownLatch(1);
+            int descReturnStatus;
             boolean descStarted;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                descStarted = bluetoothGatt.writeDescriptor(cccd, enableVal) == 0;
+                descReturnStatus = bluetoothGatt.writeDescriptor(cccd, enableVal);
+                descStarted = (descReturnStatus == 0);
             } else {
                 cccd.setValue(enableVal);
                 descStarted = bluetoothGatt.writeDescriptor(cccd);
+                descReturnStatus = descStarted ? 0 : -1;
             }
-            if (descStarted) {
-                if (!bleDescriptorLatch.await(1500, TimeUnit.MILLISECONDS)) {
-                    NativeTraceLogger.warn("ble", "gatt_descriptor_write_timeout", "Timeout esperando onDescriptorWrite para CCCD");
+            if (!descStarted) {
+                bleDescriptorLatch = null;
+                JSObject failData = new JSObject();
+                failData.put("returnStatus", descReturnStatus);
+                failData.put("bondState", bondStateName(device.getBondState()));
+                NativeTraceLogger.error("ble", "gatt_descriptor_write_failed",
+                        "No se pudo iniciar writeDescriptor para CCCD (status=" + descReturnStatus + ")", failData);
+                throw new IOException("No se pudo iniciar suscripción BLE CCCD (status=" + descReturnStatus + ").");
+            }
+            try {
+                boolean completed = awaitDescriptorWithBonding(device, initialBondState, bleDescriptorLatch);
+                if (!completed) {
+                    int endBondState = device.getBondState();
+                    JSObject toutData = new JSObject();
+                    toutData.put("initialBondState", bondStateName(initialBondState));
+                    toutData.put("bondState", bondStateName(endBondState));
+                    toutData.put("bleConnected", bleConnected);
+                    NativeTraceLogger.error("ble", "gatt_descriptor_write_timeout",
+                            "Timeout esperando onDescriptorWrite para CCCD", toutData);
+                    if (endBondState != BluetoothDevice.BOND_BONDED) {
+                        throw new IOException("Timeout habilitando notificaciones BLE (CCCD). Si usas WiCAN-OBD, emparéjalo primero en Ajustes de Bluetooth de Android con su passkey de 6 dígitos.");
+                    }
+                    throw new IOException("Timeout habilitando notificaciones BLE (CCCD).");
                 }
-            } else {
-                NativeTraceLogger.warn("ble", "gatt_descriptor_write_failed", "No se pudo iniciar writeDescriptor para CCCD");
+                if (!bleConnected) {
+                    throw new IOException(bleConnectError != null ? bleConnectError : "GATT se desconectó mientras se habilitaban notificaciones BLE.");
+                }
+                if (bleDescriptorWriteStatus != BluetoothGatt.GATT_SUCCESS) {
+                    int st = bleDescriptorWriteStatus;
+                    if (st == 5 || st == 15 || st == 137) {
+                        throw new IOException("Autenticación BLE requerida (CCCD status=" + st + "). Empareja el adaptador en Ajustes de Bluetooth de Android con su passkey.");
+                    }
+                    throw new IOException("Error habilitando notificaciones BLE (CCCD status=" + st + ").");
+                }
+            } finally {
+                bleDescriptorLatch = null;
             }
-            bleDescriptorLatch = null;
+            sleepQuietly(60);
         }
+        synchronized (bleLock) {
+            if (connectingGatt == bluetoothGatt) {
+                connectingGatt = null;
+            }
+        }
+    }
+
+    private boolean isCurrentGatt(BluetoothGatt gatt) {
+        if (gatt == null) return false;
+        synchronized (bleLock) {
+            return gatt == bluetoothGatt || gatt == connectingGatt;
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private boolean awaitDescriptorWithBonding(BluetoothDevice device, int initialBondState, CountDownLatch latch)
+            throws InterruptedException {
+        long startMs = System.currentTimeMillis();
+        long maxWaitMs = (initialBondState == BluetoothDevice.BOND_BONDED) ? 4000L : 20000L;
+        int lastBondState = initialBondState;
+        while (true) {
+            if (latch.await(500L, TimeUnit.MILLISECONDS)) {
+                return true;
+            }
+            if (!bleConnected) {
+                return false;
+            }
+            int currentBond = device.getBondState();
+            if (currentBond != lastBondState) {
+                JSObject bondData = new JSObject();
+                bondData.put("from", bondStateName(lastBondState));
+                bondData.put("to", bondStateName(currentBond));
+                NativeTraceLogger.info("ble", "gatt_bond_state_changed",
+                        "Estado de emparejamiento BLE: " + bondStateName(lastBondState) + " -> " + bondStateName(currentBond),
+                        bondData);
+                lastBondState = currentBond;
+                if (currentBond == BluetoothDevice.BOND_BONDED) {
+                    maxWaitMs = Math.max(maxWaitMs, (System.currentTimeMillis() - startMs) + 4000L);
+                }
+            }
+            long elapsed = System.currentTimeMillis() - startMs;
+            if (elapsed >= 4000L && currentBond == BluetoothDevice.BOND_NONE && initialBondState == BluetoothDevice.BOND_NONE) {
+                return false;
+            }
+            if (elapsed >= maxWaitMs) {
+                return false;
+            }
+        }
+    }
+
+    private static void sleepQuietly(long ms) {
+        if (ms <= 0) return;
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static String bondStateName(int state) {
+        if (state == BluetoothDevice.BOND_BONDED) return "BOND_BONDED";
+        if (state == BluetoothDevice.BOND_BONDING) return "BOND_BONDING";
+        if (state == BluetoothDevice.BOND_NONE) return "BOND_NONE";
+        return "UNKNOWN(" + state + ")";
+    }
+
+    private static String formatCharProps(int props) {
+        List<String> names = new ArrayList<>();
+        if ((props & BluetoothGattCharacteristic.PROPERTY_READ) != 0) names.add("READ");
+        if ((props & BluetoothGattCharacteristic.PROPERTY_WRITE) != 0) names.add("WRITE");
+        if ((props & BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) names.add("WRITE_NO_RESPONSE");
+        if ((props & BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) names.add("NOTIFY");
+        if ((props & BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0) names.add("INDICATE");
+        return names.isEmpty() ? "0x" + Integer.toHexString(props) : String.join("|", names) + " (0x" + Integer.toHexString(props) + ")";
     }
 
     private void handleBleNotificationBytes(byte[] value) {
@@ -1161,33 +1304,52 @@ public class ElmBluetoothPlugin extends Plugin {
             int end = Math.min(offset + chunkSize, payload.length);
             byte[] slice = Arrays.copyOfRange(payload, offset, end);
 
+            bleCharWriteStatus = -1;
             bleWriteLatch = new CountDownLatch(1);
+            int writeReturnStatus;
             boolean started;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                int status = bluetoothGatt.writeCharacteristic(bleWriteChar, slice, writeType);
-                started = (status == 0);
+                writeReturnStatus = bluetoothGatt.writeCharacteristic(bleWriteChar, slice, writeType);
+                started = (writeReturnStatus == 0);
             } else {
                 bleWriteChar.setWriteType(writeType);
                 bleWriteChar.setValue(slice);
                 started = bluetoothGatt.writeCharacteristic(bleWriteChar);
+                writeReturnStatus = started ? 0 : -1;
             }
             if (!started) {
                 JSObject writeErr = new JSObject();
                 writeErr.put("cmd", cleanCmd);
                 writeErr.put("offset", offset);
                 writeErr.put("sliceLen", slice.length);
+                writeErr.put("returnStatus", writeReturnStatus);
+                writeErr.put("writeType", noRsp ? "NO_RESPONSE" : "DEFAULT");
+                writeErr.put("props", formatCharProps(props));
                 NativeTraceLogger.error("ble", "ble_write_start_failed",
-                        "No se pudo escribir característica BLE para " + cleanCmd, writeErr);
-                throw new IOException("No se pudo escribir característica BLE");
+                        "No se pudo escribir característica BLE para " + cleanCmd + " (status=" + writeReturnStatus + ")", writeErr);
+                throw new IOException("No se pudo escribir característica BLE (status=" + writeReturnStatus + ")");
             }
             if (!noRsp) {
                 try {
-                    if (!bleWriteLatch.await(1200, TimeUnit.MILLISECONDS)) {
+                    if (!bleWriteLatch.await(1500, TimeUnit.MILLISECONDS)) {
                         JSObject ackTout = new JSObject();
                         ackTout.put("cmd", cleanCmd);
                         ackTout.put("offset", offset);
-                        NativeTraceLogger.warn("ble", "ble_write_ack_timeout",
+                        ackTout.put("writeType", "DEFAULT");
+                        ackTout.put("props", formatCharProps(props));
+                        NativeTraceLogger.error("ble", "ble_write_ack_timeout",
                                 "Timeout esperando confirmación onCharacteristicWrite", ackTout);
+                        throw new IOException("Timeout esperando confirmación de escritura BLE (onCharacteristicWrite)");
+                    }
+                    if (!bleConnected) {
+                        throw new IOException(bleConnectError != null ? bleConnectError : "Conexión BLE cerrada durante escritura");
+                    }
+                    if (bleCharWriteStatus != BluetoothGatt.GATT_SUCCESS) {
+                        int st = bleCharWriteStatus;
+                        if (st == 5 || st == 15 || st == 137) {
+                            throw new IOException("Autenticación BLE requerida al escribir (status=" + st + "). Verifica el emparejamiento/passkey en Android.");
+                        }
+                        throw new IOException("Error GATT escribiendo comando BLE (status=" + st + ")");
                     }
                 } catch (InterruptedException ignored) {
                     Thread.currentThread().interrupt();
@@ -1300,8 +1462,9 @@ public class ElmBluetoothPlugin extends Plugin {
             bleConnected = false;
             bleWriteChar = null;
             bleNotifyChar = null;
-            gattToClose = bluetoothGatt;
+            gattToClose = bluetoothGatt != null ? bluetoothGatt : connectingGatt;
             bluetoothGatt = null;
+            connectingGatt = null;
         }
         if (gattToClose != null) {
             try {

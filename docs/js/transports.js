@@ -714,18 +714,25 @@
 
     async initELM() {
       _tlog("info", "transports", "elm_init_start", "Initializing ELM327 adapter");
+      const sendInit = async (cmd, timeoutMs) => {
+        const res = await this._sendTracked(cmd, timeoutMs);
+        if (this.mode === "disconnected") {
+          throw new Error(this.lastError || `Adaptador desconectado durante inicialización (${cmd})`);
+        }
+        return res;
+      };
       try {
-        const atz = await this._sendTracked("ATZ", 600);
+        const atz = await sendInit("ATZ", 600);
         if (!atz) _tlog("warn", "transports", "elm_init_empty_atz", "ATZ returned empty response");
-        await this._sendTracked("ATE0", 150);
-        await this._sendTracked("ATL0", 150);
-        await this._sendTracked("ATH1", 150);
-        await this._sendTracked("ATSP0", 200);
-        await this._sendTracked("ATST32", 150);
-        const ati = await this._sendTracked("ATI", 150);
-        const sti = await this._sendTracked("STI", 150);
-        const atdp = await this._sendTracked("ATDP", 150);
-        const atdpn = await this._sendTracked("ATDPN", 150);
+        await sendInit("ATE0", 150);
+        await sendInit("ATL0", 150);
+        await sendInit("ATH1", 150);
+        await sendInit("ATSP0", 200);
+        await sendInit("ATST32", 150);
+        const ati = await sendInit("ATI", 150);
+        const sti = await sendInit("STI", 150);
+        const atdp = await sendInit("ATDP", 150);
+        const atdpn = await sendInit("ATDPN", 150);
         const fp = detectAdapterCapabilities(atz || ati, sti, atdpn, "ATSP0");
         this.busProtocol = fp.bus_protocol;
         this.dialect = fp.dialect;
@@ -737,12 +744,15 @@
           ? atdpClean
           : (OBDCore.BUS_PROTOCOLS?.[fp.bus_protocol]?.name || "CAN / Auto (Directo Navegador)");
 
-        const atrv = await this._sendTracked("ATRV", 200);
+        const atrv = await sendInit("ATRV", 200);
         const parsedV = OBDCore.parseAtrvVoltage(atrv);
         if (parsedV !== null) this.batteryVoltage = parsedV;
         this.adapterVersion = (atz || ati || "ELM327").replace(/ATZ|ATI/gi, "").trim() || "ELM327 Browser";
         this.protocol = detectedProto;
         await this.discoverPids();
+        if (this.mode === "disconnected") {
+          throw new Error(this.lastError || "Adaptador desconectado durante inicialización");
+        }
         _tlog("info", "transports", "elm_init_complete", "ELM327 initialized", {
           adapterVersion: this.adapterVersion,
           batteryVoltage: this.batteryVoltage,
@@ -768,6 +778,9 @@
       const ranges = [["0100", 0x00], ["0120", 0x20], ["0140", 0x40], ["0160", 0x60], ["0180", 0x80]];
       for (const [cmd, base] of ranges) {
         const raw = await this._sendTracked(cmd, 500);
+        if (this.mode === "disconnected") {
+          throw new Error(this.lastError || `Adaptador desconectado durante discoverPids (${cmd})`);
+        }
         const bytes = OBDCore.extractDataBytes(raw, "41", cmd.slice(2));
         if (bytes.length >= 4) {
           OBDCore.parseBitmaskPids(base, bytes).forEach((p) => found.add(p));
@@ -3446,7 +3459,7 @@
         return String(raw || "").replace(/>/g, "").trim();
       } catch (e) {
         this.lastError = e?.message || String(e);
-        if (/no conectado|not connected|closed|broken|socket|cerrado|desconexi/i.test(this.lastError)) {
+        if (/no conectado|not connected|closed|broken|socket|cerrado|desconexi|error de comunicaci[oó]n|no se pudo escribir|timeout esperando confirmaci[oó]n|autenticaci[oó]n ble|error gatt/i.test(this.lastError)) {
           this.mode = "disconnected";
         }
         _tlog("error", "transports", "capacitor_cmd_exception", this.lastError, { plugin: this._pluginName, cmd, error: e });
@@ -3527,6 +3540,9 @@
         this.lastError = null;
 
         await this._enqueue(() => this.initELM());
+        if (this.mode === "disconnected") {
+          throw new Error(this.lastError || "Conexión TCP cerrada durante inicialización ELM327.");
+        }
         this.protocol = res?.protocol || this.protocol || `TCP Wi-Fi Nativo (${targetHost}:${targetPort})`;
         _tlog("info", "transports", "capacitor_tcp_connected", `Connected Capacitor TCP (${targetHost}:${targetPort})`, {
           host: targetHost,
@@ -3541,6 +3557,9 @@
       } catch (e) {
         this.mode = "disconnected";
         this._plugin = null;
+        if (typeof plugin.disconnect === "function") {
+          try { await plugin.disconnect(); } catch (_) {}
+        }
         this.lastError = e?.message || String(e);
         _tlog("error", "transports", "capacitor_tcp_connect_error", this.lastError, { host: targetHost, port: targetPort, error: e });
         return { ok: false, message: `Error TCP Wi-Fi Nativo: ${this.lastError}` };
@@ -3617,6 +3636,9 @@
         this.lastError = null;
 
         await this._enqueue(() => this.initELM());
+        if (this.mode === "disconnected") {
+          throw new Error(this.lastError || "Conexión Bluetooth cerrada durante inicialización ELM327.");
+        }
         this.protocol = this.protocol || `Bluetooth Nativo (${this.btMode.toUpperCase()})`;
         _tlog("info", "transports", "capacitor_bt_connected", `Connected Capacitor BT (${this.btMode}) to ${this.deviceName}`, {
           address: this.address,
@@ -3632,6 +3654,9 @@
       } catch (e) {
         this.mode = "disconnected";
         this._plugin = null;
+        if (typeof plugin.disconnect === "function") {
+          try { await plugin.disconnect(); } catch (_) {}
+        }
         this.lastError = e?.message || String(e);
         _tlog("error", "transports", "capacitor_bt_connect_error", this.lastError, { address, error: e });
         return { ok: false, message: `Error Bluetooth Nativo: ${this.lastError}` };

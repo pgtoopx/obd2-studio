@@ -3023,6 +3023,80 @@ test("Connection modal redesign: no input autofocus, single scroll area, ordered
   assert.equal(el("connPanel_wifi").classList.contains("hidden"), false);
 });
 
+test("CapacitorBluetoothTransport.connect aborts initELM and returns ok:false when ATZ disconnects", async () => {
+  const obdCore = loadOBDCore();
+  const code = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "transports.js"), "utf8");
+  const calls = [];
+  const logs = [];
+  const mockElmBluetooth = {
+    async connect(opts) {
+      calls.push(["connect", opts.address]);
+      return { ok: true, mode: "ble", address: opts.address, name: "WiC_TEST" };
+    },
+    async sendCommand(opts) {
+      calls.push(["sendCommand", opts.cmd]);
+      throw new Error("Error de comunicación Bluetooth: No se pudo escribir característica BLE");
+    },
+    async disconnect() {
+      calls.push(["disconnect"]);
+      return { ok: true };
+    },
+  };
+
+  const sandbox = {
+    window: null,
+    OBDCore: obdCore,
+    OBDAppLogger: {
+      log: (level, scope, event, message) => logs.push({ level, scope, event, message }),
+      debug: (scope, event, message) => logs.push({ level: "debug", scope, event, message }),
+      info: (scope, event, message) => logs.push({ level: "info", scope, event, message }),
+      warn: (scope, event, message) => logs.push({ level: "warn", scope, event, message }),
+      error: (scope, event, message) => logs.push({ level: "error", scope, event, message }),
+      logOnce: (_k, level, scope, event, message) => logs.push({ level, scope, event, message }),
+    },
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: { ElmBluetooth: mockElmBluetooth },
+    },
+    performance: { now: () => Date.now() },
+    console,
+    TextEncoder,
+    TextDecoder,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    Date,
+    Math,
+    JSON,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Map,
+    Set,
+    RegExp,
+    Error,
+    Promise,
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(code, sandbox);
+
+  const bt = new sandbox.OBDTransports.CapacitorBluetoothTransport();
+  const res = await bt.connect({ address: "7E:1E:1E:28:4A:89", transport: "ble" });
+  assert.equal(res.ok, false);
+  assert.equal(bt.mode, "disconnected");
+  assert.deepEqual(
+    calls.filter((c) => c[0] === "sendCommand").map((c) => c[1]),
+    ["ATZ"],
+    "initELM must stop immediately after ATZ disconnects instead of sending ATE0..0100"
+  );
+  assert.ok(calls.some((c) => c[0] === "disconnect"), "connect must disconnect plugin on failed initELM");
+  assert.ok(!logs.some((l) => l.event === "elm_init_complete"), "must not log elm_init_complete on dead link");
+  assert.ok(!logs.some((l) => l.event === "capacitor_bt_connected"), "must not log capacitor_bt_connected on dead link");
+});
+
 
 
 
