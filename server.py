@@ -920,6 +920,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     finalize=finalize,
                     app_logs=app_logs_arg,
                     metadata=metadata_arg,
+                    allow_duplicate=bool(body.get("allow_duplicate", False)),
                 )
                 self._app_logger.info(
                     "http",
@@ -929,9 +930,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
                         "session_id": res.get("session_id"),
                         "imported_count": res.get("imported_count"),
                         "app_log_count": res.get("app_log_count", 0),
+                        "deduplicated": bool(res.get("deduplicated", False)),
                     },
                 )
-                return self._send_json(res, status=200 if session_id is not None else 201)
+                status_code = 200 if (session_id is not None or res.get("deduplicated")) else 201
+                return self._send_json(res, status=status_code)
             except LookupError as e:
                 self._app_logger.warn("http", "import_jsonl_not_found", str(e))
                 return self._send_json({"ok": False, "error": str(e)}, 404)

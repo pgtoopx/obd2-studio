@@ -4477,6 +4477,26 @@
     };
   }
 
+  const _VIN_ISO3779_RE = /^[A-HJ-NPR-Z0-9]{17}$/;
+
+  function normalizeAndValidateVin(rawVin) {
+    if (rawVin === null || rawVin === undefined) return null;
+    const cleaned = String(rawVin).replace(/[\x00-\x20]/g, "").toUpperCase();
+    if (!cleaned) return null;
+    return _VIN_ISO3779_RE.test(cleaned) ? cleaned : null;
+  }
+
+  function classifyBusStatus(rawResponse, hasNrc = false) {
+    if (hasNrc) return "nrc";
+    const text = String(rawResponse ?? "").trim();
+    if (!text) return "empty";
+    if (/BUS INIT|UNABLE TO CONNECT|CAN ERROR/i.test(text)) return "bus_error";
+    if (/NO DATA/i.test(text)) return "no_data";
+    if (/^\s*\?\s*$|STOPPED|BUFFER FULL|\bERROR\b/i.test(text)) return "elm_error";
+    if (/\b7F\s+[0-9A-F]{2}\s+[0-9A-F]{2}\b/i.test(text)) return "nrc";
+    return "ok";
+  }
+
   global.OBDCore = {
     CATEGORIES,
     SENSOR_CATALOG,
@@ -4520,6 +4540,8 @@
     decodeMode09Ipt,
     lookupWmiOffline,
     matchVehicleProfile,
+    normalizeAndValidateVin,
+    classifyBusStatus,
     setTraceHook,
     ProfileStore,
   };

@@ -108,6 +108,7 @@ public class ElmBluetoothPlugin extends Plugin {
     private BluetoothGattCharacteristic bleWriteChar;
     private BluetoothGattCharacteristic bleNotifyChar;
     private volatile int bleMaxWriteBytes = 20;
+    private volatile int bleMaxWriteCap = 240;
     private volatile int bleDescriptorWriteStatus = -1;
     private volatile int bleCharWriteStatus = -1;
     private volatile BluetoothGatt connectingGatt;
@@ -631,6 +632,7 @@ public class ElmBluetoothPlugin extends Plugin {
         bleConnected = false;
         bleConnectError = null;
         bleMaxWriteBytes = 20;
+        bleMaxWriteCap = 240;
         bleDescriptorWriteStatus = -1;
         bleCharWriteStatus = -1;
         bleConnectLatch = new CountDownLatch(1);
@@ -726,7 +728,7 @@ public class ElmBluetoothPlugin extends Plugin {
             public void onMtuChanged(BluetoothGatt gatt, int mtu, int status) {
                 if (!isCurrentGatt(gatt)) return;
                 if (status == BluetoothGatt.GATT_SUCCESS && mtu > 23) {
-                    bleMaxWriteBytes = Math.min(mtu - 3, 240);
+                    bleMaxWriteBytes = Math.min(mtu - 3, bleMaxWriteCap);
                 }
                 JSObject mtuData = new JSObject();
                 mtuData.put("mtu", mtu);
@@ -864,6 +866,11 @@ public class ElmBluetoothPlugin extends Plugin {
 
         bleNotifyChar = matchedNotify;
         bleWriteChar = matchedWrite;
+        String matchedServiceUuid = matchedNotify.getService() != null && matchedNotify.getService().getUuid() != null
+                ? matchedNotify.getService().getUuid().toString().toLowerCase(Locale.US)
+                : "";
+        // WiCAN-OBD wican-fw uses GATTS_DEMO_CHAR_VAL_LEN_MAX = 0x40 (64 B) on 0xFEE0/0xFEE1
+        bleMaxWriteCap = "0000fee0-0000-1000-8000-00805f9b34fb".equals(matchedServiceUuid) ? 60 : 240;
         int notifyProps = bleNotifyChar.getProperties();
         int writeProps = bleWriteChar.getProperties();
         int initialBondState = device.getBondState();
@@ -1102,7 +1109,7 @@ public class ElmBluetoothPlugin extends Plugin {
                 warnData.put("cmd", cmd);
                 NativeTraceLogger.warn("bt", "send_not_connected",
                         "sendCommand rechazado: adaptador Bluetooth no conectado", warnData);
-                call.reject("Adaptador Bluetooth no conectado");
+                call.reject("Adaptador Bluetooth no conectado", "ERR_NOT_CONNECTED");
                 return;
             }
             try {
@@ -1115,12 +1122,24 @@ public class ElmBluetoothPlugin extends Plugin {
                 errData.put("mode", activeMode);
                 errData.put("cmd", cmd);
                 errData.put("address", connectedAddress);
+                String errCode = classifyBtErrorCode(ex.getMessage());
+                errData.put("errorCode", errCode);
                 NativeTraceLogger.error("bt", "send_error",
                         "Error de comunicación Bluetooth: " + ex.getMessage(), errData);
                 closeInternal("io_error", ex);
-                call.reject("Error de comunicación Bluetooth: " + ex.getMessage(), ex);
+                call.reject("Error de comunicación Bluetooth: " + ex.getMessage(), errCode, ex);
             }
         });
+    }
+
+    private static String classifyBtErrorCode(String message) {
+        String msg = message != null ? message.toLowerCase(Locale.US) : "";
+        if (msg.contains("autenticación") || msg.contains("passkey")) return "ERR_AUTH_REQUIRED";
+        if (msg.contains("oncharacteristicwrite") || msg.contains("confirmación")) return "ERR_WRITE_ACK_TIMEOUT";
+        if (msg.contains("status=201")) return "ERR_GATT_BUSY";
+        if (msg.contains("no se pudo escribir")) return "ERR_WRITE_START_FAILED";
+        if (msg.contains("cccd")) return "ERR_CCCD_FAILED";
+        return "ERR_DISCONNECTED";
     }
 
     @PluginMethod

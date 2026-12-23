@@ -6,6 +6,7 @@
 
 (function (global) {
   const DEFAULT_MAX_ENTRIES = 4000;
+  const MAX_PINNED_ERRORS = 50;
   const MAX_FIELD_CHARS = 2048;
   const MAX_DEPTH = 5;
   const MAX_ARRAY_ITEMS = 50;
@@ -112,6 +113,7 @@
     constructor(maxEntries = DEFAULT_MAX_ENTRIES) {
       this.maxEntries = Math.max(1, Number(maxEntries) || DEFAULT_MAX_ENTRIES);
       this.entries = [];
+      this._pinnedErrors = [];
       this._seq = 0;
       this._rateLimitMap = new Map();
       this._externalSeen = new Set();
@@ -135,6 +137,9 @@
     }
 
     _pushEntry(entry) {
+      if ((entry.level === "warn" || entry.level === "error") && this._pinnedErrors.length < MAX_PINNED_ERRORS) {
+        this._pinnedErrors.push(entry);
+      }
       this.entries.push(entry);
       if (this.entries.length > this.maxEntries) {
         this.entries.shift();
@@ -303,7 +308,14 @@
     }
 
     list(filter = null) {
-      let out = this.entries;
+      let out;
+      if (this._pinnedErrors.length && this.entries.length >= this.maxEntries) {
+        const seen = new Set(this.entries.map((e) => e.id));
+        const missingPinned = this._pinnedErrors.filter((e) => !seen.has(e.id));
+        out = missingPinned.length ? missingPinned.concat(this.entries) : this.entries;
+      } else {
+        out = this.entries;
+      }
       if (filter && typeof filter === "object") {
         const level = filter.level ? String(filter.level).toLowerCase() : null;
         const layer = filter.layer ? String(filter.layer).toLowerCase() : null;
@@ -344,6 +356,7 @@
 
     clear() {
       this.entries = [];
+      this._pinnedErrors = [];
       this._rateLimitMap.clear();
       this._externalSeen.clear();
       this._notify();

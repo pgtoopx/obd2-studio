@@ -455,19 +455,30 @@
   function decodeVinFromFrames(parsed) {
     const toAscii = (bytes) =>
       bytes.map((b) => parseInt(b, 16)).filter((c) => c >= 32 && c <= 126).map((c) => String.fromCharCode(c)).join("").trim();
+    const validate = (candidate, rawHex = null) => {
+      if (!candidate) return null;
+      const valid = typeof OBDCore.normalizeAndValidateVin === "function"
+        ? OBDCore.normalizeAndValidateVin(candidate)
+        : candidate;
+      if (!valid) {
+        _tlog("warn", "transports", "vin_invalid_discarded", `Discarded invalid VIN '${candidate}'`, { candidate, rawHex });
+        return null;
+      }
+      return valid;
+    };
     for (const frame of parsed?.frames || []) {
       if (frame.is_negative) continue;
       const p = frame.payload || [];
       if (p.length > 3 && p[0] === "62" && p[1] === "F1" && p[2] === "90") {
-        const vin = toAscii(p.slice(3));
+        const vin = validate(toAscii(p.slice(3)), p.slice(3).join(" "));
         if (vin) return vin;
       }
       if (p.length > 3 && p[0] === "49" && p[1] === "02") {
-        const vin = toAscii(p.slice(3));
+        const vin = validate(toAscii(p.slice(3)), p.slice(3).join(" "));
         if (vin) return vin;
       }
       if (p.length > 2 && p[0] === "5A" && p[1] === "90") {
-        const vin = toAscii(p.slice(2));
+        const vin = validate(toAscii(p.slice(2)), p.slice(2).join(" "));
         if (vin) return vin;
       }
     }
@@ -688,12 +699,16 @@
           );
         }
       }
+      const status = typeof OBDCore.classifyBusStatus === "function"
+        ? OBDCore.classifyBusStatus(raw, Boolean(nrc))
+        : (nrc ? "nrc" : (raw ? "ok" : "empty"));
       this.rawBusBuffer.push({
         module_code: ctx.module_code || this.activeModuleCode || "ECM",
         tx_id: ctx.tx_id || this.activeTxId || "7DF",
         rx_id: rxId,
         cmd,
         raw,
+        status,
         assembled_hex: assembledHex,
         nrc,
         latency_ms: Math.round(latencyMs),
@@ -747,7 +762,10 @@
 
         const atrv = await sendInit("ATRV", 200);
         const parsedV = OBDCore.parseAtrvVoltage(atrv);
-        if (parsedV !== null) this.batteryVoltage = parsedV;
+        if (parsedV !== null) {
+          this.batteryVoltage = parsedV;
+          this.voltageValid = parsedV >= 9.0 && parsedV <= 16.5;
+        }
         this.adapterVersion = (atz || ati || "ELM327").replace(/ATZ|ATI/gi, "").trim() || "ELM327 Browser";
         this.protocol = detectedProto;
         await this.discoverPids();
@@ -777,9 +795,19 @@
             this.busProtocol = "ATSP0";
           }
         }
+        if (this._last0100Ok) {
+          this.busState = "OK_ECU_ONLINE";
+        } else if (/BUS INIT|UNABLE TO CONNECT|NO DATA/i.test(this._last0100Raw || "")) {
+          this.busState = "BUS_SILENT";
+          this._lastIdleProbeMs = Date.now();
+        } else {
+          this.busState = "OK_ECU_ONLINE";
+        }
         _tlog("info", "transports", "elm_init_complete", "ELM327 initialized", {
           adapterVersion: this.adapterVersion,
           batteryVoltage: this.batteryVoltage,
+          voltageValid: this.voltageValid !== false,
+          busState: this.busState,
           busProtocol: this.busProtocol,
           dialect: this.dialect,
           adapterCapabilities: this.adapterCapabilities,
@@ -1200,6 +1228,27 @@
     async pollIds(targetIds, profileSignals = null) {
       return this._enqueue(async () => {
         const t0 = performance.now();
+        if (this.busState === "BUS_SILENT" && this.mode !== "disconnected") {
+          const now = Date.now();
+          if (now - (this._lastIdleProbeMs || 0) >= 4000) {
+            this._lastIdleProbeMs = now;
+            const rawAtrv = await this._sendTracked("ATRV", 250, { module_code: "ECM" });
+            const parsedV = OBDCore.parseAtrvVoltage(rawAtrv);
+            if (parsedV !== null) {
+              this.batteryVoltage = parsedV;
+              this.voltageValid = parsedV >= 9.0 && parsedV <= 16.5;
+              this._record("ATRV", parsedV, rawAtrv);
+            }
+            const probe = await this._sendTracked("0100", 600, { module_code: "ECM" });
+            if (OBDCore.extractDataBytes(probe, "41", "00").length >= 4) {
+              this.busState = "OK_ECU_ONLINE";
+              _tlog("info", "transports", "ecu_bus_recovered", "ECU responded to idle 0100 probe; resuming full polling");
+              await this.discoverPids();
+            }
+          }
+          this.lastPollMs = Math.round(performance.now() - t0);
+          return;
+        }
         const modBuckets = _groupTargetsByModule(targetIds, profileSignals);
         let switchedMod = null;
 
@@ -1233,7 +1282,10 @@
               for (const it of items) {
                 const decoded = _decodePolledSignal(cmd, raw, it.catMeta, it.profMeta);
                 if (decoded) {
-                  if (decoded.isBattery) this.batteryVoltage = decoded.value;
+                  if (decoded.isBattery) {
+                    this.batteryVoltage = decoded.value;
+                    this.voltageValid = decoded.value >= 9.0 && decoded.value <= 16.5;
+                  }
                   this._record(it.id, decoded.value, decoded.rawHex);
                 } else if (hasRaw) {
                   this._clearLatest(it.id);
@@ -3292,6 +3344,27 @@
     async pollIds(targetIds, profileSignals = null) {
       return this._enqueue(async () => {
         const t0 = performance.now();
+        if (this.busState === "BUS_SILENT" && this.mode !== "disconnected") {
+          const now = Date.now();
+          if (now - (this._lastIdleProbeMs || 0) >= 4000) {
+            this._lastIdleProbeMs = now;
+            const rawAtrv = await this._sendTracked("ATRV", 250, { module_code: "ECM" });
+            const parsedV = OBDCore.parseAtrvVoltage(rawAtrv);
+            if (parsedV !== null) {
+              this.batteryVoltage = parsedV;
+              this.voltageValid = parsedV >= 9.0 && parsedV <= 16.5;
+              this._record("ATRV", parsedV, rawAtrv);
+            }
+            const probe = await this._sendTracked("0100", 600, { module_code: "ECM" });
+            if (OBDCore.extractDataBytes(probe, "41", "00").length >= 4) {
+              this.busState = "OK_ECU_ONLINE";
+              _tlog("info", "transports", "ecu_bus_recovered", "ECU responded to idle 0100 probe; resuming full polling");
+              await this.discoverPids();
+            }
+          }
+          this.lastPollMs = Math.round(performance.now() - t0);
+          return;
+        }
         const modBuckets = _groupTargetsByModule(targetIds, profileSignals);
         if (!modBuckets.length) return;
         try {
@@ -3327,7 +3400,10 @@
               for (const it of items) {
                 const decoded = _decodePolledSignal(cmd, raw, it.catMeta, it.profMeta);
                 if (decoded) {
-                  if (decoded.isBattery) this.batteryVoltage = decoded.value;
+                  if (decoded.isBattery) {
+                    this.batteryVoltage = decoded.value;
+                    this.voltageValid = decoded.value >= 9.0 && decoded.value <= 16.5;
+                  }
                   this._record(it.id, decoded.value, decoded.rawHex);
                 } else if (hasRaw) {
                   this._clearLatest(it.id);
@@ -3486,10 +3562,23 @@
         return String(raw || "").replace(/>/g, "").trim();
       } catch (e) {
         this.lastError = e?.message || String(e);
-        if (/no conectado|not connected|closed|broken|socket|cerrado|desconexi|error de comunicaci[oó]n|no se pudo escribir|timeout esperando confirmaci[oó]n|autenticaci[oó]n ble|error gatt/i.test(this.lastError)) {
+        const errCode = String(e?.code || "").toUpperCase();
+        const FATAL_CODES = new Set([
+          "ERR_NOT_CONNECTED",
+          "ERR_DISCONNECTED",
+          "ERR_GATT_BUSY",
+          "ERR_WRITE_START_FAILED",
+          "ERR_WRITE_ACK_TIMEOUT",
+          "ERR_AUTH_REQUIRED",
+          "ERR_CCCD_FAILED",
+        ]);
+        if (
+          FATAL_CODES.has(errCode) ||
+          /no conectado|not connected|closed|broken|socket|cerrado|desconexi|error de comunicaci[oó]n|no se pudo escribir|timeout esperando confirmaci[oó]n|autenticaci[oó]n ble|error gatt/i.test(this.lastError)
+        ) {
           this.mode = "disconnected";
         }
-        _tlog("error", "transports", "capacitor_cmd_exception", this.lastError, { plugin: this._pluginName, cmd, error: e });
+        _tlog("error", "transports", "capacitor_cmd_exception", this.lastError, { plugin: this._pluginName, cmd, code: errCode || null, error: e });
         return "";
       }
     }

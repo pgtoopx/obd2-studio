@@ -405,7 +405,7 @@ function splitJsonlIntoChunks(contentOrLines, maxSerializedBytes = JSONL_CHUNK_M
   return chunks;
 }
 
-async function uploadJsonlInChunks({ content, filename, vehicle_slug = null, vin = null, metadata = null, onProgress = null }) {
+async function uploadJsonlInChunks({ content, filename, vehicle_slug = null, vin = null, metadata = null, allow_duplicate = false, onProgress = null }) {
   const normalized = normalizeJsonlUploadInput(content, vehicle_slug, vin);
   const chunks = splitJsonlIntoChunks(normalized.lines);
   if (!chunks.length) {
@@ -425,6 +425,7 @@ async function uploadJsonlInChunks({ content, filename, vehicle_slug = null, vin
       payload.filename = filename;
       payload.vehicle_slug = normalized.vehicle_slug;
       payload.vin = normalized.vin;
+      if (allow_duplicate) payload.allow_duplicate = true;
       if (metadata && typeof metadata === "object") {
         payload.metadata = metadata;
       }
@@ -1361,13 +1362,19 @@ function _buildTelemetrySamplesFromRows(rows) {
   return samples;
 }
 
-async function _uploadSamplesBatched(sessionId, rows) {
-  if (!sessionId || !Array.isArray(rows) || !rows.length) return { uploaded: 0, unsupported: false };
+async function _uploadSamplesBatched(sessionId, rows, startSampleOffset = 0) {
+  if (!sessionId || !Array.isArray(rows) || !rows.length) {
+    return { uploaded: 0, totalSamples: 0, nextOffset: startSampleOffset, complete: true, unsupported: false };
+  }
   const samples = _buildTelemetrySamplesFromRows(rows);
-  if (!samples.length) return { uploaded: 0, unsupported: false };
+  if (!samples.length) {
+    return { uploaded: 0, totalSamples: 0, nextOffset: 0, complete: true, unsupported: false };
+  }
   const BATCH_SIZE = 500;
   let uploaded = 0;
-  for (let i = 0; i < samples.length; i += BATCH_SIZE) {
+  let offset = Math.max(0, Math.min(Number(startSampleOffset) || 0, samples.length));
+  let complete = true;
+  for (let i = offset; i < samples.length; i += BATCH_SIZE) {
     const batch = samples.slice(i, i + BATCH_SIZE);
     try {
       const resp = await apiFetchJson(`/api/sessions/${sessionId}/samples`, {
@@ -1377,18 +1384,21 @@ async function _uploadSamplesBatched(sessionId, rows) {
       if (!resp.ok) {
         if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
           _sessLog("warn", "upload_samples_unsupported", `Server does not support /samples (HTTP ${resp.status})`, { sessionId, status: resp.status });
-          return { uploaded, unsupported: true };
+          return { uploaded, totalSamples: samples.length, nextOffset: offset, complete: false, unsupported: true };
         }
         _sessLog("warn", "upload_samples_batch_failed", resp.data?.error || `HTTP ${resp.status}`, { sessionId, batchIndex: i / BATCH_SIZE, status: resp.status });
+        complete = false;
         break;
       }
       uploaded += batch.length;
+      offset = i + batch.length;
     } catch (err) {
       _sessLog("warn", "upload_samples_error", err?.message || String(err), { sessionId, error: err });
+      complete = false;
       break;
     }
   }
-  return { uploaded, unsupported: false };
+  return { uploaded, totalSamples: samples.length, nextOffset: offset, complete, unsupported: false };
 }
 
 const SYNCED_APP_LOG_IDS_KEY = "obd2_synced_app_log_ids";
@@ -1540,6 +1550,7 @@ async function uploadStoredRecordingToCloud(id, btnEl = null, opts = {}) {
             vehicle_slug: rec.vehicleSlug || OBDCore.ProfileStore.getActiveVehicleSlug(),
             vin: rec.vin && rec.vin !== "--" ? rec.vin : (vehicleInfo?.vin || null),
             metadata,
+            allow_duplicate: !opts.auto,
             onProgress: ({ chunk, totalChunks }) => {
               if (btnEl && totalChunks > 1) {
                 btnEl.innerText = `⏳ Subiendo ${chunk}/${totalChunks}...`;
@@ -1562,10 +1573,11 @@ async function uploadStoredRecordingToCloud(id, btnEl = null, opts = {}) {
       }
     }
 
-    let sampleUploadRes = { uploaded: 0 };
-    if (sessionId && recRows.length > prevRowCount) {
-      const targetRows = prevRowCount > 0 ? recRows.slice(prevRowCount) : recRows;
-      sampleUploadRes = await _uploadSamplesBatched(sessionId, targetRows);
+    let sampleUploadRes = { uploaded: 0, nextOffset: useIncremental ? Number(rec.cloudSyncedSampleOffset || 0) : 0, complete: true };
+    if (sessionId && (recRows.length > prevRowCount || (useIncremental && rec.cloudSampleUploadIncomplete))) {
+      const startOffset = useIncremental && rec.cloudSampleUploadIncomplete ? Number(rec.cloudSyncedSampleOffset || 0) : 0;
+      const targetRows = startOffset > 0 ? recRows : (prevRowCount > 0 ? recRows.slice(prevRowCount) : recRows);
+      sampleUploadRes = await _uploadSamplesBatched(sessionId, targetRows, startOffset);
     }
     let logUploadRes = { uploaded: 0 };
     if (sessionId && appLogs.length > prevLogCount) {
@@ -1576,7 +1588,9 @@ async function uploadStoredRecordingToCloud(id, btnEl = null, opts = {}) {
     rec.cloudSessionId = sessionId;
     rec.cloudSyncedAt = new Date().toISOString();
     rec.cloudSyncedRawCount = rawRows.length;
-    rec.cloudSyncedRowCount = prevRowCount + (sampleUploadRes.uploaded > 0 ? recRows.length - prevRowCount : 0);
+    rec.cloudSyncedSampleOffset = sampleUploadRes.nextOffset;
+    rec.cloudSampleUploadIncomplete = !sampleUploadRes.complete && !sampleUploadRes.unsupported;
+    rec.cloudSyncedRowCount = sampleUploadRes.complete ? recRows.length : prevRowCount;
     rec.cloudSyncedAppLogCount = prevLogCount + logUploadRes.uploaded;
     rec.cloudSyncError = null;
     await OBDStorage.saveRecording(rec);

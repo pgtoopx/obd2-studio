@@ -1991,3 +1991,34 @@ def match_vehicle_profile(profiles, vin=None, fuel_type_code=None, ignition_type
         "reason": "Sin coincidencia de VIN, combustible o encendido; usando perfil universal OBD-II",
         "matched_pattern": None,
     }
+
+
+_VIN_ISO3779_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$")
+
+
+def normalize_and_validate_vin(raw_vin):
+    """Normaliza y valida un VIN según ISO 3779 (17 caracteres alfanuméricos sin I/O/Q)."""
+    if raw_vin is None:
+        return None
+    cleaned = re.sub(r"[\x00-\x20]", "", str(raw_vin)).upper()
+    if not cleaned:
+        return None
+    return cleaned if _VIN_ISO3779_RE.match(cleaned) else None
+
+
+def classify_bus_status(raw_response, has_nrc=False):
+    """Clasifica el estado real de una respuesta ELM327/CAN."""
+    if has_nrc:
+        return "nrc"
+    text = str(raw_response or "").strip()
+    if not text:
+        return "empty"
+    if re.search(r"BUS INIT|UNABLE TO CONNECT|CAN ERROR", text, re.IGNORECASE):
+        return "bus_error"
+    if re.search(r"NO DATA", text, re.IGNORECASE):
+        return "no_data"
+    if re.search(r"^\s*\?\s*$|STOPPED|BUFFER FULL|\bERROR\b", text, re.IGNORECASE):
+        return "elm_error"
+    if re.search(r"\b7F\s+[0-9A-F]{2}\s+[0-9A-F]{2}\b", text, re.IGNORECASE):
+        return "nrc"
+    return "ok"

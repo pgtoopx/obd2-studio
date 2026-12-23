@@ -3306,6 +3306,109 @@ test("initELM falls back from ATSP0 to explicit CAN protocol ATSP6 when adapter 
   assert.ok(bt.supportedIds.includes("010C"), "must discover PIDs after locking ATSP6");
 });
 
+test("JS BLE_PROFILES matches Java ElmBluetoothPlugin DEFAULT_BLE_PROFILES exactly", () => {
+  const obdCore = loadOBDCore();
+  const trCode = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "transports.js"), "utf8");
+  const javaCode = fs.readFileSync(
+    path.join(ROOT_DIR, "mobile", "android", "app", "src", "main", "java", "com", "obd2studio", "app", "ElmBluetoothPlugin.java"),
+    "utf8"
+  );
+  const sandbox = { window: null, OBDCore: obdCore, console, Date, Math, JSON, Array, Object, String, Number, Boolean, Map, Set, RegExp, Error, Promise, setTimeout, clearTimeout, setInterval, clearInterval };
+  sandbox.window = sandbox;
+  vm.runInNewContext(trCode, sandbox);
+  const jsProfiles = JSON.parse(JSON.stringify(
+    sandbox.OBDTransports.BLE_PROFILES.map((p) => [p.service, p.notify, p.write])
+  ));
+
+  const blockMatch = javaCode.match(/DEFAULT_BLE_PROFILES\s*=\s*new\s+String\[\]\[\]\s*\{([\s\S]*?)\};/);
+  assert.ok(blockMatch, "DEFAULT_BLE_PROFILES must exist in ElmBluetoothPlugin.java");
+  const javaProfiles = [];
+  for (const m of blockMatch[1].matchAll(/\{\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\}/g)) {
+    javaProfiles.push([m[1].toLowerCase(), m[2].toLowerCase(), m[3].toLowerCase()]);
+  }
+  assert.deepEqual(javaProfiles, jsProfiles, "JS BLE_PROFILES and Java DEFAULT_BLE_PROFILES must stay in sync");
+});
+
+test("VIN validation, bus status classification, BUS_SILENT idle probe, structured error codes, and pinned root-cause logs", async () => {
+  const obdCore = loadOBDCore();
+  assert.equal(obdCore.normalizeAndValidateVin("KPAX62EESMP139113"), "KPAX62EESMP139113");
+  assert.equal(obdCore.normalizeAndValidateVin('KPA!X62EESM"P139113'), null);
+  assert.equal(obdCore.normalizeAndValidateVin("SHORT123"), null);
+
+  assert.equal(obdCore.classifyBusStatus(""), "empty");
+  assert.equal(obdCore.classifyBusStatus("BUS INIT: ...ERROR"), "bus_error");
+  assert.equal(obdCore.classifyBusStatus("NO DATA"), "no_data");
+  assert.equal(obdCore.classifyBusStatus("?"), "elm_error");
+  assert.equal(obdCore.classifyBusStatus("7E8 03 7F 22 31"), "nrc");
+  assert.equal(obdCore.classifyBusStatus("7E8 04 41 0C 0C 80"), "ok");
+
+  // Pinned root-cause errors survive ring buffer overflow
+  const loggerCode = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "app-logger.js"), "utf8");
+  const lsb = { window: null, console, Date, Math, JSON, Array, Object, String, Number, Boolean, Map, Set, RegExp, Error };
+  lsb.window = lsb;
+  vm.runInNewContext(loggerCode, lsb);
+  const buf = lsb.OBDAppLogger.createLogger(20);
+  buf.error("ble", "root_cause_error", "first failure");
+  for (let i = 0; i < 60; i++) buf.info("poll", "tick", `tick ${i}`);
+  assert.ok(buf.list().some((e) => e.event === "root_cause_error"), "first root-cause error must stay pinned");
+
+  // Structured native error code stops init immediately even without localized message
+  const trCode = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "transports.js"), "utf8");
+  let sentCount = 0;
+  const mockErrBt = {
+    async connect(opts) { return { ok: true, mode: "ble", address: opts.address, name: "WiC" }; },
+    async sendCommand() {
+      sentCount += 1;
+      const err = new Error("generic failure");
+      err.code = "ERR_WRITE_ACK_TIMEOUT";
+      throw err;
+    },
+    async disconnect() { return { ok: true }; },
+  };
+  const sb = {
+    window: null, OBDCore: obdCore,
+    Capacitor: { isNativePlatform: () => true, Plugins: { ElmBluetooth: mockErrBt } },
+    performance: { now: () => Date.now() },
+    console, TextEncoder, TextDecoder, setTimeout, clearTimeout, setInterval, clearInterval,
+    Date, Math, JSON, Array, Object, String, Number, Boolean, Map, Set, RegExp, Error, Promise,
+  };
+  sb.window = sb;
+  vm.runInNewContext(trCode, sb);
+  const btErr = new sb.OBDTransports.CapacitorBluetoothTransport();
+  const rErr = await btErr.connect({ address: "AA:BB:CC:DD:EE:FF", transport: "ble" });
+  assert.equal(rErr.ok, false);
+  assert.equal(sentCount, 1, "structured error code ERR_WRITE_ACK_TIMEOUT must abort on ATZ");
+
+  // BUS_SILENT stops 14-PID flooding and flags voltageValid=false for 3.1V
+  const silentSent = [];
+  let wake = false;
+  const mockSilentBt = {
+    async connect(opts) { return { ok: true, mode: "ble", address: opts.address, name: "WiC" }; },
+    async sendCommand(opts) {
+      const cmd = String(opts.cmd || "").trim().toUpperCase();
+      silentSent.push(cmd);
+      if (cmd === "ATZ") return { ok: true, raw: "ELM327 v1.3a" };
+      if (cmd === "ATRV") return { ok: true, raw: "3.1V" };
+      if (cmd === "0100") return { ok: true, raw: wake ? "7E8 06 41 00 BE 3E B8 11" : "BUS INIT: ...ERROR" };
+      return { ok: true, raw: "OK" };
+    },
+    async disconnect() { return { ok: true }; },
+  };
+  sb.Capacitor.Plugins.ElmBluetooth = mockSilentBt;
+  const btSilent = new sb.OBDTransports.CapacitorBluetoothTransport();
+  await btSilent.connect({ address: "AA:BB:CC:DD:EE:FF", transport: "ble" });
+  assert.equal(btSilent.busState, "BUS_SILENT");
+  assert.equal(btSilent.voltageValid, false);
+  silentSent.length = 0;
+  await btSilent.pollIds(["010C", "0105", "010D", "010B", "0104", "ATRV"]);
+  assert.equal(silentSent.length, 0, "immediate poll after BUS_SILENT must not flood PIDs");
+  wake = true;
+  btSilent._lastIdleProbeMs = Date.now() - 5000;
+  await btSilent.pollIds(["010C", "0105", "010D"]);
+  assert.equal(btSilent.busState, "OK_ECU_ONLINE");
+  assert.ok(silentSent.includes("0100"), "idle probe must send 0100 to detect ECU wake-up");
+});
+
 
 
 

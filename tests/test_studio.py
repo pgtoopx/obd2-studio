@@ -3553,6 +3553,65 @@ class TestSessionExecutionLogging(unittest.TestCase):
                 self.assertEqual(sa_get["logs"][0]["event"], "ble_write_ack_timeout")
                 self.assertEqual(sa_get["logs"][0]["data"]["writeProps"], "WRITE|WRITE_NO_RESPONSE")
 
+                # Slice 2: VIN validation, raw_bus_logs status classification, and recording_id idempotency
+                st, imp_dedup_1 = _http_json(
+                    f"{base}/api/sessions/import-jsonl",
+                    method="POST",
+                    payload={
+                        "content": "\n".join([
+                            json.dumps({"command": "0100", "raw_response": "BUS INIT: ...ERROR"}),
+                            json.dumps({"command": "010C", "raw_response": ""}),
+                            json.dumps({"command": "0105", "raw_response": "NO DATA"}),
+                            json.dumps({"command": "010D", "raw_response": "7E8 03 41 0D 00"}),
+                            json.dumps({"command": "22F190", "raw_response": "7E8 03 7F 22 31"}),
+                        ]),
+                        "filename": "status_and_idemp.jsonl",
+                        "vin": 'KPA!X62EESM"P139113',
+                        "metadata": {"recording_id": "rec_idemp_001", "transport": "ble"},
+                    },
+                )
+                self.assertEqual(st, 201)
+                idemp_sid = imp_dedup_1["session_id"]
+                idemp_sess = test_db.get_session(idemp_sid)
+                self.assertIsNone(idemp_sess["vin"], "Invalid VIN must not be persisted")
+                self.assertEqual(json.loads(idemp_sess["summary_json"]).get("discarded_vin"), 'KPA!X62EESM"P139113')
+                statuses = {r["command"]: r["status"] for r in test_db.get_session_raw_logs(idemp_sid, limit=10)}
+                self.assertEqual(statuses["0100"], "bus_error")
+                self.assertEqual(statuses["010C"], "empty")
+                self.assertEqual(statuses["0105"], "no_data")
+                self.assertEqual(statuses["010D"], "ok")
+                self.assertEqual(statuses["22F190"], "nrc")
+
+                st, imp_dedup_2 = _http_json(
+                    f"{base}/api/sessions/import-jsonl",
+                    method="POST",
+                    payload={
+                        "content": json.dumps({"command": "010C", "raw_response": "7E8 04 41 0C 0C 80"}),
+                        "filename": "status_and_idemp.jsonl",
+                        "vin": "KPAX62EESMP139113",
+                        "metadata": {"recording_id": "rec_idemp_001", "transport": "ble"},
+                    },
+                )
+                self.assertEqual(st, 200)
+                self.assertTrue(imp_dedup_2["deduplicated"])
+                self.assertEqual(imp_dedup_2["session_id"], idemp_sid)
+
+                # Explicit allow_duplicate creates a new session with valid VIN preserved
+                st, imp_allow = _http_json(
+                    f"{base}/api/sessions/import-jsonl",
+                    method="POST",
+                    payload={
+                        "content": json.dumps({"command": "010C", "raw_response": "7E8 04 41 0C 0C 80"}),
+                        "filename": "status_and_idemp.jsonl",
+                        "vin": "KPAX62EESMP139113",
+                        "allow_duplicate": True,
+                        "metadata": {"recording_id": "rec_idemp_001", "transport": "ble"},
+                    },
+                )
+                self.assertEqual(st, 201)
+                self.assertNotEqual(imp_allow["session_id"], idemp_sid)
+                self.assertEqual(test_db.get_session(imp_allow["session_id"])["vin"], "KPAX62EESMP139113")
+
                 # Unexpected 500 error in handler is logged to app_logger
                 with mock.patch.object(test_db, "list_sessions", side_effect=RuntimeError("boom")):
                     st, err500 = _http_json(f"{base}/api/sessions")

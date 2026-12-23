@@ -139,7 +139,7 @@ public class ElmTcpPlugin extends Plugin {
                 JSObject warnData = new JSObject();
                 warnData.put("cmd", cmd);
                 NativeTraceLogger.warn("tcp", "send_not_connected", "sendCommand rechazado: socket TCP no conectado", warnData);
-                call.reject("Socket ELM327 no conectado");
+                call.reject("Socket ELM327 no conectado", "ERR_NOT_CONNECTED");
                 return;
             }
             try {
@@ -153,7 +153,7 @@ public class ElmTcpPlugin extends Plugin {
                 NativeTraceLogger.error("tcp", "send_error",
                         "Error I/O en sendCommand TCP: " + ex.getMessage(), errData);
                 closeInternal("io_error", ex);
-                call.reject("Error de lectura/escritura TCP: " + ex.getMessage(), ex);
+                call.reject("Error de lectura/escritura TCP: " + ex.getMessage(), "ERR_DISCONNECTED", ex);
             }
         });
     }

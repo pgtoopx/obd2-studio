@@ -13,7 +13,14 @@ from datetime import datetime, timezone
 
 from app_logger import normalize_level, normalize_log_data
 from pid_catalog import CATEGORIES, DTC_DESCRIPTIONS, SENSOR_CATALOG
-from protocol_engine import BUS_PROTOCOLS, ISO14229_IDENT_DIDS, NRC_DESCRIPTIONS, _resolve_bus_protocol
+from protocol_engine import (
+    BUS_PROTOCOLS,
+    ISO14229_IDENT_DIDS,
+    NRC_DESCRIPTIONS,
+    _resolve_bus_protocol,
+    classify_bus_status,
+    normalize_and_validate_vin,
+)
 from seed_data import (
     DEFAULT_CUSTOM_VIEWS,
     FUEL_SYSTEM_STATUS_ENUM,
@@ -2524,6 +2531,7 @@ class StudioDB:
         finalize=True,
         app_logs=None,
         metadata=None,
+        allow_duplicate=False,
     ):
         """Importa tramas desde texto JSONL (RawBusBuffer o raw_bus_logs) en una nueva sesión o anexa un lote a una existente."""
         if not isinstance(jsonl_text, str) or not jsonl_text.strip():
@@ -2591,14 +2599,16 @@ class StudioDB:
             tx_id = str(obj["tx_id"]).strip() if obj.get("tx_id") is not None else None
             rx_id = str(obj["rx_id"]).strip() if obj.get("rx_id") is not None else None
 
-            if obj.get("status") is not None:
+            if obj.get("status") is not None and str(obj["status"]).strip().lower() not in ("", "ok"):
                 status_val = str(obj["status"])
-            elif "ok" in obj:
-                status_val = "ok" if obj.get("ok") else "error"
             elif obj.get("nrc"):
                 status_val = "nrc"
+            elif obj.get("status") is not None and str(obj["status"]).strip().lower() == "ok":
+                status_val = classify_bus_status(raw_response, has_nrc=bool(obj.get("nrc")))
+            elif "ok" in obj and not obj.get("ok"):
+                status_val = "error"
             else:
-                status_val = "ok"
+                status_val = classify_bus_status(raw_response, has_nrc=bool(obj.get("nrc")))
 
             parsed_json_val = None
             if isinstance(obj.get("parsed_json"), str):
@@ -2647,6 +2657,8 @@ class StudioDB:
 
         session_status = "closed" if finalize else "importing"
         meta = metadata if isinstance(metadata, dict) else {}
+        validated_vin = normalize_and_validate_vin(vin)
+        discarded_vin = str(vin).strip() if vin and not validated_vin else None
 
         with self._lock:
             with self._connect() as conn:
@@ -2659,11 +2671,37 @@ class StudioDB:
                     if not existing:
                         raise LookupError(f"Sesión #{sid} no encontrada")
                 else:
+                    rec_id = str(meta.get("recording_id") or "").strip()
+                    if rec_id and not allow_duplicate:
+                        dup = conn.execute(
+                            """
+                            SELECT id, status,
+                              (SELECT COUNT(*) FROM raw_bus_logs r WHERE r.session_id = diagnostic_sessions.id) AS raw_cnt,
+                              (SELECT COUNT(*) FROM app_logs a WHERE a.session_id = diagnostic_sessions.id) AS log_cnt
+                            FROM diagnostic_sessions
+                            WHERE mode = 'imported_jsonl'
+                              AND json_extract(summary_json, '$.recording_id') = ?
+                            ORDER BY id DESC LIMIT 1
+                            """,
+                            (rec_id,),
+                        ).fetchone()
+                        if dup:
+                            return {
+                                "ok": True,
+                                "session_id": int(dup["id"]),
+                                "imported_count": 0,
+                                "total_imported_count": int(dup["raw_cnt"] or 0),
+                                "app_log_count": int(dup["log_cnt"] or 0),
+                                "status": dup["status"] or "closed",
+                                "deduplicated": True,
+                            }
                     summary = {"filename": filename, "imported_count": len(rows_to_insert)}
                     for key in ("recording_id", "origin", "capture_mode", "transport"):
                         val = meta.get(key)
                         if isinstance(val, str) and val.strip():
                             summary[key] = val.strip()
+                    if discarded_vin:
+                        summary["discarded_vin"] = discarded_vin
                     started_at = str(meta.get("started_at") or "").strip() or now_iso
                     ended_at = str(meta.get("ended_at") or "").strip() or now_iso
                     if str(meta.get("ended_at") or "").strip():
@@ -2686,7 +2724,7 @@ class StudioDB:
                         (vehicle_slug, connection_id, mode, adapter_version, protocol, vin, status, started_at, ended_at, summary_json)
                         VALUES (?, NULL, 'imported_jsonl', ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (resolved_slug, adapter_val, protocol_val, vin, session_status, started_at, ended_at, summary_json),
+                        (resolved_slug, adapter_val, protocol_val, validated_vin, session_status, started_at, ended_at, summary_json),
                     )
                     sid = cur.lastrowid
 

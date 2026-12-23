@@ -1124,6 +1124,8 @@ async function disconnectOBD(silent = false) {
   }
   lastConnectContext = null;
   isReconnecting = false;
+  _reconnectAttemptCursor = 0;
+  _pendingReconnectVerify = false;
   const transportToClose = activeTransport;
   activeTransport = null;
   transportType = "disconnected";
@@ -1390,6 +1392,8 @@ async function _reconnectFromContext(ctx) {
 }
 
 var AUTO_RECONNECT_DELAYS = [250, 750, 1500, 3000, 5000, 10000, 15000, 25000];
+var _reconnectAttemptCursor = 0;
+var _pendingReconnectVerify = false;
 
 async function attemptAutoReconnect(maxAttempts = AUTO_RECONNECT_DELAYS.length) {
   if (isReconnecting || !lastConnectContext) return false;
@@ -1421,9 +1425,11 @@ async function attemptAutoReconnect(maxAttempts = AUTO_RECONNECT_DELAYS.length) 
       ? AUTO_RECONNECT_DELAYS
       : [250, 750, 1500, 3000, 5000, 10000, 15000, 25000];
     const totalAttempts = Math.max(1, Number(maxAttempts) || delays.length);
+    const startOffset = _pendingReconnectVerify ? Math.min(_reconnectAttemptCursor, delays.length - 1) : 0;
     for (let i = 0; i < totalAttempts; i++) {
       if (!lastConnectContext) return false;
-      const delayMs = delays[Math.min(i, delays.length - 1)];
+      const delayIdx = Math.min(startOffset + i, delays.length - 1);
+      const delayMs = delays[delayIdx];
       if (txt) txt.innerText = `Reconectando (${i + 1}/${totalAttempts})...`;
       if (delayMs > 0) {
         await new Promise((r) => setTimeout(r, delayMs));
@@ -1438,6 +1444,8 @@ async function attemptAutoReconnect(maxAttempts = AUTO_RECONNECT_DELAYS.length) 
           }
           activeTransport = nextTransport;
           transportType = ctx.mode;
+          _reconnectAttemptCursor = delayIdx + 1;
+          _pendingReconnectVerify = true;
           updateConnectionHeader();
           await syncNativeKeepAliveSession("update");
           const gapMs = Date.now() - dropStartedAt;
@@ -1453,6 +1461,8 @@ async function attemptAutoReconnect(maxAttempts = AUTO_RECONNECT_DELAYS.length) 
         _connLog("warn", "reconnect_attempt_error", err?.message || String(err), { attempt: i + 1, driver: ctx.driver, error: err });
       }
     }
+    _reconnectAttemptCursor = 0;
+    _pendingReconnectVerify = false;
     const totalGapMs = Date.now() - dropStartedAt;
     if ((isRecordingCsv || isAutoRecording) && typeof captureCsvGap === "function") {
       captureCsvGap(totalGapMs, "reconnect_exhausted", { attempts: totalAttempts });
@@ -1499,12 +1509,18 @@ async function runPollTick() {
       return;
     }
 
+    if (_pendingReconnectVerify) {
+      _pendingReconnectVerify = false;
+      _reconnectAttemptCursor = 0;
+    }
     _pollTickCounter += 1;
     const durationMs = Math.round(performance.now() - t0);
-    if (durationMs > 1500) {
+    const slowThresholdMs = transportType === "ble" ? Math.max(2000, watchIds.length * 160) : 1500;
+    if (durationMs > slowThresholdMs) {
       _connLog("warn", "poll_tick_slow", `Slow poll tick (${durationMs} ms)`, {
         tick: _pollTickCounter,
         duration_ms: durationMs,
+        threshold_ms: slowThresholdMs,
         watchCount: watchIds.length,
         transportType,
       }, { duration_ms: durationMs });
@@ -1534,7 +1550,8 @@ async function runPollTick() {
     if (audioAlertsEnabled && Date.now() - lastBeepTs > cooldownMs) {
       const ect = transport.latest["0105"]?.value;
       const bat = transport.latest["ATRV"]?.value ?? transport.batteryVoltage;
-      if ((typeof ect === "number" && ect >= ectWarn) || (typeof bat === "number" && bat > 1 && bat < batLow)) {
+      const batValid = transport.voltageValid !== false && typeof bat === "number" && bat >= 9.0 && bat <= 16.5;
+      if ((typeof ect === "number" && ect >= ectWarn) || (batValid && bat < batLow)) {
         playBeep(typeof ect === "number" && ect >= ectCrit ? 1100 : 780, 0.2);
         lastBeepTs = Date.now();
       }

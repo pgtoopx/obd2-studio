@@ -1442,6 +1442,33 @@ class OBDBridge:
                 if self.mode == "live":
                     # Descubrir PIDs reales soportados por el vehículo y arrancar poller interno
                     self._discover_supported_pids()
+                    if (
+                        not self._last_0100_ok
+                        and self.bus_protocol == "ATSP0"
+                        and re.search(r"BUS INIT|UNABLE TO CONNECT|NO DATA", self._last_0100_raw or "", re.IGNORECASE)
+                    ):
+                        locked_proto = None
+                        for proto in ("ATSP6", "ATSP7", "ATSP8", "ATSP9"):
+                            sp_res = self._raw_cmd(proto, delay=0.12)
+                            if re.search(r"\?|ERROR", sp_res or "", re.IGNORECASE):
+                                continue
+                            probe, _ = self._transact_logged("0100", delay=0.2)
+                            if len(extract_data_bytes(probe, "41", "00")) >= 4:
+                                locked_proto = proto
+                                self.bus_protocol = proto
+                                self.protocol = BUS_PROTOCOLS.get(proto, {}).get("name", proto)
+                                self.app_logger.info(
+                                    "bridge",
+                                    "elm_protocol_fallback_locked",
+                                    f"Protocolo CAN explícito bloqueado tras fallo ATSP0: {proto}",
+                                    data={"protocol": proto, "response": str(probe or "")[:80]},
+                                    session_id=self.active_session_id,
+                                )
+                                self._discover_supported_pids()
+                                break
+                        if not locked_proto:
+                            self._raw_cmd("ATSP0", delay=0.1)
+                            self.bus_protocol = "ATSP0"
                     self._start_poller()
                 self.app_logger.info(
                     "bridge",
@@ -1479,11 +1506,17 @@ class OBDBridge:
     def _discover_supported_pids(self):
         """Consulta 0100, 0120, 0140, 0160, 0180 para detectar todos los sensores del vehículo."""
         discovered_raw_pids = set()
+        self._last_0100_ok = False
+        self._last_0100_raw = ""
         bases = [("0100", 0x00), ("0120", 0x20), ("0140", 0x40), ("0160", 0x60), ("0180", 0x80)]
         for cmd_hex, base_num in bases:
             resp, _ = self._transact_logged(cmd_hex, delay=0.12)
+            if cmd_hex == "0100":
+                self._last_0100_raw = resp or ""
             data = extract_data_bytes(resp, "41", cmd_hex[2:])
             if len(data) >= 4:
+                if cmd_hex == "0100":
+                    self._last_0100_ok = True
                 for p in parse_bitmask_pids(base_num, data):
                     discovered_raw_pids.add(p)
             else:
