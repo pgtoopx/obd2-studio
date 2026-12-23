@@ -3246,6 +3246,18 @@ test("flushStandaloneAppLogsToCloud and syncAllPendingToCloud upload unsynced lo
   assert.equal(requests.length, 0);
 });
 
+test("WiCAN-OBD 0xFEE0 BLE profile writes to 0xFEE1 (data channel), not 0xFEE3 (ble_config)", () => {
+  const obdCore = loadOBDCore();
+  const code = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "transports.js"), "utf8");
+  const sandbox = { window: null, OBDCore: obdCore, console, Date, Math, JSON, Array, Object, String, Number, Boolean, Map, Set, RegExp, Error, Promise, setTimeout, clearTimeout, setInterval, clearInterval };
+  sandbox.window = sandbox;
+  vm.runInNewContext(code, sandbox);
+  const wican = sandbox.OBDTransports.BLE_PROFILES.find((p) => p.service === "0000fee0-0000-1000-8000-00805f9b34fb");
+  assert.ok(wican, "0xFEE0 profile must exist");
+  assert.equal(wican.notify, "0000fee1-0000-1000-8000-00805f9b34fb");
+  assert.equal(wican.write, "0000fee1-0000-1000-8000-00805f9b34fb");
+});
+
 
 
 

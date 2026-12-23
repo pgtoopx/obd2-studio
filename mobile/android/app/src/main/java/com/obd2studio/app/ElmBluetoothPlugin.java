@@ -86,7 +86,8 @@ public class ElmBluetoothPlugin extends Plugin {
 
     private static final String[][] DEFAULT_BLE_PROFILES = new String[][]{
             {"0000fff0-0000-1000-8000-00805f9b34fb", "0000fff1-0000-1000-8000-00805f9b34fb", "0000fff2-0000-1000-8000-00805f9b34fb"},
-            {"0000fee0-0000-1000-8000-00805f9b34fb", "0000fee1-0000-1000-8000-00805f9b34fb", "0000fee3-0000-1000-8000-00805f9b34fb"},
+            // MeatPi WiCAN-OBD: 0xFEE1 is both notify (TX) and write (RX, AUTO_RSP); 0xFEE3 is ble_config (RSP_BY_APP, hangs writes)
+            {"0000fee0-0000-1000-8000-00805f9b34fb", "0000fee1-0000-1000-8000-00805f9b34fb", "0000fee1-0000-1000-8000-00805f9b34fb"},
             {"0000ffe0-0000-1000-8000-00805f9b34fb", "0000ffe1-0000-1000-8000-00805f9b34fb", "0000ffe1-0000-1000-8000-00805f9b34fb"},
             {"e7810a71-73ae-499d-8c15-faa9aef0c3f2", "bef8d6c9-9c21-4c9e-b632-bd58c100999f", "bef8d6c9-9c21-4c9e-b632-bd58c100999f"},
             {"6e400001-b5a3-f393-e0a9-e50e24dcca9e", "6e400003-b5a3-f393-e0a9-e50e24dcca9e", "6e400002-b5a3-f393-e0a9-e50e24dcca9e"},
@@ -823,6 +824,17 @@ public class ElmBluetoothPlugin extends Plugin {
             if (n == null) n = findNotifyChar(chars);
 
             BluetoothGattCharacteristic w = findCharByUuid(chars, prof.write);
+            if ("0000fee0-0000-1000-8000-00805f9b34fb".equals(prof.service)
+                    && "0000fee3-0000-1000-8000-00805f9b34fb".equals(prof.write)
+                    && n != null) {
+                w = n;
+                JSObject remapData = new JSObject();
+                remapData.put("serviceUuid", prof.service);
+                remapData.put("oldWriteUuid", prof.write);
+                remapData.put("newWriteUuid", n.getUuid() != null ? n.getUuid().toString() : "");
+                NativeTraceLogger.warn("ble", "gatt_wican_fee3_remapped",
+                        "Remapeando writeUuid WiCAN-OBD de 0xFEE3 (ble_config) a 0xFEE1 (canal ELM327)", remapData);
+            }
             if (w == null) w = findWriteChar(chars);
 
             if (n != null && w != null) {
