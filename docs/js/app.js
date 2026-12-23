@@ -778,15 +778,32 @@ async function initApp() {
       try { OBDStorage.saveRecording(recRef); } catch {}
     }
   };
+  const chkAutoSync = document.getElementById("chkAutoCloudSync");
+  if (chkAutoSync && typeof AppSettings !== "undefined") {
+    chkAutoSync.checked = AppSettings.get("autoCloudSync") !== false;
+  }
+
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       flushActive();
-    } else if (typeof lastConnectContext !== "undefined" && lastConnectContext && (!activeTransport || activeTransport.mode === "disconnected") && typeof attemptAutoReconnect === "function") {
-      attemptAutoReconnect();
+    } else {
+      if (typeof lastConnectContext !== "undefined" && lastConnectContext && (!activeTransport || activeTransport.mode === "disconnected") && typeof attemptAutoReconnect === "function") {
+        attemptAutoReconnect();
+      }
+      if (typeof scheduleAutoCloudSync === "function") scheduleAutoCloudSync("resume", 1500);
     }
     syncScreenWakeLock();
   });
   window.addEventListener("pagehide", flushActive);
+  window.addEventListener("online", () => {
+    if (typeof scheduleAutoCloudSync === "function") scheduleAutoCloudSync("online", 1500);
+  });
+  if (typeof startAutoCloudSyncLoop === "function") {
+    startAutoCloudSyncLoop();
+  }
+  if (typeof scheduleAutoCloudSync === "function") {
+    scheduleAutoCloudSync("startup", 3500);
+  }
 }
 
 window.addEventListener("DOMContentLoaded", initApp);

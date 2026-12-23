@@ -859,6 +859,13 @@
                 <button id="btnUploadLocalBusSql" type="button" onclick="uploadLocalBusToSql()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 disabled:opacity-45 disabled:cursor-not-allowed">
                   ☁️ Subir Bus Local
                 </button>
+                <button id="btnSyncAllCloud" type="button" onclick="syncAllPendingToCloud('manual')" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30">
+                  ☁️ Sincronizar todo
+                </button>
+                <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-900 text-slate-200 border border-slate-700 cursor-pointer select-none">
+                  <input id="chkAutoCloudSync" type="checkbox" checked onchange="toggleAutoCloudSync(this.checked)" class="rounded border-slate-600 bg-slate-950 text-emerald-500 focus:ring-emerald-500/40" />
+                  <span>Auto-sync</span>
+                </label>
                 <button id="btnSyncProfilesCloud" type="button" onclick="syncProfilesFromCloud()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30">
                   🔄 Sync Perfiles
                 </button>

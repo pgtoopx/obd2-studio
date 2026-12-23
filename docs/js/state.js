@@ -152,6 +152,8 @@ const DEFAULT_APP_SETTINGS = {
   demoPollIntervalMs: 500,
   autoDetectOnConnect: true,
   autoRecordOnConnect: false,
+  autoCloudSync: true,
+  autoCloudSyncIntervalSec: 60,
   cloudMode: "auto",
   cloudUrl: DEFAULT_CLOUD_URL,
   bridgeUrl: DEFAULT_BRIDGE_URL,

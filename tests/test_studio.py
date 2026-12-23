@@ -3517,6 +3517,42 @@ class TestSessionExecutionLogging(unittest.TestCase):
                 self.assertEqual(len(smp_after["samples"]), 1)
                 self.assertEqual(smp_after["samples"][0]["signal_key"], "0105")
 
+                # Standalone POST /api/app-logs and GET /api/app-logs?source=sqlite&standalone=1
+                st, sa_bad = _http_json(
+                    f"{base}/api/app-logs",
+                    method="POST",
+                    payload={"logs": "bad"},
+                )
+                self.assertEqual(st, 400)
+                self.assertFalse(sa_bad["ok"])
+
+                st, sa_ok = _http_json(
+                    f"{base}/api/app-logs",
+                    method="POST",
+                    payload={
+                        "logs": [
+                            {
+                                "level": "error",
+                                "layer": "android",
+                                "scope": "ble",
+                                "event": "ble_write_ack_timeout",
+                                "message": "Timeout ACK",
+                                "data": {"writeProps": "WRITE|WRITE_NO_RESPONSE"},
+                            }
+                        ]
+                    },
+                )
+                self.assertEqual(st, 200)
+                self.assertIsNone(sa_ok["session_id"])
+                self.assertEqual(sa_ok["imported"], 1)
+
+                st, sa_get = _http_json(f"{base}/api/app-logs?source=sqlite&standalone=1&scope=ble")
+                self.assertEqual(st, 200)
+                self.assertEqual(sa_get["source"], "sqlite")
+                self.assertEqual(len(sa_get["logs"]), 1)
+                self.assertEqual(sa_get["logs"][0]["event"], "ble_write_ack_timeout")
+                self.assertEqual(sa_get["logs"][0]["data"]["writeProps"], "WRITE|WRITE_NO_RESPONSE")
+
                 # Unexpected 500 error in handler is logged to app_logger
                 with mock.patch.object(test_db, "list_sessions", side_effect=RuntimeError("boom")):
                     st, err500 = _http_json(f"{base}/api/sessions")

@@ -916,6 +916,13 @@ async function connectMode(mode, savedConn = null) {
   }, { logStart: true });
   const failConn = (msg, type = "error") => {
     span?.fail(msg, { mode });
+    if (typeof drainNativeLogsToAppLogger === "function") {
+      Promise.resolve(drainNativeLogsToAppLogger("connect_error")).catch(() => {}).finally(() => {
+        if (typeof scheduleAutoCloudSync === "function") scheduleAutoCloudSync("connect_error", 1500);
+      });
+    } else if (typeof scheduleAutoCloudSync === "function") {
+      scheduleAutoCloudSync("connect_error", 1500);
+    }
     return showConnAlert(msg, type);
   };
 
@@ -1451,6 +1458,13 @@ async function attemptAutoReconnect(maxAttempts = AUTO_RECONNECT_DELAYS.length) 
       captureCsvGap(totalGapMs, "reconnect_exhausted", { attempts: totalAttempts });
     }
     _connLog("error", "reconnect_exhausted", `Auto-reconnect failed after ${totalAttempts} attempts`, { driver: ctx.driver, maxAttempts: totalAttempts, gapMs: totalGapMs });
+    if (typeof drainNativeLogsToAppLogger === "function") {
+      Promise.resolve(drainNativeLogsToAppLogger("reconnect_exhausted")).catch(() => {}).finally(() => {
+        if (typeof scheduleAutoCloudSync === "function") scheduleAutoCloudSync("reconnect_exhausted", 1500);
+      });
+    } else if (typeof scheduleAutoCloudSync === "function") {
+      scheduleAutoCloudSync("reconnect_exhausted", 1500);
+    }
     return false;
   } finally {
     isReconnecting = false;

@@ -842,6 +842,9 @@ async function _finalizeRecordingStream(rec, phase = "stop") {
   } catch (err) {
     _sessLog("error", "storage_save_error", err?.message || String(err), { recordingId: rec.id, phase, error: err });
   }
+  if (typeof scheduleAutoCloudSync === "function") {
+    scheduleAutoCloudSync("recording_stopped", 1500);
+  }
   return rec.rows?.length || 0;
 }
 
@@ -1198,6 +1201,18 @@ async function refreshStoredRecordingsList() {
         : `<span class="chip-meta font-mono bg-slate-800 text-slate-300 border border-slate-700">OBD+RAW</span>`);
     const maxCool = rows.reduce((m, r) => (typeof r["0105"] === "number" && r["0105"] > m ? r["0105"] : m), -99);
     const maxRpm = rows.reduce((m, r) => (typeof r["010C"] === "number" && r["010C"] > m ? r["010C"] : m), 0);
+    const cloudBadge = (() => {
+      const syncedRaw = Number(rec.cloudSyncedRawCount || 0);
+      const syncedRows = Number(rec.cloudSyncedRowCount || 0);
+      const syncedLogs = Number(rec.cloudSyncedAppLogCount || 0);
+      if (rec.cloudSessionId && rawCount <= syncedRaw && rows.length <= syncedRows && appLogCount <= syncedLogs) {
+        return `<span class="chip-meta font-mono bg-purple-500/15 text-purple-200 border border-purple-500/35" title="Sincronizada en SQLite">☁️ #${escapeHtml(String(rec.cloudSessionId))}</span>`;
+      }
+      if (!isCurrent && (rawCount > 0 || rows.length > 0 || appLogCount > 0)) {
+        return `<span class="chip-meta font-mono bg-amber-500/10 text-amber-200 border border-amber-500/30" title="Pendiente de subir a la nube">⏳ Pendiente</span>`;
+      }
+      return "";
+    })();
     return `
       <div class="row-compact${isCurrent ? " is-active" : ""} text-xs min-w-0">
         <div class="min-w-0 flex-1 basis-[220px]">
@@ -1206,6 +1221,7 @@ async function refreshStoredRecordingsList() {
             <span class="text-[11px] text-slate-400 font-mono">${escapeHtml(dt)}</span>
             ${originBadge}
             ${modeBadge}
+            ${cloudBadge}
             ${isCurrent ? `<span class="chip-meta font-bold bg-red-500/20 text-red-300 border border-red-500/40">GRABANDO</span>` : ""}
             <span class="chip-meta font-mono bg-slate-800 text-sky-300">${escapeHtml((rec.transport || "obd").toUpperCase())}</span>
           </div>
@@ -1375,12 +1391,119 @@ async function _uploadSamplesBatched(sessionId, rows) {
   return { uploaded, unsupported: false };
 }
 
-async function uploadStoredRecordingToCloud(id, btnEl = null) {
-  if (_activeCloudUploads.has(id)) return;
+const SYNCED_APP_LOG_IDS_KEY = "obd2_synced_app_log_ids";
+const MAX_SYNCED_APP_LOG_IDS = 2000;
+let _autoCloudSyncRunning = false;
+let _autoCloudSyncTimer = null;
+let _autoCloudSyncDebounceTimer = null;
+
+function _loadSyncedAppLogIds() {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(SYNCED_APP_LOG_IDS_KEY) : null;
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr.slice(-MAX_SYNCED_APP_LOG_IDS) : []);
+  } catch (_) {
+    return new Set();
+  }
+}
+
+function _saveSyncedAppLogIds(idSet) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const arr = Array.from(idSet).slice(-MAX_SYNCED_APP_LOG_IDS);
+    localStorage.setItem(SYNCED_APP_LOG_IDS_KEY, JSON.stringify(arr));
+  } catch (_) {}
+}
+
+function _recordingNeedsCloudSync(rec) {
+  if (!rec) return false;
+  const rawCount = rec.rawChunkedCount || rec.rawRows?.length || 0;
+  const rowCount = rec.rows?.length || 0;
+  const appLogCount = rec.appLogs?.length || 0;
+  if (!rawCount && !rowCount && !appLogCount) return false;
+  if (!rec.cloudSessionId) return rawCount > 0 || appLogCount > (rec.cloudSyncedAppLogCount || 0);
+  return rawCount > (rec.cloudSyncedRawCount || 0)
+    || rowCount > (rec.cloudSyncedRowCount || 0)
+    || appLogCount > (rec.cloudSyncedAppLogCount || 0);
+}
+
+async function flushStandaloneAppLogsToCloud(reason = "auto") {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return { uploaded: 0, skippedOffline: true };
+  }
+  if (typeof drainNativeLogsToAppLogger === "function") {
+    try { await drainNativeLogsToAppLogger(reason); } catch (_) {}
+  }
+  const allLogs = (typeof OBDAppLogger !== "undefined" && typeof OBDAppLogger?.list === "function")
+    ? OBDAppLogger.list()
+    : [];
+  if (!allLogs.length) return { uploaded: 0, unsupported: false };
+
+  const syncedIds = _loadSyncedAppLogIds();
+  const pending = allLogs.filter((entry) => entry && (!entry.id || !syncedIds.has(String(entry.id))));
+  if (!pending.length) return { uploaded: 0, unsupported: false };
+
+  const BATCH_SIZE = 500;
+  let uploaded = 0;
+  let unsupported = false;
+  for (let i = 0; i < pending.length; i += BATCH_SIZE) {
+    const batch = pending.slice(i, i + BATCH_SIZE);
+    try {
+      const resp = await apiFetchJson("/api/app-logs", {
+        method: "POST",
+        body: JSON.stringify({ logs: batch }),
+      });
+      if (!resp.ok || resp.data?.ok === false) {
+        if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
+          unsupported = true;
+        }
+        break;
+      }
+      for (const entry of batch) {
+        if (entry?.id) syncedIds.add(String(entry.id));
+      }
+      uploaded += batch.length;
+    } catch (_) {
+      break;
+    }
+  }
+  if (uploaded > 0) {
+    _saveSyncedAppLogIds(syncedIds);
+    if (typeof OBDCore !== "undefined" && OBDCore.ProfileStore) {
+      OBDCore.ProfileStore.backendAvailable = true;
+    }
+    if (typeof updateBackendBadge === "function") updateBackendBadge();
+  }
+  return { uploaded, unsupported };
+}
+
+async function uploadStoredRecordingToCloud(id, btnEl = null, opts = {}) {
+  const quiet = Boolean(opts.quiet);
+  if (_activeCloudUploads.has(id)) return { ok: false, skipped: true };
   const rec = await OBDStorage.getRecording(id);
+  if (!rec) return { ok: false, skipped: true };
   const rawRows = await _getFullRawRowsForRecording(rec);
+  const recRows = Array.isArray(rec.rows) ? rec.rows : [];
+  const appLogs = Array.isArray(rec.appLogs) ? rec.appLogs : [];
   if (!rawRows.length) {
-    return showConnAlert("Esta grabación no tiene tramas raw para subir a la nube.", "info");
+    if (appLogs.length > (rec.cloudSyncedAppLogCount || 0)) {
+      try {
+        const resp = await apiFetchJson("/api/app-logs", {
+          method: "POST",
+          body: JSON.stringify({ logs: appLogs.slice(rec.cloudSyncedAppLogCount || 0) }),
+        });
+        if (resp.ok && resp.data?.ok !== false) {
+          rec.cloudSyncedAppLogCount = appLogs.length;
+          rec.cloudSyncedAt = new Date().toISOString();
+          rec.cloudSyncError = null;
+          await OBDStorage.saveRecording(rec);
+          if (!quiet) showConnAlert(`App Logs subidos a la nube (${resp.data?.imported || appLogs.length}).`, "success");
+          return { ok: true, appLogsUploaded: resp.data?.imported || appLogs.length };
+        }
+      } catch (_) {}
+    }
+    if (!quiet) showConnAlert("Esta grabación no tiene tramas raw para subir a la nube.", "info");
+    return { ok: false, skipped: true };
   }
   const stamp = (rec.startedAt || id).replace(/[:.]/g, "-").slice(0, 19);
   const prevLabel = btnEl ? btnEl.innerText : null;
@@ -1390,48 +1513,199 @@ async function uploadStoredRecordingToCloud(id, btnEl = null) {
     btnEl.innerText = "⏳ Subiendo...";
   }
   try {
-    const content = rawRows.map((r) => JSON.stringify(r)).join("\n");
-    const metadata = {
-      recording_id: rec.id || id,
-      origin: rec.origin || "manual",
-      capture_mode: rec.captureMode || "obd_poll",
-      transport: rec.transport || "",
-      started_at: rec.startedAt || null,
-      ended_at: rec.endedAt || null,
-      protocol: rec.transport ? String(rec.transport).toUpperCase() : "JSONL",
-    };
-    const res = await uploadJsonlInChunks({
-      content,
-      filename: `grabacion_${stamp}.jsonl`,
-      vehicle_slug: rec.vehicleSlug || OBDCore.ProfileStore.getActiveVehicleSlug(),
-      vin: rec.vin && rec.vin !== "--" ? rec.vin : (vehicleInfo?.vin || null),
-      metadata,
-      onProgress: ({ chunk, totalChunks }) => {
-        if (btnEl && totalChunks > 1) {
-          btnEl.innerText = `⏳ Subiendo ${chunk}/${totalChunks}...`;
+    const useIncremental = Boolean(opts.auto && rec.cloudSessionId);
+    let sessionId = useIncremental ? rec.cloudSessionId : null;
+    let importedCount = 0;
+    const prevRawCount = useIncremental ? Number(rec.cloudSyncedRawCount || 0) : 0;
+    const prevRowCount = useIncremental ? Number(rec.cloudSyncedRowCount || 0) : 0;
+    const prevLogCount = useIncremental ? Number(rec.cloudSyncedAppLogCount || 0) : 0;
+
+    if (!sessionId || rawRows.length > prevRawCount) {
+      const targetRawRows = sessionId ? rawRows.slice(prevRawCount) : rawRows;
+      if (targetRawRows.length > 0) {
+        if (!sessionId) {
+          const content = targetRawRows.map((r) => JSON.stringify(r)).join("\n");
+          const metadata = {
+            recording_id: rec.id || id,
+            origin: rec.origin || "manual",
+            capture_mode: rec.captureMode || "obd_poll",
+            transport: rec.transport || "",
+            started_at: rec.startedAt || null,
+            ended_at: rec.endedAt || null,
+            protocol: rec.transport ? String(rec.transport).toUpperCase() : "JSONL",
+          };
+          const res = await uploadJsonlInChunks({
+            content,
+            filename: `grabacion_${stamp}.jsonl`,
+            vehicle_slug: rec.vehicleSlug || OBDCore.ProfileStore.getActiveVehicleSlug(),
+            vin: rec.vin && rec.vin !== "--" ? rec.vin : (vehicleInfo?.vin || null),
+            metadata,
+            onProgress: ({ chunk, totalChunks }) => {
+              if (btnEl && totalChunks > 1) {
+                btnEl.innerText = `⏳ Subiendo ${chunk}/${totalChunks}...`;
+              }
+            },
+          });
+          sessionId = res.session_id;
+          importedCount = res.imported_count;
+        } else {
+          const content = targetRawRows.map((r) => JSON.stringify(r)).join("\n");
+          const res = await apiFetchJson("/api/sessions/import-jsonl", {
+            method: "POST",
+            body: JSON.stringify({ content, session_id: sessionId, finalize: true }),
+          });
+          if (!res.ok || !res.data?.ok) {
+            throw new Error(res.data?.error || `Error actualizando Sesión #${sessionId} (HTTP ${res.status}).`);
+          }
+          importedCount = res.data.imported_count || targetRawRows.length;
         }
-      },
-    });
-    const recRows = Array.isArray(rec.rows) ? rec.rows : [];
-    const sampleUploadRes = await _uploadSamplesBatched(res.session_id, recRows);
-    const appLogs = Array.isArray(rec.appLogs) ? rec.appLogs : [];
-    const logUploadRes = await _uploadAppLogsBatched(res.session_id, appLogs);
-    OBDCore.ProfileStore.backendAvailable = true;
-    updateBackendBadge();
-    await refreshSqliteSessions();
-    const parts = [`${res.imported_count} tramas`];
-    if (sampleUploadRes.uploaded > 0) parts.push(`${sampleUploadRes.uploaded} muestras`);
-    if (logUploadRes.uploaded > 0) parts.push(`${logUploadRes.uploaded} app logs`);
-    showConnAlert(`Grabación subida a la nube como Sesión #${res.session_id} (${parts.join(", ")}).`, "success");
+      }
+    }
+
+    let sampleUploadRes = { uploaded: 0 };
+    if (sessionId && recRows.length > prevRowCount) {
+      const targetRows = prevRowCount > 0 ? recRows.slice(prevRowCount) : recRows;
+      sampleUploadRes = await _uploadSamplesBatched(sessionId, targetRows);
+    }
+    let logUploadRes = { uploaded: 0 };
+    if (sessionId && appLogs.length > prevLogCount) {
+      const targetLogs = prevLogCount > 0 ? appLogs.slice(prevLogCount) : appLogs;
+      logUploadRes = await _uploadAppLogsBatched(sessionId, targetLogs);
+    }
+
+    rec.cloudSessionId = sessionId;
+    rec.cloudSyncedAt = new Date().toISOString();
+    rec.cloudSyncedRawCount = rawRows.length;
+    rec.cloudSyncedRowCount = prevRowCount + (sampleUploadRes.uploaded > 0 ? recRows.length - prevRowCount : 0);
+    rec.cloudSyncedAppLogCount = prevLogCount + logUploadRes.uploaded;
+    rec.cloudSyncError = null;
+    await OBDStorage.saveRecording(rec);
+
+    if (typeof OBDCore !== "undefined" && OBDCore.ProfileStore) {
+      OBDCore.ProfileStore.backendAvailable = true;
+    }
+    if (typeof updateBackendBadge === "function") updateBackendBadge();
+    if (!quiet) {
+      await refreshSqliteSessions();
+      await refreshStoredRecordingsList();
+      const parts = [`${importedCount} tramas`];
+      if (sampleUploadRes.uploaded > 0) parts.push(`${sampleUploadRes.uploaded} muestras`);
+      if (logUploadRes.uploaded > 0) parts.push(`${logUploadRes.uploaded} app logs`);
+      showConnAlert(`Grabación subida a la nube como Sesión #${sessionId} (${parts.join(", ")}).`, "success");
+    }
+    return { ok: true, sessionId, importedCount, samplesUploaded: sampleUploadRes.uploaded, appLogsUploaded: logUploadRes.uploaded };
   } catch (e) {
-    _sessLog("error", "upload_recording_error", e?.message || String(e), { recordingId: id, error: e });
-    showConnAlert(`Error subiendo a la nube: ${e.message}`, "error");
+    rec.cloudSyncError = e?.message || String(e);
+    try { await OBDStorage.saveRecording(rec); } catch (_) {}
+    _sessLog("error", "upload_recording_error", rec.cloudSyncError, { recordingId: id, error: e, auto: Boolean(opts.auto) });
+    if (!quiet) showConnAlert(`Error subiendo a la nube: ${rec.cloudSyncError}`, "error");
+    return { ok: false, error: rec.cloudSyncError };
   } finally {
     _activeCloudUploads.delete(id);
     if (btnEl) {
       btnEl.disabled = false;
       btnEl.innerText = prevLabel;
     }
+  }
+}
+
+async function syncAllPendingToCloud(reason = "auto") {
+  const isManual = reason === "manual";
+  if (!isManual && typeof AppSettings !== "undefined" && AppSettings.get("autoCloudSync") === false) {
+    return { ok: false, skipped: "disabled" };
+  }
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    if (isManual) showConnAlert("Sin conexión a internet para sincronizar.", "info");
+    return { ok: false, skipped: "offline" };
+  }
+  if (_autoCloudSyncRunning) return { ok: false, skipped: "running" };
+  _autoCloudSyncRunning = true;
+  const btn = isManual ? document.getElementById("btnSyncAllCloud") : null;
+  const prevText = btn ? btn.innerText : null;
+  if (btn) {
+    btn.disabled = true;
+    btn.innerText = "⏳ Sincronizando...";
+  }
+  try {
+    const logRes = await flushStandaloneAppLogsToCloud(reason);
+    const recordings = (typeof OBDStorage !== "undefined" && typeof OBDStorage.listRecordings === "function")
+      ? await OBDStorage.listRecordings()
+      : [];
+    const activeIds = new Set(
+      [typeof activeRecording !== "undefined" ? activeRecording?.id : null,
+        typeof autoRecording !== "undefined" ? autoRecording?.id : null]
+        .filter(Boolean)
+    );
+    let syncedRecordings = 0;
+    let failedRecordings = 0;
+    for (const rec of recordings) {
+      if (!rec || activeIds.has(rec.id)) continue;
+      if (!_recordingNeedsCloudSync(rec)) continue;
+      const up = await uploadStoredRecordingToCloud(rec.id, null, { quiet: true, auto: !isManual });
+      if (up?.ok) syncedRecordings += 1;
+      else if (!up?.skipped) failedRecordings += 1;
+    }
+    if (syncedRecordings > 0 || logRes.uploaded > 0 || isManual) {
+      if (typeof refreshStoredRecordingsList === "function") await refreshStoredRecordingsList();
+      if (typeof refreshSqliteSessions === "function") await refreshSqliteSessions();
+    }
+    if (isManual) {
+      if (!syncedRecordings && !logRes.uploaded && !failedRecordings) {
+        showConnAlert("Todo ya está sincronizado con la nube.", "success");
+      } else {
+        const parts = [];
+        if (syncedRecordings > 0) parts.push(`${syncedRecordings} grabación(es)`);
+        if (logRes.uploaded > 0) parts.push(`${logRes.uploaded} app log(s)`);
+        if (failedRecordings > 0) parts.push(`${failedRecordings} con error`);
+        showConnAlert(`Sincronización completa: ${parts.join(", ")}.`, failedRecordings ? "warn" : "success");
+      }
+    }
+    return { ok: failedRecordings === 0, syncedRecordings, failedRecordings, appLogsUploaded: logRes.uploaded || 0 };
+  } finally {
+    _autoCloudSyncRunning = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.innerText = prevText;
+    }
+  }
+}
+
+function scheduleAutoCloudSync(reason = "event", delayMs = 2000) {
+  if (typeof AppSettings !== "undefined" && AppSettings.get("autoCloudSync") === false) return;
+  if (_autoCloudSyncDebounceTimer) clearTimeout(_autoCloudSyncDebounceTimer);
+  _autoCloudSyncDebounceTimer = setTimeout(() => {
+    _autoCloudSyncDebounceTimer = null;
+    syncAllPendingToCloud(reason).catch(() => {});
+  }, Math.max(250, Number(delayMs) || 2000));
+}
+
+function startAutoCloudSyncLoop() {
+  if (_autoCloudSyncTimer) clearInterval(_autoCloudSyncTimer);
+  const intervalSec = (typeof AppSettings !== "undefined")
+    ? Math.max(15, Number(AppSettings.get("autoCloudSyncIntervalSec")) || 60)
+    : 60;
+  _autoCloudSyncTimer = setInterval(() => {
+    if (typeof AppSettings !== "undefined" && AppSettings.get("autoCloudSync") === false) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    syncAllPendingToCloud("periodic").catch(() => {});
+  }, intervalSec * 1000);
+}
+
+function toggleAutoCloudSync(enabled) {
+  const next = Boolean(enabled);
+  if (typeof AppSettings !== "undefined") {
+    AppSettings.set("autoCloudSync", next);
+  }
+  if (next) {
+    startAutoCloudSyncLoop();
+    scheduleAutoCloudSync("toggle_on", 500);
+    showConnAlert("Auto-sincronización con la nube activada.", "success");
+  } else {
+    if (_autoCloudSyncTimer) {
+      clearInterval(_autoCloudSyncTimer);
+      _autoCloudSyncTimer = null;
+    }
+    showConnAlert("Auto-sincronización con la nube desactivada.", "info");
   }
 }
 

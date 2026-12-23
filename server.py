@@ -577,6 +577,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": str(exc)}, 400)
             level = qs.get("level", [None])[0]
             scope = qs.get("scope", [None])[0]
+            source = str(qs.get("source", [""])[0] or "").strip().lower()
+            if source == "sqlite":
+                standalone_only = qs.get("standalone", ["0"])[0] in ("1", "true", "True")
+                logs = self._db.list_app_logs(limit=limit, level=level, scope=scope, standalone_only=standalone_only)
+                return self._send_json({"ok": True, "source": "sqlite", "logs": logs})
             logs = self._app_logger.list_logs(limit=limit, level=level, scope=scope)
             return self._send_json({"ok": True, "logs": logs})
 
@@ -937,6 +942,13 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 self._app_logger.error("http", "import_jsonl_exception", str(e))
                 return self._send_json({"ok": False, "error": str(e)}, 500)
 
+        if path == "/api/app-logs":
+            entries, err_msg = self._parse_app_log_entries(body)
+            if err_msg:
+                return self._send_json({"ok": False, "error": err_msg}, 400)
+            imported = self._db.log_app_events_batch(None, entries)
+            return self._send_json({"ok": True, "session_id": None, "imported": imported})
+
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "sessions" and parts[3] == "app-logs":
             try:
                 sid = int(parts[2])
@@ -944,32 +956,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": "ID de sesión inválido"}, 400)
             if not self._db.get_session(sid):
                 return self._send_json({"ok": False, "error": "Sesión no encontrada"}, 404)
-            entries = None
-            if "logs" in body:
-                if not isinstance(body["logs"], list) or any(not isinstance(item, dict) for item in body["logs"]):
-                    return self._send_json({"ok": False, "error": "'logs' debe ser una lista de objetos"}, 400)
-                entries = body["logs"]
-            elif "content" in body:
-                raw_content = body.get("content")
-                if not isinstance(raw_content, str) or not raw_content.strip():
-                    return self._send_json({"ok": False, "error": "'content' debe ser un string JSONL no vacío"}, 400)
-                entries = []
-                for line in raw_content.splitlines():
-                    ln = line.strip()
-                    if not ln:
-                        continue
-                    try:
-                        parsed_item = json.loads(ln)
-                    except Exception:
-                        return self._send_json({"ok": False, "error": "Línea JSONL inválida en 'content'"}, 400)
-                    if not isinstance(parsed_item, dict):
-                        return self._send_json({"ok": False, "error": "Cada línea JSONL debe ser un objeto JSON"}, 400)
-                    entries.append(parsed_item)
-                if not entries:
-                    return self._send_json({"ok": False, "error": "No se encontraron entradas válidas en 'content'"}, 400)
-            else:
-                return self._send_json({"ok": False, "error": "Se requiere 'logs' o 'content'"}, 400)
-
+            entries, err_msg = self._parse_app_log_entries(body)
+            if err_msg:
+                return self._send_json({"ok": False, "error": err_msg}, 400)
             imported = self._db.log_app_events_batch(sid, entries)
             return self._send_json({"ok": True, "session_id": sid, "imported": imported})
 
@@ -1250,6 +1239,32 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": str(e)}, 400)
 
         return self._send_json({"ok": False, "error": "Endpoint no encontrado"}, 404)
+
+    def _parse_app_log_entries(self, body):
+        if "logs" in body:
+            if not isinstance(body["logs"], list) or any(not isinstance(item, dict) for item in body["logs"]):
+                return None, "'logs' debe ser una lista de objetos"
+            return body["logs"], None
+        if "content" in body:
+            raw_content = body.get("content")
+            if not isinstance(raw_content, str) or not raw_content.strip():
+                return None, "'content' debe ser un string JSONL no vacío"
+            entries = []
+            for line in raw_content.splitlines():
+                ln = line.strip()
+                if not ln:
+                    continue
+                try:
+                    parsed_item = json.loads(ln)
+                except Exception:
+                    return None, "Línea JSONL inválida en 'content'"
+                if not isinstance(parsed_item, dict):
+                    return None, "Cada línea JSONL debe ser un objeto JSON"
+                entries.append(parsed_item)
+            if not entries:
+                return None, "No se encontraron entradas válidas en 'content'"
+            return entries, None
+        return None, "Se requiere 'logs' o 'content'"
 
     def do_PUT(self):
         return self._dispatch_safe(self._handle_put)

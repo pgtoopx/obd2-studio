@@ -3097,6 +3097,155 @@ test("CapacitorBluetoothTransport.connect aborts initELM and returns ok:false wh
   assert.ok(!logs.some((l) => l.event === "capacitor_bt_connected"), "must not log capacitor_bt_connected on dead link");
 });
 
+test("flushStandaloneAppLogsToCloud and syncAllPendingToCloud upload unsynced logs and recordings without duplicates", async () => {
+  const code = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "sessions.js"), "utf8");
+  const store = new Map();
+  const requests = [];
+  let failAppLogs = true;
+
+  const recordings = [
+    {
+      id: "rec_active",
+      origin: "manual",
+      startedAt: "2026-12-23T01:00:00.000Z",
+      rows: [{ Timestamp: "2026-12-23T01:00:01.000Z", "010C": 800 }],
+      rawRows: [{ command: "010C", raw_response: "7E8 04 41 0C 0C 80" }],
+      appLogs: [],
+    },
+    {
+      id: "rec_synced",
+      origin: "manual",
+      startedAt: "2026-12-23T00:10:00.000Z",
+      rows: [{ Timestamp: "2026-12-23T00:10:01.000Z", "010C": 750 }],
+      rawRows: [{ command: "010C", raw_response: "7E8 04 41 0C 0B B8" }],
+      appLogs: [{ id: "a1", level: "info", scope: "bt", event: "ok", message: "ok" }],
+      cloudSessionId: 10,
+      cloudSyncedRawCount: 1,
+      cloudSyncedRowCount: 1,
+      cloudSyncedAppLogCount: 1,
+    },
+    {
+      id: "rec_pending",
+      origin: "manual",
+      captureMode: "obd_poll",
+      transport: "ble",
+      startedAt: "2026-12-23T01:05:00.000Z",
+      endedAt: "2026-12-23T01:06:00.000Z",
+      vin: "TESTVIN123",
+      rows: [{ Timestamp: "2026-12-23T01:05:02.000Z", "010C": 900, _event: "reconnect_ok" }],
+      rawRows: [{ command: "010C", raw_response: "7E8 04 41 0C 0E 10" }],
+      appLogs: [{ id: "p1", level: "warn", scope: "ble", event: "ack_timeout", message: "timeout" }],
+    },
+  ];
+  const recMap = new Map(recordings.map((r) => [r.id, r]));
+
+  const appLogItems = [
+    { id: "js_1", level: "info", layer: "js", scope: "app", event: "init", message: "hi" },
+    { id: "android_2", level: "error", layer: "android", scope: "ble", event: "ble_write_ack_timeout", message: "ack" },
+  ];
+
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Map,
+    Set,
+    RegExp,
+    Error,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    navigator: { onLine: true },
+    document: { getElementById: () => null },
+    localStorage: {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => store.set(k, String(v)),
+    },
+    AppSettings: { get: (k) => (k === "autoCloudSync" ? true : 60), set: () => {} },
+    OBDCore: {
+      ProfileStore: { getActiveVehicleSlug: () => "generic_obd2", backendAvailable: false },
+      SENSOR_CATALOG: [{ id: "010C", unit: "rpm" }],
+    },
+    OBDTransports: {
+      rawBusBuffer: { list: () => [] },
+    },
+    OBDAppLogger: {
+      list: () => appLogItems.slice(),
+      warn: () => {},
+      info: () => {},
+      error: () => {},
+      debug: () => {},
+    },
+    OBDStorage: {
+      listRecordings: async () => Array.from(recMap.values()),
+      getRecording: async (id) => recMap.get(id) || null,
+      getRawChunks: async () => [],
+      saveRecording: async (rec) => { recMap.set(rec.id, rec); },
+    },
+    activeRecording: { id: "rec_active" },
+    autoRecording: null,
+    vehicleInfo: { vin: "TESTVIN123" },
+    drainNativeLogsToAppLogger: async () => 0,
+    updateBackendBadge: () => {},
+    refreshSqliteSessions: async () => {},
+    refreshStoredRecordingsList: async () => {},
+    showConnAlert: () => {},
+    apiFetchJson: async (url, opts = {}) => {
+      const body = opts.body ? JSON.parse(opts.body) : {};
+      requests.push({ url, method: opts.method || "GET", body });
+      if (url === "/api/app-logs") {
+        if (failAppLogs) return { ok: false, status: 503, data: { error: "offline" } };
+        return { ok: true, status: 200, data: { ok: true, imported: body.logs.length } };
+      }
+      if (url === "/api/sessions/import-jsonl") {
+        return { ok: true, status: 201, data: { ok: true, session_id: 77, imported_count: 1, total_imported_count: 1 } };
+      }
+      if (url === "/api/sessions/77/samples") {
+        return { ok: true, status: 200, data: { ok: true, imported: body.samples.length } };
+      }
+      if (url === "/api/sessions/77/app-logs") {
+        return { ok: true, status: 200, data: { ok: true, imported: body.logs.length } };
+      }
+      return { ok: false, status: 404, data: {} };
+    },
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(code, sandbox);
+
+  // First attempt: /api/app-logs fails -> IDs must NOT be marked synced, while rec_pending still uploads completely
+  const r1 = await sandbox.syncAllPendingToCloud("auto");
+  assert.equal(r1.syncedRecordings, 1);
+  assert.equal(r1.appLogsUploaded, 0);
+  assert.equal(recMap.get("rec_pending").cloudSessionId, 77);
+  assert.ok(requests.some((r) => r.url === "/api/sessions/import-jsonl" && r.body.metadata?.recording_id === "rec_pending"));
+  assert.ok(requests.some((r) => r.url === "/api/sessions/77/samples" && r.body.samples.length === 2));
+  assert.ok(requests.some((r) => r.url === "/api/sessions/77/app-logs" && r.body.logs.length === 1));
+  assert.ok(!requests.some((r) => r.url === "/api/sessions/10/samples"), "already-synced recording must not re-upload");
+
+  // Second attempt: /api/app-logs recovers -> pending logs upload, rec_pending is NOT duplicated
+  failAppLogs = false;
+  requests.length = 0;
+  const r2 = await sandbox.syncAllPendingToCloud("periodic");
+  assert.equal(r2.syncedRecordings, 0);
+  assert.equal(r2.appLogsUploaded, 2);
+  assert.ok(!requests.some((r) => r.url === "/api/sessions/import-jsonl"), "already-uploaded rec_pending must not duplicate");
+
+  // Third attempt: nothing new -> zero POST requests
+  requests.length = 0;
+  const r3 = await sandbox.syncAllPendingToCloud("periodic");
+  assert.equal(r3.syncedRecordings, 0);
+  assert.equal(r3.appLogsUploaded, 0);
+  assert.equal(requests.length, 0);
+});
+
 
 
 

@@ -2412,6 +2412,38 @@ class StudioDB:
                     out.append(d)
                 return out
 
+    def list_app_logs(self, limit=500, level=None, scope=None, standalone_only=False):
+        sql = "SELECT * FROM app_logs"
+        clauses = []
+        params = []
+        if standalone_only:
+            clauses.append("session_id IS NULL")
+        if level:
+            clauses.append("level = ?")
+            params.append(normalize_level(level))
+        if scope:
+            clauses.append("scope = ?")
+            params.append(str(scope).strip())
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(int(limit))
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(sql, params).fetchall()
+                out = []
+                for r in reversed(rows):
+                    d = dict(r)
+                    if d.get("data_json"):
+                        try:
+                            d["data"] = json.loads(d["data_json"])
+                        except Exception:
+                            d["data"] = None
+                    else:
+                        d["data"] = None
+                    out.append(d)
+                return out
+
     def list_sessions(self, limit=50):
         with self._lock:
             with self._connect() as conn:
