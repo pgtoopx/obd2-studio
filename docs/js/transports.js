@@ -754,6 +754,29 @@
         if (this.mode === "disconnected") {
           throw new Error(this.lastError || "Adaptador desconectado durante inicialización");
         }
+        if (!this._last0100Ok && this.busProtocol === "ATSP0" && /BUS INIT|UNABLE TO CONNECT|NO DATA/i.test(this._last0100Raw || "")) {
+          let lockedProto = null;
+          for (const proto of ["ATSP6", "ATSP7", "ATSP8", "ATSP9"]) {
+            const spRes = await sendInit(proto, 200);
+            if (/(\?|ERROR)/i.test(spRes || "")) continue;
+            const probe = await sendInit("0100", 600);
+            const bytes = OBDCore.extractDataBytes(probe, "41", "00");
+            if (bytes.length >= 4) {
+              lockedProto = proto;
+              this.busProtocol = proto;
+              this.protocol = OBDCore.BUS_PROTOCOLS?.[proto]?.name || proto;
+              _tlog("info", "transports", "elm_protocol_fallback_locked", `Locked explicit CAN protocol ${proto} after ATSP0 failed`, {
+                protocol: proto,
+                response: String(probe || "").slice(0, 80),
+              });
+              await this.discoverPids();
+              break;
+            }
+          }
+          if (!lockedProto) {
+            this.busProtocol = "ATSP0";
+          }
+        }
         _tlog("info", "transports", "elm_init_complete", "ELM327 initialized", {
           adapterVersion: this.adapterVersion,
           batteryVoltage: this.batteryVoltage,
@@ -777,13 +800,16 @@
     async discoverPids() {
       const found = new Set();
       const ranges = [["0100", 0x00], ["0120", 0x20], ["0140", 0x40], ["0160", 0x60], ["0180", 0x80]];
+      this._last0100Ok = false;
       for (const [cmd, base] of ranges) {
         const raw = await this._sendTracked(cmd, 500);
+        if (cmd === "0100") this._last0100Raw = raw || "";
         if (this.mode === "disconnected") {
           throw new Error(this.lastError || `Adaptador desconectado durante discoverPids (${cmd})`);
         }
         const bytes = OBDCore.extractDataBytes(raw, "41", cmd.slice(2));
         if (bytes.length >= 4) {
+          if (cmd === "0100") this._last0100Ok = true;
           OBDCore.parseBitmaskPids(base, bytes).forEach((p) => found.add(p));
         } else {
           break;

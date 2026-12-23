@@ -3258,6 +3258,54 @@ test("WiCAN-OBD 0xFEE0 BLE profile writes to 0xFEE1 (data channel), not 0xFEE3 (
   assert.equal(wican.write, "0000fee1-0000-1000-8000-00805f9b34fb");
 });
 
+test("initELM falls back from ATSP0 to explicit CAN protocol ATSP6 when adapter returns BUS INIT: ...ERROR", async () => {
+  const obdCore = loadOBDCore();
+  const code = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "transports.js"), "utf8");
+  let currentProto = "6";
+  const sent = [];
+  const mockElmBluetooth = {
+    async connect(opts) {
+      return { ok: true, mode: "ble", address: opts.address, name: "WiC_TEST" };
+    },
+    async sendCommand(opts) {
+      const cmd = String(opts.cmd || "").trim().toUpperCase();
+      sent.push(cmd);
+      if (cmd === "ATZ") { currentProto = "6"; return { ok: true, raw: "ELM327 v1.3a" }; }
+      if (cmd === "ATI") return { ok: true, raw: "OBDLink MX" };
+      if (cmd === "STI") return { ok: true, raw: "?" };
+      if (cmd.startsWith("ATSP")) { currentProto = cmd.slice(4); return { ok: true, raw: "OK" }; }
+      if (cmd === "ATDP") return { ok: true, raw: currentProto === "0" ? "AUTO" : "ISO 15765-4 (CAN 11/500)" };
+      if (cmd === "ATDPN") return { ok: true, raw: currentProto };
+      if (cmd === "ATRV") return { ok: true, raw: "3.1V" };
+      if (cmd === "0100") {
+        if (currentProto !== "6") return { ok: true, raw: "BUS INIT: ...ERROR" };
+        return { ok: true, raw: "7E8 06 41 00 BE 3E B8 11" };
+      }
+      if (cmd === "0120") return { ok: true, raw: "7E8 06 41 20 80 00 00 01" };
+      if (cmd === "0140") return { ok: true, raw: "NO DATA" };
+      return { ok: true, raw: "OK" };
+    },
+    async disconnect() { return { ok: true }; },
+  };
+  const sandbox = {
+    window: null,
+    OBDCore: obdCore,
+    Capacitor: { isNativePlatform: () => true, Plugins: { ElmBluetooth: mockElmBluetooth } },
+    performance: { now: () => Date.now() },
+    console, TextEncoder, TextDecoder, setTimeout, clearTimeout, setInterval, clearInterval,
+    Date, Math, JSON, Array, Object, String, Number, Boolean, Map, Set, RegExp, Error, Promise,
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(code, sandbox);
+
+  const bt = new sandbox.OBDTransports.CapacitorBluetoothTransport();
+  const res = await bt.connect({ address: "7E:1E:1E:28:4A:89", transport: "ble" });
+  assert.equal(res.ok, true);
+  assert.equal(bt.busProtocol, "ATSP6");
+  assert.ok(sent.includes("ATSP6"), "initELM must probe explicit ATSP6 after ATSP0 returns BUS INIT: ...ERROR");
+  assert.ok(bt.supportedIds.includes("010C"), "must discover PIDs after locking ATSP6");
+});
+
 
 
 
