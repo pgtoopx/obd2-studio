@@ -946,17 +946,17 @@ async function connectMode(mode, savedConn = null) {
         if (!targetDev) {
           return failConn("No se encontró ningún adaptador Bluetooth. Enciende el Bluetooth y verifica que el adaptador esté conectado.", "error");
         }
-        const bleDialect = document.getElementById("inpBleDialect")?.value || savedConn?.config?.dialect || "elm";
-        const bleCanBaud = Number(document.getElementById("inpBleCanBaud")?.value || savedConn?.config?.can_baud || 500);
+        const bleDialect = savedConn?.config?.dialect || document.getElementById("inpBleDialect")?.value || "elm";
+        const bleCanBaud = Number(savedConn?.config?.can_baud || document.getElementById("inpBleCanBaud")?.value || 500);
         const btConnectOpts = {
           address: targetDev.address,
           name: targetDev.name,
           transport: targetDev.type === "classic" ? "classic" : targetDev.type === "ble" ? "ble" : "auto",
           dialect: bleDialect,
           canBaud: bleCanBaud,
-          serviceUuid: document.getElementById("inpBleServiceUuid")?.value?.trim() || "",
-          notifyUuid: document.getElementById("inpBleNotifyUuid")?.value?.trim() || "",
-          writeUuid: document.getElementById("inpBleWriteUuid")?.value?.trim() || "",
+          serviceUuid: document.getElementById("inpBleServiceUuid")?.value?.trim() || savedConn?.config?.service_uuid || "",
+          notifyUuid: document.getElementById("inpBleNotifyUuid")?.value?.trim() || savedConn?.config?.notify_uuid || "",
+          writeUuid: document.getElementById("inpBleWriteUuid")?.value?.trim() || savedConn?.config?.write_uuid || "",
         };
         const t = new OBDTransports.CapacitorBluetoothTransport();
         const res = await t.connect(btConnectOpts);

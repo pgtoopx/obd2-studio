@@ -3569,6 +3569,75 @@ test("CapacitorTcpTransport supports passive SLCAN CAN sniffing over Wi-Fi", asy
   assert.ok(stopIdx >= 0 && discIdx > stopIdx, "disconnect must stop active monitor before closing socket");
 });
 
+test("initELM fails fast with SLCAN hint when every AT command returns empty", async () => {
+  const obdCore = loadOBDCore();
+  const trCode = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "transports.js"), "utf8");
+  const mockBt = {
+    async connect(opts) {
+      return { ok: true, mode: "ble", address: opts.address, name: "WiC_588c819e087d" };
+    },
+    async sendCommand() {
+      return { ok: false, raw: "" };
+    },
+    async disconnect() {
+      return { ok: true };
+    },
+  };
+  const sandbox = {
+    window: null,
+    OBDCore: obdCore,
+    Capacitor: { isNativePlatform: () => true, Plugins: { ElmBluetooth: mockBt } },
+    performance: { now: () => Date.now() },
+    console, TextEncoder, TextDecoder, setTimeout, clearTimeout, setInterval, clearInterval,
+    Date, Math, JSON, Array, Object, String, Number, Boolean, Map, Set, RegExp, Error, Promise,
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(trCode, sandbox);
+
+  const bt = new sandbox.OBDTransports.CapacitorBluetoothTransport();
+  const conn = await bt.connect({ address: "7E:1E:1E:28:4A:89", dialect: "elm" });
+  assert.equal(conn.ok, false);
+  assert.equal(bt.mode, "disconnected");
+  assert.equal(bt.busState, "NO_RESPONSE");
+  assert.match(conn.message, /SLCAN/i);
+});
+
+test("ERR_MONITOR_ACTIVE does not disconnect CapacitorBluetoothTransport", async () => {
+  const obdCore = loadOBDCore();
+  const trCode = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "transports.js"), "utf8");
+  const mockBt = {
+    async connect(opts) {
+      return { ok: true, mode: "ble", address: opts.address, name: "WiC_588c819e087d" };
+    },
+    async sendCommand() {
+      const err = new Error("Monitor pasivo CAN activo; detenelo antes de enviar comandos");
+      err.code = "ERR_MONITOR_ACTIVE";
+      throw err;
+    },
+    async disconnect() {
+      return { ok: true };
+    },
+  };
+  const sandbox = {
+    window: null,
+    OBDCore: obdCore,
+    Capacitor: { isNativePlatform: () => true, Plugins: { ElmBluetooth: mockBt } },
+    performance: { now: () => Date.now() },
+    console, TextEncoder, TextDecoder, setTimeout, clearTimeout, setInterval, clearInterval,
+    Date, Math, JSON, Array, Object, String, Number, Boolean, Map, Set, RegExp, Error, Promise,
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(trCode, sandbox);
+
+  const bt = new sandbox.OBDTransports.CapacitorBluetoothTransport();
+  const conn = await bt.connect({ address: "7E:1E:1E:28:4A:89", dialect: "slcan", canBaud: 500 });
+  assert.equal(conn.ok, true);
+  assert.equal(bt.mode, "ble");
+  const res = await bt.sendAT("ATRV");
+  assert.equal(res, "");
+  assert.equal(bt.mode, "ble", "ERR_MONITOR_ACTIVE must keep transport connected");
+});
+
 
 
 

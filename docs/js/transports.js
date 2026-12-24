@@ -730,10 +730,14 @@
 
     async initELM() {
       _tlog("info", "transports", "elm_init_start", "Initializing ELM327 adapter");
+      let anyResponse = false;
       const sendInit = async (cmd, timeoutMs) => {
         const res = await this._sendTracked(cmd, timeoutMs);
         if (this.mode === "disconnected") {
           throw new Error(this.lastError || `Adaptador desconectado durante inicialización (${cmd})`);
+        }
+        if (String(res || "").trim().length > 0) {
+          anyResponse = true;
         }
         return res;
       };
@@ -794,6 +798,19 @@
           if (!lockedProto) {
             this.busProtocol = "ATSP0";
           }
+        }
+        if (this._last0100Ok || String(this._last0100Raw || "").trim().length > 0) {
+          anyResponse = true;
+        }
+        if (!anyResponse) {
+          this.mode = "disconnected";
+          this.busState = "NO_RESPONSE";
+          this.lastError = "El adaptador no respondió ningún comando AT/ELM327. Si es un WiCAN en modo slcan, usa el perfil o tarjeta SLCAN (CAN Puro).";
+          _tlog("error", "transports", "elm_init_no_response", this.lastError, {
+            busProtocol: this.busProtocol,
+            dialect: this.dialect,
+          });
+          throw new Error(this.lastError);
         }
         if (this._last0100Ok) {
           this.busState = "OK_ECU_ONLINE";

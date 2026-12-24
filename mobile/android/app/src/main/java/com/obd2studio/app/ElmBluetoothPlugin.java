@@ -1396,6 +1396,10 @@ public class ElmBluetoothPlugin extends Plugin {
                 call.reject("Adaptador Bluetooth no conectado", "ERR_NOT_CONNECTED");
                 return;
             }
+            if (btMonitorActive) {
+                call.reject("Monitor pasivo CAN activo; detenelo antes de enviar comandos", "ERR_MONITOR_ACTIVE");
+                return;
+            }
             try {
                 JSObject res = "classic".equals(activeMode)
                         ? executeRfcommCommand(cmd, timeoutMs, delayMs)
