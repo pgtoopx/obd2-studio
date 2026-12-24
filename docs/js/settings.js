@@ -129,6 +129,21 @@ function updateSettingsNavSummaries() {
   if (typeof savedConnections !== "undefined" && Array.isArray(savedConnections)) {
     setSum("connections", savedConnections.length === 1 ? "1 guardada" : `${savedConnections.length} guardadas`);
   }
+  if (typeof apkReleaseState !== "undefined" && apkReleaseState) {
+    const badgeEl = document.getElementById("setNavBadge_data_backup");
+    if (apkReleaseState.hasUpdate) {
+      const nextV = apkReleaseState.latestVersion ? `v${apkReleaseState.latestVersion}` : "disponible";
+      setSum("data_backup", `Actualización ${nextV} lista`);
+      if (badgeEl) {
+        badgeEl.textContent = "Nueva";
+        badgeEl.classList.remove("hidden");
+      }
+    } else {
+      const curV = apkReleaseState.installedVersion || (typeof appMetaState !== "undefined" ? appMetaState?.versionName : null) || "1.0.0";
+      setSum("data_backup", `Sesiones, respaldo • v${curV}`);
+      if (badgeEl) badgeEl.classList.add("hidden");
+    }
+  }
 }
 
 function _bindSettingsResizeListener() {
@@ -1183,6 +1198,123 @@ async function deleteConnectionFromSettings(connId) {
 }
 
 // --- 10. SESIONES, DATOS Y RESPALDO ---
+function _formatApkCheckedLabel(ts) {
+  if (!ts) return "";
+  try {
+    return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  } catch (_) {
+    return "";
+  }
+}
+
+function buildApkSettingsCardContent(state = apkReleaseState) {
+  const s = state || {};
+  const status = s.status || "idle";
+  const isChecking = status === "checking";
+  const hasUpdate = Boolean(s.hasUpdate);
+  const installedV = s.installedVersion || appMetaState.versionName || "1.0.0";
+  const installedCode = s.installedCode || appMetaState.versionCode || 1;
+  const installedCommit = s.installedCommit && s.installedCommit !== "local"
+    ? s.installedCommit
+    : (appMetaState.commit && appMetaState.commit !== "local" ? appMetaState.commit : "");
+  const installedMetaParts = [`build ${installedCode}`];
+  if (installedCommit) installedMetaParts.push(installedCommit);
+
+  const latestV = s.latestVersion ? `v${s.latestVersion}` : (isChecking ? "Consultando..." : (s.source === "local" ? `v${installedV}` : "--"));
+  const latestMetaParts = [];
+  if (s.latestCommit && s.latestCommit !== "local") latestMetaParts.push(s.latestCommit);
+  if (Number.isFinite(Number(s.latestSizeBytes)) && Number(s.latestSizeBytes) > 0) {
+    latestMetaParts.push(`${(Number(s.latestSizeBytes) / (1024 * 1024)).toFixed(1)} MB`);
+  }
+  if (!latestMetaParts.length && s.source === "local") {
+    latestMetaParts.push("Solo copia local");
+  } else if (!latestMetaParts.length && status === "error") {
+    latestMetaParts.push("Sin conexión");
+  }
+
+  let cardClasses = "panel-compact rounded-xl border space-y-2.5 transition-colors bg-slate-950/70 border-emerald-500/30";
+  let badgeHtml = `<span class="chip-meta shrink-0 bg-slate-800 text-slate-300 border border-slate-700">Sin comprobar</span>`;
+  if (status === "update_available") {
+    cardClasses = "panel-compact rounded-xl border space-y-2.5 transition-colors bg-emerald-950/30 border-emerald-500/60";
+    badgeHtml = `<span class="chip-meta shrink-0 bg-emerald-500/20 text-emerald-300 border border-emerald-500/45 font-bold">Nueva versión</span>`;
+  } else if (status === "up_to_date") {
+    cardClasses = "panel-compact rounded-xl border space-y-2.5 transition-colors bg-slate-950/70 border-emerald-500/35";
+    badgeHtml = `<span class="chip-meta shrink-0 bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold">Al día</span>`;
+  } else if (isChecking) {
+    cardClasses = "panel-compact rounded-xl border space-y-2.5 transition-colors bg-slate-950/70 border-sky-500/40";
+    badgeHtml = `<span class="chip-meta shrink-0 bg-sky-500/15 text-sky-300 border border-sky-500/35 font-semibold">Verificando...</span>`;
+  } else if (status === "error") {
+    cardClasses = "panel-compact rounded-xl border space-y-2.5 transition-colors bg-amber-950/20 border-amber-500/40";
+    badgeHtml = `<span class="chip-meta shrink-0 bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold">Sin verificar</span>`;
+  }
+
+  const downloadCls = hasUpdate
+    ? "btn-icon-sm min-h-[40px] sm:min-h-[34px] px-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold shadow flex-1 sm:flex-initial"
+    : "btn-icon-sm min-h-[40px] sm:min-h-[34px] px-3 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/35 flex-1 sm:flex-initial";
+  const downloadLabel = hasUpdate
+    ? (s.latestVersion ? `Actualizar a v${escapeHtml(s.latestVersion)}` : "Actualizar APK")
+    : "Descargar APK";
+
+  const checkedTime = _formatApkCheckedLabel(s.checkedAt);
+  let footnoteHtml = "";
+  if (s.error) {
+    footnoteHtml = `<div class="text-[11px] text-amber-300 leading-snug break-words">${escapeHtml(s.error)}</div>`;
+  } else if (checkedTime) {
+    footnoteHtml = `<div class="text-[10px] font-mono text-slate-400">Última verificación: ${escapeHtml(checkedTime)}</div>`;
+  }
+
+  const installedLabel = s.isNative ? "Instalada" : "Versión actual";
+  const latestValClass = hasUpdate
+    ? "font-mono font-bold text-sm text-emerald-300 break-words leading-tight"
+    : "font-mono font-bold text-sm text-white break-words leading-tight";
+
+  return {
+    cardClasses,
+    innerHtml: `
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="font-bold text-white text-xs flex items-center gap-1.5 min-w-0">
+          <span aria-hidden="true">📱</span>
+          <span>App Android (APK)</span>
+        </div>
+        ${badgeHtml}
+      </div>
+
+      <div id="apkSettingsMeta" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div class="min-w-0 rounded-lg bg-slate-900/70 border border-slate-800 px-2.5 py-2">
+          <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">${installedLabel}</div>
+          <div class="font-mono font-bold text-sm text-white break-words leading-tight mt-0.5">v${escapeHtml(installedV)}</div>
+          <div class="text-[11px] font-mono text-slate-400 break-words leading-snug mt-0.5">${escapeHtml(installedMetaParts.join(" • "))}</div>
+        </div>
+        <div class="min-w-0 rounded-lg bg-slate-900/70 border ${hasUpdate ? "border-emerald-500/50" : "border-slate-800"} px-2.5 py-2">
+          <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Última disponible</div>
+          <div class="${latestValClass} mt-0.5">${escapeHtml(latestV)}</div>
+          <div class="text-[11px] font-mono text-slate-400 break-words leading-snug mt-0.5">${escapeHtml(latestMetaParts.join(" • ") || "—")}</div>
+        </div>
+      </div>
+
+      ${footnoteHtml}
+
+      <div class="flex flex-wrap items-center gap-2">
+        <a id="btnDownloadApkSettings" href="${escapeHtml(s.href || "./downloads/obd2-studio-debug.apk")}" download="${escapeHtml(s.filename || "obd2-studio-debug.apk")}" class="${downloadCls}">
+          <span aria-hidden="true">⬇️</span> ${downloadLabel}
+        </a>
+        <button type="button" id="btnCheckApkUpdates" onclick="manualCheckApkUpdates()" ${isChecking ? "disabled" : ""} class="btn-icon-sm min-h-[40px] sm:min-h-[34px] px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex-1 sm:flex-initial disabled:opacity-60 disabled:cursor-wait">
+          <svg class="w-3.5 h-3.5 shrink-0 ${isChecking ? "animate-spin" : ""}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          <span>${isChecking ? "Verificando..." : "Verificar"}</span>
+        </button>
+      </div>`,
+  };
+}
+
+function renderApkSettingsCard() {
+  const card = document.getElementById("apkSettingsCard");
+  if (!card) return;
+  const rendered = buildApkSettingsCardContent(apkReleaseState);
+  card.className = rendered.cardClasses;
+  card.innerHTML = rendered.innerHtml;
+  applyApkLinkToElement(document.getElementById("btnDownloadApkSettings"));
+}
+
 async function renderSettingsDataBackup() {
   const box = document.getElementById("settingsDataBackupBody");
   if (!box) return;
@@ -1213,6 +1345,7 @@ async function renderSettingsDataBackup() {
   if (editSession?.summary_json) {
     try { editSummary = JSON.parse(editSession.summary_json) || {}; } catch (_) {}
   }
+  const apkCard = buildApkSettingsCardContent(apkReleaseState);
 
   box.innerHTML = `
     <div>
@@ -1220,15 +1353,9 @@ async function renderSettingsDataBackup() {
       <p class="text-[11px] text-slate-400">Administre sesiones SQLite, grabaciones IndexedDB, APK Android y respaldos JSON.</p>
     </div>
 
-    <!-- Descarga App Android (APK) -->
-    <div class="panel-compact bg-slate-950/70 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-2.5">
-      <div class="min-w-0 flex-1">
-        <div class="font-bold text-white text-xs">📱 App Android (APK)</div>
-        <div id="apkSettingsMeta" class="text-[10px] font-mono text-slate-400 truncate">${escapeHtml(apkReleaseState.metaLabel)}</div>
-      </div>
-      <a id="btnDownloadApkSettings" href="${escapeHtml(apkReleaseState.href)}" download="${escapeHtml(apkReleaseState.filename)}" class="btn-icon-sm px-2.5 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/35 shrink-0">
-        <span>⬇️</span> Descargar APK
-      </a>
+    <!-- Descarga y actualización App Android (APK) -->
+    <div id="apkSettingsCard" class="${apkCard.cardClasses}">
+      ${apkCard.innerHtml}
     </div>
 
     <!-- Sesiones SQLite -->

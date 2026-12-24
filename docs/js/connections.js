@@ -452,121 +452,196 @@ function applyApkLinkToElement(el) {
   }
 }
 
-async function checkApkUpdatesAndSetLinks() {
-  const isNative = Boolean(
-    window.OBDTransports?.isCapacitorNative?.() ||
-      window.location.protocol === "capacitor:" ||
-      window.location.protocol === "ionic:"
-  );
+let _apkUpdateCheckPromise = null;
 
-  let localMeta = { ...appMetaState };
-  const repo = localMeta.releaseRepo || "pgtoopx/obd2-studio";
-  const tag = localMeta.releaseTag || "latest";
-  const apkFilename = localMeta.apkFilename || "obd2-studio-debug.apk";
-  const defaultGithubUrl = `https://github.com/${repo}/releases/latest/download/${apkFilename}`;
+function compareApkVersions(localMeta, remoteMeta) {
+  if (!localMeta || !remoteMeta) return false;
+  const localCode = Number(localMeta.versionCode || 0);
+  const remoteCode = Number(remoteMeta.versionCode || 0);
+  const localCommit = String(localMeta.commit || "").trim();
+  const remoteCommit = String(remoteMeta.commit || "").trim();
 
-  let apiVersionData = null;
-  let hasStudioBackend = false;
-  let remoteMeta = null;
+  const hasNewerCode = remoteCode > 0 && remoteCode > localCode;
+  const hasNewerCommit =
+    localCode >= 1 &&
+    (!remoteCode || remoteCode >= localCode) &&
+    localCommit &&
+    localCommit !== "local" &&
+    remoteCommit &&
+    remoteCommit !== "local" &&
+    remoteCommit !== localCommit;
+  return Boolean(hasNewerCode || hasNewerCommit);
+}
 
-  const prefix = getApiPrefix();
-  const isSameOriginServer =
-    !isNative &&
-    window.location.protocol !== "file:" &&
-    !window.location.hostname.endsWith("github.io");
+function syncApkUpdateUI() {
+  if (typeof renderApkSettingsCard === "function") {
+    renderApkSettingsCard();
+  }
+  applyApkLinkToElement(document.getElementById("btnDownloadApkSettings"));
+  if (typeof updateSettingsNavSummaries === "function") {
+    updateSettingsNavSummaries();
+  }
+}
 
-  if (isSameOriginServer || isNative || prefix) {
-    try {
-      const resp = await fetchWithTimeout(`${prefix}/api/app-version`, { cache: "no-store" }, 2500);
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data && data.ok) {
-          apiVersionData = data;
-          hasStudioBackend = true;
-          if (!isNative && data.local && typeof data.local === "object") {
-            localMeta = { ...localMeta, ...data.local };
-            appMetaState = { ...appMetaState, ...localMeta };
-          }
-          if (data.remote && typeof data.remote === "object") {
-            remoteMeta = data.remote;
+async function checkApkUpdatesAndSetLinks(options = {}) {
+  if (_apkUpdateCheckPromise) return _apkUpdateCheckPromise;
+  const force = Boolean(options && options.force);
+
+  _apkUpdateCheckPromise = (async () => {
+    const isNative = Boolean(
+      window.OBDTransports?.isCapacitorNative?.() ||
+        window.location.protocol === "capacitor:" ||
+        window.location.protocol === "ionic:"
+    );
+
+    let localMeta = { ...appMetaState };
+    const repo = localMeta.releaseRepo || "pgtoopx/obd2-studio";
+    const tag = localMeta.releaseTag || "latest";
+    const apkFilename = localMeta.apkFilename || "obd2-studio-debug.apk";
+    const defaultGithubUrl = `https://github.com/${repo}/releases/latest/download/${apkFilename}`;
+
+    apkReleaseState = {
+      ...apkReleaseState,
+      status: "checking",
+      isNative,
+      installedVersion: localMeta.versionName || "1.0.0",
+      installedCode: Number(localMeta.versionCode || 0) || null,
+      installedCommit: localMeta.commit || null,
+      error: null,
+    };
+    syncApkUpdateUI();
+
+    let apiVersionData = null;
+    let hasStudioBackend = false;
+    let remoteMeta = null;
+
+    const prefix = getApiPrefix();
+    const isSameOriginServer =
+      !isNative &&
+      window.location.protocol !== "file:" &&
+      !window.location.hostname.endsWith("github.io");
+
+    if (isSameOriginServer || isNative || prefix) {
+      try {
+        const qs = force ? "?refresh=1" : "";
+        const resp = await fetchWithTimeout(`${prefix}/api/app-version${qs}`, { cache: "no-store" }, 3500);
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data && data.ok) {
+            apiVersionData = data;
+            hasStudioBackend = true;
+            if (!isNative && data.local && typeof data.local === "object") {
+              localMeta = { ...localMeta, ...data.local };
+              appMetaState = { ...appMetaState, ...localMeta };
+            }
+            if (data.remote && typeof data.remote === "object") {
+              remoteMeta = data.remote;
+            }
           }
         }
-      }
-    } catch (_) {}
-  }
+      } catch (_) {}
+    }
 
-  if (!remoteMeta || remoteMeta.source !== "github") {
-    try {
-      const ghResp = await fetchWithTimeout(
-        `https://api.github.com/repos/${repo}/releases/tags/${tag}`,
-        {
-          cache: "no-store",
-          headers: { Accept: "application/vnd.github+json" },
-        },
-        3500
-      );
-      if (ghResp.ok) {
-        const ghJson = await ghResp.json();
-        const parsedGh = parseGithubReleasePayload(ghJson, repo, apkFilename);
-        if (parsedGh) remoteMeta = parsedGh;
-      }
-    } catch (_) {}
-  }
+    if (!remoteMeta || remoteMeta.source !== "github") {
+      try {
+        const ghResp = await fetchWithTimeout(
+          `https://api.github.com/repos/${repo}/releases/tags/${tag}`,
+          {
+            cache: "no-store",
+            headers: { Accept: "application/vnd.github+json" },
+          },
+          4500
+        );
+        if (ghResp.ok) {
+          const ghJson = await ghResp.json();
+          const parsedGh = parseGithubReleasePayload(ghJson, repo, apkFilename);
+          if (parsedGh) remoteMeta = parsedGh;
+        }
+      } catch (_) {}
+    }
 
-  const bestMeta = remoteMeta || localMeta;
-  const fallbackSize = apiVersionData?.localApkSizeBytes || null;
-  const metaText = formatApkMetaLabel(bestMeta, fallbackSize);
+    const hasRemoteGithub = Boolean(remoteMeta && remoteMeta.source === "github");
+    const hasUpdate = hasRemoteGithub && compareApkVersions(localMeta, remoteMeta);
+    const bestMeta = remoteMeta || localMeta;
+    const fallbackSize = apiVersionData?.localApkSizeBytes || null;
+    const metaText = formatApkMetaLabel(bestMeta, fallbackSize);
 
-  const apkHref = isSameOriginServer && hasStudioBackend
-    ? (apiVersionData?.downloadUrl || `./downloads/${apkFilename}`)
-    : (remoteMeta?.apkUrl || defaultGithubUrl);
+    const apkHref = isSameOriginServer && hasStudioBackend
+      ? (apiVersionData?.downloadUrl || `./downloads/${apkFilename}`)
+      : (remoteMeta?.apkUrl || defaultGithubUrl);
 
-  const isExternalUrl = /^https?:\/\//i.test(apkHref);
-  apkReleaseState = {
-    href: apkHref,
-    filename: apkFilename,
-    metaLabel: isNative
-      ? `Instalada: v${localMeta.versionName || "1.0.0"} • Última: ${metaText}`
-      : metaText,
-    isExternal: isExternalUrl || isNative,
-  };
+    const isExternalUrl = /^https?:\/\//i.test(apkHref);
+    const status = hasUpdate
+      ? "update_available"
+      : (hasRemoteGithub ? "up_to_date" : "error");
+    const latestSizeRaw = Number(bestMeta?.sizeBytes || fallbackSize || 0);
 
-  applyApkLinkToElement(document.getElementById("btnDownloadApkSettings"));
-  const settingsMetaEl = document.getElementById("apkSettingsMeta");
-  if (settingsMetaEl) settingsMetaEl.innerText = apkReleaseState.metaLabel;
+    apkReleaseState = {
+      href: apkHref,
+      filename: remoteMeta?.apkFilename || apkFilename,
+      metaLabel: isNative
+        ? `Instalada: v${localMeta.versionName || "1.0.0"} • Última: ${metaText}`
+        : metaText,
+      isExternal: isExternalUrl || isNative,
+      status,
+      hasUpdate,
+      isNative,
+      installedVersion: localMeta.versionName || "1.0.0",
+      installedCode: Number(localMeta.versionCode || 0) || null,
+      installedCommit: localMeta.commit || null,
+      latestVersion: hasRemoteGithub ? (remoteMeta.versionName || null) : (remoteMeta?.versionName || null),
+      latestCode: hasRemoteGithub ? (Number(remoteMeta.versionCode || 0) || null) : (Number(remoteMeta?.versionCode || 0) || null),
+      latestCommit: bestMeta?.commit || null,
+      latestSizeBytes: Number.isFinite(latestSizeRaw) && latestSizeRaw > 0 ? latestSizeRaw : null,
+      latestBuiltAt: bestMeta?.builtAt || "",
+      checkedAt: Date.now(),
+      source: hasRemoteGithub ? "github" : (remoteMeta?.source || null),
+      error: hasRemoteGithub ? null : "No se pudo consultar GitHub Releases. Reintente con conexión.",
+    };
 
-  if (isNative && remoteMeta) {
-    const localCode = Number(localMeta.versionCode || 0);
-    const remoteCode = Number(remoteMeta.versionCode || 0);
-    const localCommit = String(localMeta.commit || "").trim();
-    const remoteCommit = String(remoteMeta.commit || "").trim();
-
-    const hasNewerCode = remoteCode > 0 && remoteCode > localCode;
-    const hasNewerCommit =
-      localCode >= 1 &&
-      (!remoteCode || remoteCode >= localCode) &&
-      localCommit &&
-      localCommit !== "local" &&
-      remoteCommit &&
-      remoteCommit !== localCommit;
-
-    if (hasNewerCode || hasNewerCommit) {
+    const bannerEl = document.getElementById("apkUpdateBanner");
+    if (isNative && hasUpdate && remoteMeta) {
       const updateTextEl = document.getElementById("apkUpdateText");
       const updateBtnEl = document.getElementById("btnApkUpdateNow");
-      const bannerEl = document.getElementById("apkUpdateBanner");
+      const remoteCommit = String(remoteMeta.commit || "").trim();
       const sizeStr = Number(remoteMeta.sizeBytes) > 0
         ? ` • ${(Number(remoteMeta.sizeBytes) / (1024 * 1024)).toFixed(1)} MB`
         : "";
       if (updateTextEl) {
-        updateTextEl.innerText = `v${localMeta.versionName || "1.0.0"} → v${remoteMeta.versionName || "?"}${remoteCommit ? ` (${remoteCommit})` : ""}${sizeStr}`;
+        updateTextEl.innerText = `v${localMeta.versionName || "1.0.0"} → v${remoteMeta.versionName || "?"}${remoteCommit && remoteCommit !== "local" ? ` (${remoteCommit})` : ""}${sizeStr}`;
       }
       if (updateBtnEl) {
         updateBtnEl.setAttribute("href", remoteMeta.apkUrl || defaultGithubUrl);
         updateBtnEl.setAttribute("download", remoteMeta.apkFilename || apkFilename);
       }
       bannerEl?.classList.remove("hidden");
+    } else if (hasRemoteGithub && !hasUpdate) {
+      bannerEl?.classList.add("hidden");
+    }
+
+    syncApkUpdateUI();
+    return apkReleaseState;
+  })();
+
+  try {
+    return await _apkUpdateCheckPromise;
+  } finally {
+    _apkUpdateCheckPromise = null;
+  }
+}
+
+async function manualCheckApkUpdates() {
+  const state = await checkApkUpdatesAndSetLinks({ force: true });
+  if (typeof showConnAlert === "function") {
+    if (state.hasUpdate) {
+      showConnAlert(`Nueva versión disponible: v${state.latestVersion || "?"}`, "success");
+    } else if (state.status === "up_to_date") {
+      showConnAlert("Ya tienes la última versión disponible.", "info");
+    } else if (state.status === "error") {
+      showConnAlert("No se pudo verificar nuevas versiones. Revisa tu conexión.", "error");
     }
   }
+  return state;
 }
 
 function detectCapabilities() {

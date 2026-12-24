@@ -1409,6 +1409,7 @@ class TestHTTPServerEndpoints(unittest.TestCase):
                 return False
 
         import server as srv_mod
+        import release_checker as rc_mod
         with mock.patch.dict(os.environ, {"OBD_DISABLE_REMOTE_VERSION_CHECK": "0"}):
             with mock.patch.dict(srv_mod._remote_release_cache, {"fetched_at": 0.0, "data": None, "key": None}):
                 with mock.patch("server.urlopen", return_value=_FakeResp()):
@@ -1419,6 +1420,47 @@ class TestHTTPServerEndpoints(unittest.TestCase):
         self.assertEqual(body_gh["remote"]["commit"], "abc1234")
         self.assertEqual(body_gh["remote"]["sizeBytes"], 4700000)
         self.assertEqual(body_gh["remote"]["source"], "github")
+
+        # ?refresh=1 debe omitir la caché y volver a consultar GitHub
+        updated_gh_payload = json.dumps({
+            "tag_name": "latest",
+            "html_url": "https://github.com/pgtoopx/obd2-studio/releases/tag/latest",
+            "published_at": "2026-12-24T05:00:00Z",
+            "body": "versionCode: 26\nversionName: 1.0.16\ncommit: def5678\nbuiltAt: 2026-12-24T05:00:00Z\nsizeBytes: 4800000\n",
+            "assets": [{
+                "name": "obd2-studio-debug.apk",
+                "size": 4800000,
+                "browser_download_url": "https://github.com/pgtoopx/obd2-studio/releases/download/latest/obd2-studio-debug.apk",
+            }],
+        }).encode("utf-8")
+
+        class _FakeRespUpdated:
+            def read(self):
+                return updated_gh_payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        cached_entry = dict(body_gh["remote"])
+        with mock.patch.dict(os.environ, {"OBD_DISABLE_REMOTE_VERSION_CHECK": "0"}):
+            with mock.patch.dict(
+                rc_mod._remote_release_cache,
+                {"fetched_at": rc_mod.time.monotonic(), "data": cached_entry, "key": "pgtoopx/obd2-studio:latest"},
+            ):
+                with mock.patch.object(srv_mod, "urlopen", return_value=_FakeRespUpdated()) as mock_open:
+                    st_cached, body_cached = _http_json(f"{self.base_url}/api/app-version")
+                    self.assertEqual(st_cached, 200)
+                    self.assertEqual(body_cached["remote"]["versionCode"], 25)
+                    self.assertEqual(mock_open.call_count, 0)
+
+                    st_ref, body_ref = _http_json(f"{self.base_url}/api/app-version?refresh=1")
+                    self.assertEqual(st_ref, 200)
+                    self.assertEqual(body_ref["remote"]["versionCode"], 26)
+                    self.assertEqual(body_ref["remote"]["versionName"], "1.0.16")
+                    self.assertEqual(mock_open.call_count, 1)
 
         # 1. Cuando existe APK local en disco, responde 200 con MIME de Android APK
         dummy_apk = os.path.join(self.tmp.name, "dummy-obd2.apk")

@@ -77,7 +77,7 @@ def _parse_release_body_metadata(body_text):
     return parsed
 
 
-def fetch_remote_release_meta(local_meta=None, opener=None):
+def fetch_remote_release_meta(local_meta=None, opener=None, force_refresh=False):
     if os.environ.get("OBD_DISABLE_REMOTE_VERSION_CHECK") == "1":
         return None
     meta = local_meta or load_local_app_meta()
@@ -87,13 +87,14 @@ def fetch_remote_release_meta(local_meta=None, opener=None):
     cache_key = f"{repo}:{tag}"
     now = time.monotonic()
 
-    with _remote_release_lock:
-        if (
-            _remote_release_cache["data"] is not None
-            and _remote_release_cache["key"] == cache_key
-            and (now - _remote_release_cache["fetched_at"]) < APK_RELEASE_CACHE_TTL
-        ):
-            return dict(_remote_release_cache["data"])
+    if not force_refresh:
+        with _remote_release_lock:
+            if (
+                _remote_release_cache["data"] is not None
+                and _remote_release_cache["key"] == cache_key
+                and (now - _remote_release_cache["fetched_at"]) < APK_RELEASE_CACHE_TTL
+            ):
+                return dict(_remote_release_cache["data"])
 
     api_url = f"https://api.github.com/repos/{repo}/releases/tags/{tag}"
     req = Request(

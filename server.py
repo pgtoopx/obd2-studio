@@ -101,8 +101,8 @@ def find_local_apk_path():
     return _checker_find_local_apk_path(candidates_fn=get_local_apk_candidates)
 
 
-def fetch_remote_release_meta(local_meta=None):
-    return _checker_fetch_remote_release_meta(local_meta=local_meta, opener=urlopen)
+def fetch_remote_release_meta(local_meta=None, force_refresh=False):
+    return _checker_fetch_remote_release_meta(local_meta=local_meta, opener=urlopen, force_refresh=force_refresh)
 
 db = get_db()
 bridge = OBDBridge(db=db)
@@ -136,7 +136,7 @@ def save_views(views, active_db=None, vehicle_slug=None, catalog_path=None):
         pass
 
 
-def build_app_version_payload():
+def build_app_version_payload(force_refresh=False):
     local = load_local_app_meta()
     local_apk_path = find_local_apk_path()
     has_local_apk = local_apk_path is not None
@@ -144,7 +144,7 @@ def build_app_version_payload():
     repo = local.get("releaseRepo") or "pgtoopx/obd2-studio"
     apk_filename = local.get("apkFilename") or "obd2-studio-debug.apk"
 
-    remote = fetch_remote_release_meta(local)
+    remote = fetch_remote_release_meta(local, force_refresh=force_refresh)
     if remote is None:
         remote = {
             "versionCode": local.get("versionCode"),
@@ -422,7 +422,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
             return self._send_apk_download()
 
         if path == "/api/app-version":
-            return self._send_json(build_app_version_payload())
+            refresh_vals = qs.get("refresh", [])
+            force_refresh = any(str(v).lower() in ("1", "true", "yes") for v in refresh_vals)
+            return self._send_json(build_app_version_payload(force_refresh=force_refresh))
 
         if path == "/api/status":
             return self._send_json({

@@ -61,6 +61,20 @@ let apkReleaseState = {
   filename: APP_META_FALLBACK.apkFilename,
   metaLabel: "Última compilación",
   isExternal: false,
+  status: "idle",
+  hasUpdate: false,
+  isNative: false,
+  installedVersion: APP_META_FALLBACK.versionName,
+  installedCode: APP_META_FALLBACK.versionCode,
+  installedCommit: APP_META_FALLBACK.commit,
+  latestVersion: null,
+  latestCode: null,
+  latestCommit: null,
+  latestSizeBytes: null,
+  latestBuiltAt: "",
+  checkedAt: null,
+  source: null,
+  error: null,
 };
 
 let DEFAULT_CLOUD_URL = APP_META_FALLBACK.defaultCloudUrl;
