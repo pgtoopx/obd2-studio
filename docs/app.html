@@ -1195,6 +1195,26 @@
             </div>
           </div>
 
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div class="space-y-1">
+              <label for="inpBleDialect" class="block text-[11px] font-semibold text-slate-300">Dialecto Bluetooth</label>
+              <select id="inpBleDialect" onchange="toggleTransportDialect('ble')" class="w-full min-h-[42px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs font-mono text-slate-100 focus:border-sky-500 focus:outline-none">
+                <option value="elm">ELM327 / STN (Diagnóstico)</option>
+                <option value="slcan">SLCAN BLE (CAN Puro — WiCAN)</option>
+              </select>
+            </div>
+            <div id="bleCanBaudGroup" class="hidden space-y-1">
+              <label for="inpBleCanBaud" class="block text-[11px] font-semibold text-slate-300">Bus CAN (kbps)</label>
+              <select id="inpBleCanBaud" class="w-full min-h-[42px] py-2 px-3 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs font-mono text-slate-100 focus:border-sky-500 focus:outline-none">
+                <option value="500" selected>500 kbps (HS-CAN estándar)</option>
+                <option value="250">250 kbps (MS-CAN / J1939)</option>
+                <option value="125">125 kbps (LS/MS-CAN)</option>
+                <option value="1000">1000 kbps (1 Mbps)</option>
+                <option value="100">100 kbps</option>
+              </select>
+            </div>
+          </div>
+
           <details class="rounded-xl bg-slate-950/60 border border-slate-800">
             <summary class="cursor-pointer select-none px-3 py-2.5 font-semibold text-slate-300 text-xs flex items-center justify-between hover:text-white">
               <span>Opciones avanzadas BLE (UUIDs / Filtro)</span>

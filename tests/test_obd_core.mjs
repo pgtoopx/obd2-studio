@@ -3419,6 +3419,156 @@ test("VIN validation, bus status classification, BUS_SILENT idle probe, structur
   assert.ok(silentSent.includes("0100"), "idle probe must send 0100 to detect ECU wake-up");
 });
 
+test("CapacitorBluetoothTransport supports passive SLCAN CAN sniffing over BLE", async () => {
+  const obdCore = loadOBDCore();
+  const trCode = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "transports.js"), "utf8");
+  const calls = [];
+  let listenerCb = null;
+  let removed = false;
+  const mockBt = {
+    async connect(opts) {
+      calls.push(["connect", opts.address]);
+      return { ok: true, mode: "ble", address: opts.address, name: "WiC_SLCAN" };
+    },
+    async sendCommand(opts) {
+      calls.push(["sendCommand", opts.cmd]);
+      return { ok: true, raw: "OK" };
+    },
+    async addListener(event, cb) {
+      calls.push(["addListener", event]);
+      listenerCb = cb;
+      return { remove: async () => { removed = true; } };
+    },
+    async startMonitor(opts) {
+      calls.push(["startMonitor", opts.dialect, opts.canBaud, opts.listenOnly]);
+      return { ok: true };
+    },
+    async stopMonitor() {
+      calls.push(["stopMonitor"]);
+      return { ok: true };
+    },
+    async disconnect() {
+      calls.push(["disconnect"]);
+      return { ok: true };
+    },
+  };
+
+  const sandbox = {
+    window: null,
+    OBDCore: obdCore,
+    Capacitor: { isNativePlatform: () => true, Plugins: { ElmBluetooth: mockBt } },
+    performance: { now: () => Date.now() },
+    console, TextEncoder, TextDecoder, setTimeout, clearTimeout, setInterval, clearInterval,
+    Date, Math, JSON, Array, Object, String, Number, Boolean, Map, Set, RegExp, Error, Promise,
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(trCode, sandbox);
+  sandbox.OBDTransports.rawBusBuffer.clear();
+
+  const bt = new sandbox.OBDTransports.CapacitorBluetoothTransport();
+  const conn = await bt.connect({ address: "7E:1E:1E:28:4A:89", dialect: "slcan", canBaud: 500 });
+  assert.equal(conn.ok, true);
+  assert.equal(conn.dialect, "slcan");
+  assert.equal(bt.supportsPassiveBusMonitor(), true);
+  assert.ok(!calls.some((c) => c[0] === "sendCommand"), "SLCAN BLE connect must skip initELM AT commands");
+
+  await bt.pollIds(["010C", "0105"]);
+  assert.ok(!calls.some((c) => c[0] === "sendCommand"), "pollIds must be a no-op in SLCAN mode");
+
+  const frames = [];
+  const mon = await bt.startBusMonitor({ onFrame: (f) => frames.push(f) });
+  assert.equal(mon.ok, true);
+  assert.deepEqual(calls.find((c) => c[0] === "startMonitor"), ["startMonitor", "slcan", 500, true]);
+
+  listenerCb({ chunk: "t12380102030405060708\nT18DAF110" });
+  listenerCb({ chunk: "4410C0FA0\n" });
+  assert.equal(frames.length, 2, "must reassemble split SLCAN chunks and decode 11-bit + 29-bit frames");
+  assert.equal(frames[0].can_id, "123");
+  assert.equal(frames[1].can_id, "18DAF110");
+  assert.equal(sandbox.OBDTransports.rawBusBuffer.list().length, 2);
+
+  await bt.stopBusMonitor();
+  assert.equal(removed, true);
+  assert.ok(calls.some((c) => c[0] === "stopMonitor"));
+});
+
+test("CapacitorTcpTransport supports passive SLCAN CAN sniffing over Wi-Fi", async () => {
+  const obdCore = loadOBDCore();
+  const trCode = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "transports.js"), "utf8");
+  const calls = [];
+  let listenerCb = null;
+  let removed = false;
+  const mockTcp = {
+    async connect(opts) {
+      calls.push(["connect", opts.host, opts.port, opts.bindWifi]);
+      return { ok: true, host: opts.host, port: opts.port, wifiBound: true };
+    },
+    async sendCommand(opts) {
+      calls.push(["sendCommand", opts.cmd]);
+      return { ok: true, raw: "OK" };
+    },
+    async addListener(event, cb) {
+      calls.push(["addListener", event]);
+      listenerCb = cb;
+      return { remove: async () => { removed = true; } };
+    },
+    async startMonitor(opts) {
+      calls.push(["startMonitor", opts.dialect, opts.canBaud, opts.listenOnly]);
+      return { ok: true };
+    },
+    async stopMonitor() {
+      calls.push(["stopMonitor"]);
+      return { ok: true };
+    },
+    async disconnect() {
+      calls.push(["disconnect"]);
+      return { ok: true };
+    },
+  };
+
+  const sandbox = {
+    window: null,
+    OBDCore: obdCore,
+    Capacitor: { isNativePlatform: () => true, Plugins: { ElmTcp: mockTcp } },
+    performance: { now: () => Date.now() },
+    console, TextEncoder, TextDecoder, setTimeout, clearTimeout, setInterval, clearInterval,
+    Date, Math, JSON, Array, Object, String, Number, Boolean, Map, Set, RegExp, Error, Promise,
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(trCode, sandbox);
+  sandbox.OBDTransports.rawBusBuffer.clear();
+
+  const tcp = new sandbox.OBDTransports.CapacitorTcpTransport();
+  const conn = await tcp.connect({ host: "192.168.80.1", port: 35000, dialect: "slcan", canBaud: 500 });
+  assert.equal(conn.ok, true);
+  assert.equal(conn.dialect, "slcan");
+  assert.equal(tcp.supportsPassiveBusMonitor(), true);
+  assert.ok(!calls.some((c) => c[0] === "sendCommand"), "SLCAN TCP connect must skip initELM AT commands");
+
+  await tcp.pollIds(["010C", "0105"]);
+  assert.ok(!calls.some((c) => c[0] === "sendCommand"), "pollIds must be a no-op in TCP SLCAN mode");
+
+  const frames = [];
+  const mon = await tcp.startBusMonitor({ onFrame: (f) => frames.push(f) });
+  assert.equal(mon.ok, true);
+  assert.deepEqual(calls.find((c) => c[0] === "startMonitor"), ["startMonitor", "slcan", 500, true]);
+
+  listenerCb({ chunk: "t3208AABBCCDDEEFF0011\nT18DAF110" });
+  listenerCb({ chunk: "441057B00\n" });
+  assert.equal(frames.length, 2, "must reassemble split SLCAN TCP chunks and decode 11-bit + 29-bit frames");
+  assert.equal(frames[0].can_id, "320");
+  assert.equal(frames[1].can_id, "18DAF110");
+  assert.equal(sandbox.OBDTransports.rawBusBuffer.list().length, 2);
+
+  await tcp.disconnect();
+  assert.equal(removed, true);
+  assert.ok(calls.some((c) => c[0] === "stopMonitor"));
+  assert.ok(calls.some((c) => c[0] === "disconnect"));
+  const stopIdx = calls.findIndex((c) => c[0] === "stopMonitor");
+  const discIdx = calls.findIndex((c) => c[0] === "disconnect");
+  assert.ok(stopIdx >= 0 && discIdx > stopIdx, "disconnect must stop active monitor before closing socket");
+});
+
 
 
 

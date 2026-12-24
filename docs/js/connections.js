@@ -946,10 +946,14 @@ async function connectMode(mode, savedConn = null) {
         if (!targetDev) {
           return failConn("No se encontró ningún adaptador Bluetooth. Enciende el Bluetooth y verifica que el adaptador esté conectado.", "error");
         }
+        const bleDialect = document.getElementById("inpBleDialect")?.value || savedConn?.config?.dialect || "elm";
+        const bleCanBaud = Number(document.getElementById("inpBleCanBaud")?.value || savedConn?.config?.can_baud || 500);
         const btConnectOpts = {
           address: targetDev.address,
           name: targetDev.name,
           transport: targetDev.type === "classic" ? "classic" : targetDev.type === "ble" ? "ble" : "auto",
+          dialect: bleDialect,
+          canBaud: bleCanBaud,
           serviceUuid: document.getElementById("inpBleServiceUuid")?.value?.trim() || "",
           notifyUuid: document.getElementById("inpBleNotifyUuid")?.value?.trim() || "",
           writeUuid: document.getElementById("inpBleWriteUuid")?.value?.trim() || "",
@@ -994,14 +998,16 @@ async function connectMode(mode, savedConn = null) {
     } else if (mode === "wifi") {
       const ip = savedConn?.host || document.getElementById("inpIp")?.value?.trim() || "192.168.0.10";
       const port = parseInt(savedConn?.port || document.getElementById("inpPort")?.value || "35000", 10);
-      const wifiDialect = document.getElementById("inpWifiDialect")?.value || "relay";
-      const wifiCanBaud = Number(document.getElementById("inpWifiCanBaud")?.value || 500);
-      if (window.OBDTransports?.isCapacitorNative?.() && window.Capacitor?.Plugins?.ElmTcp && wifiDialect !== "slcan") {
+      const wifiDialect = savedConn?.config?.dialect || document.getElementById("inpWifiDialect")?.value || "relay";
+      const wifiCanBaud = Number(savedConn?.config?.can_baud || document.getElementById("inpWifiCanBaud")?.value || 500);
+      if (window.OBDTransports?.isCapacitorNative?.() && window.Capacitor?.Plugins?.ElmTcp) {
         const tcpOpts = {
           host: ip,
           port,
           timeoutMs: 5000,
           bindWifi: true,
+          dialect: wifiDialect === "slcan" ? "slcan" : "elm",
+          canBaud: wifiCanBaud,
           vehicleSlug: OBDCore.ProfileStore.getActiveVehicleSlug(),
         };
         const t = new OBDTransports.CapacitorTcpTransport();
@@ -1062,7 +1068,9 @@ async function connectMode(mode, savedConn = null) {
     const countBadge = document.getElementById("sensorCountBadge");
     if (countBadge) countBadge.innerText = String(getSupportedIds().length);
     if (typeof renderAllSensors === "function") renderAllSensors();
-    await refreshVehicleInfo();
+    if (activeTransport?.dialect !== "slcan") {
+      await refreshVehicleInfo();
+    }
     if (vehicleInfo?.vin && vehicleInfo.vin !== "No reportado") {
       if (autoRecording && (!autoRecording.vin || autoRecording.vin === "--")) autoRecording.vin = vehicleInfo.vin;
       if (activeRecording && (!activeRecording.vin || activeRecording.vin === "--")) activeRecording.vin = vehicleInfo.vin;
@@ -1607,5 +1615,8 @@ function toggleTransportDialect(channel) {
   } else if (channel === "wifi") {
     const dialect = document.getElementById("inpWifiDialect")?.value || "relay";
     document.getElementById("wifiCanBaudGroup")?.classList.toggle("hidden", dialect !== "slcan");
+  } else if (channel === "ble") {
+    const dialect = document.getElementById("inpBleDialect")?.value || "elm";
+    document.getElementById("bleCanBaudGroup")?.classList.toggle("hidden", dialect !== "slcan");
   }
 }

@@ -3531,6 +3531,104 @@
       super();
       this._pluginName = pluginName;
       this._plugin = null;
+      this.dialect = "elm";
+      this.canBaud = 500;
+      this._monitorListener = null;
+      this._monitorRxBuffer = "";
+    }
+
+    supportsPassiveBusMonitor() {
+      const plugin = this._plugin || this._getPlugin();
+      return Boolean(plugin && typeof plugin.startMonitor === "function");
+    }
+
+    async pollIds(targetIds, profileSignals = null) {
+      if (this._monitoring || this.dialect === "slcan") {
+        return;
+      }
+      return super.pollIds(targetIds, profileSignals);
+    }
+
+    _consumeMonitorChunk(chunk) {
+      this._monitorRxBuffer = (this._monitorRxBuffer || "") + String(chunk || "");
+      const lines = this._monitorRxBuffer.split(/[\r\n]+/);
+      this._monitorRxBuffer = lines.pop() || "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed === ">" || trimmed === "STOPPED" || trimmed === "SEARCHING...") continue;
+        const parsed = this.dialect === "slcan"
+          ? (OBDCore.parseSlcanFrame ? OBDCore.parseSlcanFrame(trimmed) : null)
+          : (OBDCore.parseElmMonitorLine ? OBDCore.parseElmMonitorLine(trimmed) : null);
+        if (parsed) {
+          this._pushMonitorFrame(parsed, this.dialect);
+        }
+      }
+    }
+
+    async startBusMonitor(opts = {}) {
+      const label = this._pluginName === "ElmTcp" ? "Wi-Fi TCP" : "Bluetooth";
+      const plugin = this._plugin || this._getPlugin();
+      if (!plugin || typeof plugin.startMonitor !== "function") {
+        throw new Error(`Esta versión del APK no soporta monitor pasivo CAN por ${label}.`);
+      }
+      if (this._monitoring) {
+        await this.stopBusMonitor();
+      }
+      const filters = (opts.filterIds || opts.filter_ids || [])
+        .map((x) => String(x || "").trim().toUpperCase().replace(/^0X/, ""))
+        .filter(Boolean);
+      this._monitorFilters = filters;
+      this._monitorOnFrame = typeof opts.onFrame === "function" ? opts.onFrame : null;
+      this._monitorCount = 0;
+      this._monitorStartedAt = Date.now() / 1000;
+      this._monitorRxBuffer = "";
+      this._monitoring = true;
+
+      if (typeof plugin.addListener === "function") {
+        try {
+          if (this._monitorListener && typeof this._monitorListener.remove === "function") {
+            await this._monitorListener.remove();
+          }
+          this._monitorListener = await plugin.addListener("busMonitorChunk", (ev) => {
+            if (!this._monitoring) return;
+            this._consumeMonitorChunk(ev?.chunk || "");
+          });
+        } catch (err) {
+          _tlog("warn", "transports", "capacitor_monitor_listener_error", err?.message || String(err), { plugin: this._pluginName, error: err });
+        }
+      }
+
+      const monDialect = this.dialect === "slcan" ? "slcan" : "elm";
+      const useStn = Boolean(this.adapterCapabilities?.supports_stn || this.dialect === "stn");
+      const monCmd = monDialect === "slcan" ? "SLCAN" : (useStn ? "STM" : "ATMA");
+      const res = await plugin.startMonitor({
+        dialect: monDialect,
+        canBaud: Number(opts.canBaud || this.canBaud || 500) || 500,
+        listenOnly: opts.listenOnly !== false,
+        command: monCmd,
+      });
+      if (res && res.ok === false) {
+        await this.stopBusMonitor();
+        throw new Error(res.message || res.error || `No se pudo iniciar monitor pasivo CAN por ${label}.`);
+      }
+      return { ok: true, command: monCmd, status: this.getBusMonitorStatus() };
+    }
+
+    async stopBusMonitor() {
+      const wasActive = Boolean(this._monitoring);
+      this._monitoring = false;
+      this._monitorRxBuffer = "";
+      this._monitorOnFrame = null;
+      if (this._monitorListener && typeof this._monitorListener.remove === "function") {
+        try { await this._monitorListener.remove(); } catch (_) {}
+      }
+      this._monitorListener = null;
+      const plugin = this._plugin || this._getPlugin();
+      if (wasActive && plugin && typeof plugin.stopMonitor === "function") {
+        try { await plugin.stopMonitor(); } catch (_) {}
+      }
+      this._monitorFilters = [];
+      return { ok: true, status: this.getBusMonitorStatus() };
     }
 
     _getPlugin() {
@@ -3599,6 +3697,9 @@
     }
 
     async disconnect() {
+      if (this._monitoring) {
+        await this.stopBusMonitor();
+      }
       this.mode = "disconnected";
       const plugin = this._plugin || this._getPlugin();
       this._plugin = null;
@@ -3628,6 +3729,8 @@
       ) || 35000;
       const timeoutMs = Number(cfg.timeoutMs ?? 5000) || 5000;
       const bindWifi = cfg.bindWifi !== undefined ? Boolean(cfg.bindWifi) : true;
+      const reqDialect = String(cfg.dialect || "elm").trim().toLowerCase() === "slcan" ? "slcan" : "elm";
+      const reqCanBaud = Number(cfg.canBaud) || 500;
 
       const plugin = this._getPlugin();
       if (!plugin) {
@@ -3653,7 +3756,32 @@
         this.port = targetPort;
         this.bindWifi = bindWifi;
         this.mode = "wifi";
+        this.dialect = reqDialect;
+        this.canBaud = reqCanBaud;
         this.lastError = null;
+
+        if (reqDialect === "slcan") {
+          this.busProtocol = reqCanBaud === 250 ? "ATSP8" : "ATSP6";
+          this.protocol = `SLCAN TCP (${reqCanBaud} kbps)`;
+          this.adapterVersion = "WiCAN / SLCAN TCP";
+          this.adapterCapabilities = { supports_slcan: true, supports_stn: false };
+          this.supportedIds = [];
+          this.busState = "OK_ECU_ONLINE";
+          _tlog("info", "transports", "capacitor_tcp_connected", `Connected Capacitor TCP SLCAN (${targetHost}:${targetPort})`, {
+            host: targetHost,
+            port: targetPort,
+            dialect: "slcan",
+            canBaud: reqCanBaud,
+          });
+          return {
+            ok: true,
+            host: targetHost,
+            port: targetPort,
+            dialect: "slcan",
+            canBaud: reqCanBaud,
+            message: `Conectado por Wi-Fi TCP SLCAN (${reqCanBaud} kbps) a ${targetHost}:${targetPort}`,
+          };
+        }
 
         await this._enqueue(() => this.initELM());
         if (this.mode === "disconnected") {
@@ -3668,6 +3796,7 @@
           ok: true,
           host: targetHost,
           port: targetPort,
+          dialect: this.dialect,
           message: `Conectado por TCP Wi-Fi Nativo (${targetHost}:${targetPort})`,
         };
       } catch (e) {
@@ -3727,6 +3856,9 @@
         return { ok: false, message: "Selecciona un adaptador Bluetooth de la lista para conectar." };
       }
 
+      const reqDialect = String(options.dialect || "elm").trim().toLowerCase() === "slcan" ? "slcan" : "elm";
+      const reqCanBaud = Number(options.canBaud) || 500;
+
       try {
         const res = await plugin.connect({
           address,
@@ -3749,7 +3881,33 @@
         this.deviceName = res?.name || options.name || address;
         this.btMode = res?.mode || "ble";
         this.mode = "ble";
+        this.dialect = reqDialect;
+        this.canBaud = reqCanBaud;
         this.lastError = null;
+
+        if (reqDialect === "slcan") {
+          this.busProtocol = reqCanBaud === 250 ? "ATSP8" : "ATSP6";
+          this.protocol = `SLCAN ${this.btMode.toUpperCase()} (${reqCanBaud} kbps)`;
+          this.adapterVersion = "WiCAN / SLCAN BLE";
+          this.adapterCapabilities = { supports_slcan: true, supports_stn: false };
+          this.supportedIds = [];
+          this.busState = "OK_ECU_ONLINE";
+          _tlog("info", "transports", "capacitor_bt_connected", `Connected Capacitor BT SLCAN (${this.btMode}) to ${this.deviceName}`, {
+            address: this.address,
+            btMode: this.btMode,
+            dialect: "slcan",
+            canBaud: reqCanBaud,
+          });
+          return {
+            ok: true,
+            address: this.address,
+            name: this.deviceName,
+            btMode: this.btMode,
+            dialect: "slcan",
+            canBaud: reqCanBaud,
+            message: `Conectado por Bluetooth SLCAN (${reqCanBaud} kbps) a ${this.deviceName}`,
+          };
+        }
 
         await this._enqueue(() => this.initELM());
         if (this.mode === "disconnected") {
@@ -3765,6 +3923,7 @@
           address: this.address,
           name: this.deviceName,
           btMode: this.btMode,
+          dialect: this.dialect,
           message: `Conectado por Bluetooth Nativo (${this.btMode.toUpperCase()}) a ${this.deviceName}`,
         };
       } catch (e) {

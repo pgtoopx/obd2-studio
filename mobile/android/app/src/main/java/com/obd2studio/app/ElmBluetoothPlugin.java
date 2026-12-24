@@ -130,6 +130,15 @@ public class ElmBluetoothPlugin extends Plugin {
     private String connectedAddress = "";
     private String connectedName = "";
 
+    // Streaming passive CAN monitor state (SLCAN / ELM ATMA / STN STM)
+    private volatile boolean btMonitorActive = false;
+    private volatile String btMonitorDialect = "slcan";
+    private final Object btMonitorLock = new Object();
+    private final StringBuilder btMonitorLineBuf = new StringBuilder();
+    private final List<String> btMonitorBatch = new ArrayList<>();
+    private volatile long btMonitorLastFlushMs = 0;
+    private Thread btMonitorThread;
+
     private static class BleProfile {
         final String service;
         final String notify;
@@ -1046,12 +1055,287 @@ public class ElmBluetoothPlugin extends Plugin {
         }
         if (value.length == 0) return;
         String chunk = new String(value, StandardCharsets.US_ASCII);
+        if (btMonitorActive) {
+            appendMonitorChunk(chunk);
+            return;
+        }
         synchronized (bleLock) {
             bleRxBuffer.append(chunk);
             if (bleRxBuffer.indexOf(">") >= 0 && blePromptLatch != null) {
                 blePromptLatch.countDown();
             }
         }
+    }
+
+    private void appendMonitorChunk(String chunk) {
+        if (chunk == null || chunk.isEmpty()) return;
+        String payload = null;
+        synchronized (btMonitorLock) {
+            btMonitorLineBuf.append(chunk);
+            int idx;
+            while ((idx = findLineEnd(btMonitorLineBuf)) >= 0) {
+                String line = btMonitorLineBuf.substring(0, idx).trim();
+                int nextPos = idx + 1;
+                while (nextPos < btMonitorLineBuf.length()
+                        && (btMonitorLineBuf.charAt(nextPos) == '\r' || btMonitorLineBuf.charAt(nextPos) == '\n')) {
+                    nextPos++;
+                }
+                btMonitorLineBuf.delete(0, nextPos);
+                if (!line.isEmpty()) {
+                    btMonitorBatch.add(line);
+                }
+            }
+            if (btMonitorLineBuf.length() > 4096) {
+                btMonitorLineBuf.delete(0, btMonitorLineBuf.length() - 256);
+            }
+            long now = System.currentTimeMillis();
+            if (!btMonitorBatch.isEmpty() && (btMonitorBatch.size() >= 25 || now - btMonitorLastFlushMs >= 40L)) {
+                payload = drainMonitorBatchLocked(now);
+            }
+        }
+        if (payload != null) {
+            JSObject ev = new JSObject();
+            ev.put("chunk", payload);
+            ev.put("dialect", btMonitorDialect);
+            notifyListeners("busMonitorChunk", ev);
+        }
+    }
+
+    private static int findLineEnd(StringBuilder sb) {
+        for (int i = 0; i < sb.length(); i++) {
+            char c = sb.charAt(i);
+            if (c == '\r' || c == '\n') return i;
+        }
+        return -1;
+    }
+
+    private String drainMonitorBatchLocked(long nowMs) {
+        if (btMonitorBatch.isEmpty()) return null;
+        String joined = String.join("\n", btMonitorBatch) + "\n";
+        btMonitorBatch.clear();
+        btMonitorLastFlushMs = nowMs;
+        return joined;
+    }
+
+    private void flushMonitorBuffer() {
+        String payload = null;
+        synchronized (btMonitorLock) {
+            String tail = btMonitorLineBuf.toString().trim();
+            btMonitorLineBuf.setLength(0);
+            if (!tail.isEmpty()) {
+                btMonitorBatch.add(tail);
+            }
+            if (!btMonitorBatch.isEmpty()) {
+                payload = drainMonitorBatchLocked(System.currentTimeMillis());
+            }
+        }
+        if (payload != null) {
+            JSObject ev = new JSObject();
+            ev.put("chunk", payload);
+            ev.put("dialect", btMonitorDialect);
+            notifyListeners("busMonitorChunk", ev);
+        }
+    }
+
+    private static String slcanBitrateCommand(int canBaud) {
+        if (canBaud >= 1000) return "S8";
+        if (canBaud >= 800) return "S7";
+        if (canBaud >= 500) return "S6";
+        if (canBaud >= 250) return "S5";
+        if (canBaud >= 125) return "S4";
+        if (canBaud >= 100) return "S3";
+        if (canBaud >= 50) return "S2";
+        if (canBaud >= 20) return "S1";
+        return "S0";
+    }
+
+    @SuppressLint("MissingPermission")
+    private void writeBleRaw(byte[] payload, String tag) throws IOException {
+        if (!isDeviceOpen() || !"ble".equals(activeMode)) {
+            throw new IOException("Adaptador BLE no conectado");
+        }
+        int props = bleWriteChar.getProperties();
+        boolean noRsp = (props & BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+                && (props & BluetoothGattCharacteristic.PROPERTY_WRITE) == 0;
+        int writeType = noRsp
+                ? BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                : BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT;
+        int chunkSize = Math.max(bleMaxWriteBytes, 20);
+        for (int offset = 0; offset < payload.length; offset += chunkSize) {
+            int end = Math.min(offset + chunkSize, payload.length);
+            byte[] slice = Arrays.copyOfRange(payload, offset, end);
+            bleCharWriteStatus = -1;
+            bleWriteLatch = new CountDownLatch(1);
+            int status;
+            boolean started;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                status = bluetoothGatt.writeCharacteristic(bleWriteChar, slice, writeType);
+                started = (status == 0);
+            } else {
+                bleWriteChar.setWriteType(writeType);
+                bleWriteChar.setValue(slice);
+                started = bluetoothGatt.writeCharacteristic(bleWriteChar);
+                status = started ? 0 : -1;
+            }
+            if (!started) {
+                throw new IOException("No se pudo escribir comando " + tag + " (status=" + status + ")");
+            }
+            if (!noRsp) {
+                try {
+                    if (!bleWriteLatch.await(1500, TimeUnit.MILLISECONDS)) {
+                        throw new IOException("Timeout esperando confirmación de escritura BLE (" + tag + ")");
+                    }
+                    if (!bleConnected) {
+                        throw new IOException("Conexión BLE cerrada durante escritura (" + tag + ")");
+                    }
+                    if (bleCharWriteStatus != BluetoothGatt.GATT_SUCCESS) {
+                        throw new IOException("Error GATT escribiendo " + tag + " (status=" + bleCharWriteStatus + ")");
+                    }
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            } else if (end < payload.length) {
+                sleepQuietly(15);
+            }
+        }
+    }
+
+    private void writeTransportRaw(String text, String tag) throws IOException {
+        byte[] bytes = text.getBytes(StandardCharsets.US_ASCII);
+        if ("classic".equals(activeMode)) {
+            if (rfcommOut == null) throw new IOException("Stream RFCOMM no disponible");
+            rfcommOut.write(bytes);
+            rfcommOut.flush();
+        } else {
+            writeBleRaw(bytes, tag);
+        }
+    }
+
+    @PluginMethod
+    public void startMonitor(PluginCall call) {
+        final String dialect = call.getString("dialect", "slcan").trim().toLowerCase(Locale.US);
+        final int canBaud = call.getInt("canBaud", 500);
+        final boolean listenOnly = Boolean.TRUE.equals(call.getBoolean("listenOnly", true));
+        final String command = call.getString("command", "ATMA").trim();
+
+        ioExecutor.execute(() -> {
+            if (!isDeviceOpen()) {
+                call.reject("Adaptador Bluetooth no conectado", "ERR_NOT_CONNECTED");
+                return;
+            }
+            try {
+                synchronized (btMonitorLock) {
+                    btMonitorLineBuf.setLength(0);
+                    btMonitorBatch.clear();
+                    btMonitorLastFlushMs = System.currentTimeMillis();
+                }
+                btMonitorDialect = "elm".equals(dialect) ? "elm" : "slcan";
+                btMonitorActive = true;
+
+                if ("slcan".equals(btMonitorDialect)) {
+                    writeTransportRaw("C\r", "SLCAN_C");
+                    sleepQuietly(40);
+                    String brCmd = slcanBitrateCommand(canBaud);
+                    writeTransportRaw(brCmd + "\r", "SLCAN_" + brCmd);
+                    sleepQuietly(40);
+                    String openCmd = listenOnly ? "L" : "O";
+                    writeTransportRaw(openCmd + "\r", "SLCAN_" + openCmd);
+                } else {
+                    String monCmd = command.isEmpty() ? "ATMA" : command;
+                    writeTransportRaw(monCmd + "\r", monCmd);
+                }
+
+                if ("classic".equals(activeMode)) {
+                    startClassicMonitorThread();
+                }
+
+                JSObject logData = new JSObject();
+                logData.put("dialect", btMonitorDialect);
+                logData.put("canBaud", canBaud);
+                logData.put("listenOnly", listenOnly);
+                logData.put("mode", activeMode);
+                NativeTraceLogger.info("ble", "bt_monitor_started",
+                        "Monitor pasivo CAN iniciado por Bluetooth (" + btMonitorDialect + ")", logData);
+
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                res.put("dialect", btMonitorDialect);
+                res.put("canBaud", canBaud);
+                res.put("listenOnly", listenOnly);
+                call.resolve(res);
+            } catch (Exception ex) {
+                btMonitorActive = false;
+                NativeTraceLogger.error("ble", "bt_monitor_start_error",
+                        "Error iniciando monitor pasivo Bluetooth: " + ex.getMessage(), errorData(ex));
+                call.reject("Error iniciando monitor pasivo CAN: " + ex.getMessage(), classifyBtErrorCode(ex.getMessage()), ex);
+            }
+        });
+    }
+
+    private void startClassicMonitorThread() {
+        stopClassicMonitorThread();
+        btMonitorThread = new Thread(() -> {
+            byte[] buf = new byte[512];
+            while (btMonitorActive && "classic".equals(activeMode) && rfcommIn != null) {
+                try {
+                    if (rfcommIn.available() > 0) {
+                        int n = rfcommIn.read(buf, 0, Math.min(buf.length, rfcommIn.available()));
+                        if (n > 0) {
+                            appendMonitorChunk(new String(buf, 0, n, StandardCharsets.US_ASCII));
+                        } else if (n < 0) {
+                            break;
+                        }
+                    } else {
+                        flushMonitorBuffer();
+                        Thread.sleep(15);
+                    }
+                } catch (Exception ex) {
+                    if (btMonitorActive) {
+                        NativeTraceLogger.warn("bt_classic", "bt_monitor_read_error",
+                                "Error leyendo stream monitor RFCOMM: " + ex.getMessage(), errorData(ex));
+                    }
+                    break;
+                }
+            }
+        }, "ObdBtMonitor");
+        btMonitorThread.setDaemon(true);
+        btMonitorThread.start();
+    }
+
+    private void stopClassicMonitorThread() {
+        Thread t = btMonitorThread;
+        btMonitorThread = null;
+        if (t != null) {
+            t.interrupt();
+            try {
+                t.join(200);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    @PluginMethod
+    public void stopMonitor(PluginCall call) {
+        ioExecutor.execute(() -> {
+            boolean wasActive = btMonitorActive;
+            btMonitorActive = false;
+            stopClassicMonitorThread();
+            flushMonitorBuffer();
+            if (wasActive && isDeviceOpen()) {
+                try {
+                    String stopCmd = "slcan".equals(btMonitorDialect) ? "C\r" : "\r";
+                    writeTransportRaw(stopCmd, "MONITOR_STOP");
+                } catch (Exception ex) {
+                    NativeTraceLogger.warn("ble", "bt_monitor_stop_error",
+                            "Error deteniendo monitor pasivo Bluetooth: " + ex.getMessage(), errorData(ex));
+                }
+            }
+            NativeTraceLogger.info("ble", "bt_monitor_stopped", "Monitor pasivo CAN detenido por Bluetooth");
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            call.resolve(res);
+        });
     }
 
     private BluetoothGattService findServiceByUuid(BluetoothGatt gatt, String uuidLower) {
@@ -1462,6 +1746,12 @@ public class ElmBluetoothPlugin extends Plugin {
         String prevAddress = connectedAddress;
         boolean hadActive = !"disconnected".equals(prevMode) || rfcommSocket != null || bluetoothGatt != null;
 
+        btMonitorActive = false;
+        stopClassicMonitorThread();
+        synchronized (btMonitorLock) {
+            btMonitorLineBuf.setLength(0);
+            btMonitorBatch.clear();
+        }
         activeMode = "disconnected";
         connectedAddress = "";
         connectedName = "";

@@ -22,6 +22,9 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -44,6 +47,13 @@ public class ElmTcpPlugin extends Plugin {
     private int connectedPort = 0;
     private boolean wifiBound = false;
     private volatile boolean pendingLatePrompt = false;
+    private volatile boolean monitorActive = false;
+    private volatile String monitorDialect = "slcan";
+    private final Object monitorLock = new Object();
+    private final StringBuilder monitorLineBuf = new StringBuilder();
+    private final List<String> monitorBatch = new ArrayList<>();
+    private long monitorLastFlushMs = 0L;
+    private Thread monitorThread = null;
 
     @PluginMethod
     public void connect(PluginCall call) {
@@ -142,6 +152,10 @@ public class ElmTcpPlugin extends Plugin {
                 call.reject("Socket ELM327 no conectado", "ERR_NOT_CONNECTED");
                 return;
             }
+            if (monitorActive) {
+                call.reject("Monitor pasivo CAN activo; detenelo antes de enviar comandos", "ERR_MONITOR_ACTIVE");
+                return;
+            }
             try {
                 JSObject res = executeCommandInternal(cmd, timeoutMs, delayMs);
                 call.resolve(res);
@@ -170,6 +184,10 @@ public class ElmTcpPlugin extends Plugin {
                 warnData.put("batchSize", cmds != null ? cmds.length() : 0);
                 NativeTraceLogger.warn("tcp", "send_not_connected", "sendBatch rechazado: socket TCP no conectado", warnData);
                 call.reject("Socket ELM327 no conectado");
+                return;
+            }
+            if (monitorActive) {
+                call.reject("Monitor pasivo CAN activo; detenelo antes de enviar lotes", "ERR_MONITOR_ACTIVE");
                 return;
             }
             try {
@@ -217,6 +235,244 @@ public class ElmTcpPlugin extends Plugin {
             res.put("host", connectedHost);
             res.put("port", connectedPort);
             res.put("wifiBound", wifiBound);
+            res.put("monitoring", monitorActive);
+            call.resolve(res);
+        });
+    }
+
+    private static int findLineEnd(StringBuilder sb) {
+        for (int i = 0; i < sb.length(); i++) {
+            char c = sb.charAt(i);
+            if (c == '\r' || c == '\n') return i;
+        }
+        return -1;
+    }
+
+    private void drainMonitorBatchLocked(List<String> out) {
+        if (monitorBatch.isEmpty()) return;
+        out.addAll(monitorBatch);
+        monitorBatch.clear();
+        monitorLastFlushMs = System.currentTimeMillis();
+    }
+
+    private void emitMonitorBatch(List<String> lines) {
+        if (lines.isEmpty()) return;
+        StringBuilder payload = new StringBuilder();
+        for (String line : lines) {
+            payload.append(line).append('\n');
+        }
+        JSObject ev = new JSObject();
+        ev.put("chunk", payload.toString());
+        ev.put("dialect", monitorDialect);
+        notifyListeners("busMonitorChunk", ev);
+    }
+
+    private void appendMonitorChunk(String chunk) {
+        if (chunk == null || chunk.isEmpty()) return;
+        List<String> toEmit = null;
+        synchronized (monitorLock) {
+            monitorLineBuf.append(chunk);
+            if (monitorLineBuf.length() > 8192) {
+                monitorLineBuf.delete(0, monitorLineBuf.length() - 4096);
+            }
+            int idx;
+            while ((idx = findLineEnd(monitorLineBuf)) >= 0) {
+                String line = monitorLineBuf.substring(0, idx).trim();
+                int next = idx + 1;
+                while (next < monitorLineBuf.length()
+                        && (monitorLineBuf.charAt(next) == '\r' || monitorLineBuf.charAt(next) == '\n')) {
+                    next++;
+                }
+                monitorLineBuf.delete(0, next);
+                if (!line.isEmpty()) {
+                    monitorBatch.add(line);
+                }
+            }
+            long now = System.currentTimeMillis();
+            if (!monitorBatch.isEmpty() && (monitorBatch.size() >= 40 || (now - monitorLastFlushMs) >= 40L)) {
+                toEmit = new ArrayList<>();
+                drainMonitorBatchLocked(toEmit);
+            }
+        }
+        if (toEmit != null) {
+            emitMonitorBatch(toEmit);
+        }
+    }
+
+    private void flushMonitorBuffer() {
+        List<String> toEmit = null;
+        synchronized (monitorLock) {
+            if (!monitorBatch.isEmpty()) {
+                toEmit = new ArrayList<>();
+                drainMonitorBatchLocked(toEmit);
+            }
+        }
+        if (toEmit != null) {
+            emitMonitorBatch(toEmit);
+        }
+    }
+
+    private static String slcanBitrateCommand(int canBaud) {
+        if (canBaud >= 1000) return "S8";
+        if (canBaud >= 800) return "S7";
+        if (canBaud >= 500) return "S6";
+        if (canBaud >= 250) return "S5";
+        if (canBaud >= 125) return "S4";
+        if (canBaud >= 100) return "S3";
+        if (canBaud >= 50) return "S2";
+        if (canBaud >= 20) return "S1";
+        return "S0";
+    }
+
+    private void writeRaw(String text) throws IOException {
+        if (outputStream == null) throw new IOException("OutputStream TCP no disponible");
+        outputStream.write(text.getBytes(StandardCharsets.US_ASCII));
+        outputStream.flush();
+    }
+
+    private static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void startMonitorThread() {
+        stopMonitorThread();
+        Thread t = new Thread(() -> {
+            byte[] buf = new byte[1024];
+            while (monitorActive && isSocketOpen()) {
+                InputStream in = inputStream;
+                if (in == null) break;
+                try {
+                    int n = in.read(buf);
+                    if (n > 0) {
+                        appendMonitorChunk(new String(buf, 0, n, StandardCharsets.US_ASCII));
+                    } else if (n < 0) {
+                        if (monitorActive) {
+                            NativeTraceLogger.warn("tcp", "tcp_monitor_eof",
+                                    "Socket TCP cerrado por el adaptador durante monitor pasivo CAN");
+                        }
+                        break;
+                    }
+                } catch (SocketTimeoutException timeoutEx) {
+                    flushMonitorBuffer();
+                } catch (Exception ex) {
+                    if (monitorActive) {
+                        NativeTraceLogger.warn("tcp", "tcp_monitor_read_error",
+                                "Error leyendo stream monitor TCP: " + ex.getMessage(), errorData(ex));
+                    }
+                    break;
+                }
+            }
+            flushMonitorBuffer();
+            monitorActive = false;
+        }, "ObdTcpMonitor");
+        t.setDaemon(true);
+        monitorThread = t;
+        t.start();
+    }
+
+    private void stopMonitorThread() {
+        Thread t = monitorThread;
+        monitorThread = null;
+        if (t != null && Thread.currentThread() != t) {
+            t.interrupt();
+            try {
+                t.join(300);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    @PluginMethod
+    public void startMonitor(PluginCall call) {
+        final String dialect = call.getString("dialect", "slcan").trim().toLowerCase(Locale.US);
+        final int canBaud = call.getInt("canBaud", 500);
+        final boolean listenOnly = Boolean.TRUE.equals(call.getBoolean("listenOnly", true));
+        final String command = call.getString("command", "ATMA").trim();
+
+        ioExecutor.execute(() -> {
+            if (!isSocketOpen()) {
+                call.reject("Socket TCP no conectado", "ERR_NOT_CONNECTED");
+                return;
+            }
+            try {
+                monitorActive = false;
+                stopMonitorThread();
+                synchronized (monitorLock) {
+                    monitorLineBuf.setLength(0);
+                    monitorBatch.clear();
+                    monitorLastFlushMs = System.currentTimeMillis();
+                }
+                monitorDialect = "elm".equals(dialect) ? "elm" : "slcan";
+                drainInputQuietly();
+
+                if ("slcan".equals(monitorDialect)) {
+                    writeRaw("C\r");
+                    sleepQuietly(40);
+                    String brCmd = slcanBitrateCommand(canBaud);
+                    writeRaw(brCmd + "\r");
+                    sleepQuietly(40);
+                    String openCmd = listenOnly ? "L" : "O";
+                    writeRaw(openCmd + "\r");
+                } else {
+                    String monCmd = command.isEmpty() ? "ATMA" : command;
+                    writeRaw(monCmd + "\r");
+                }
+
+                monitorActive = true;
+                startMonitorThread();
+
+                JSObject logData = new JSObject();
+                logData.put("dialect", monitorDialect);
+                logData.put("canBaud", canBaud);
+                logData.put("listenOnly", listenOnly);
+                logData.put("host", connectedHost);
+                logData.put("port", connectedPort);
+                NativeTraceLogger.info("tcp", "tcp_monitor_started",
+                        "Monitor pasivo CAN iniciado por Wi-Fi TCP (" + monitorDialect + ")", logData);
+
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                res.put("dialect", monitorDialect);
+                res.put("canBaud", canBaud);
+                res.put("listenOnly", listenOnly);
+                call.resolve(res);
+            } catch (Exception ex) {
+                monitorActive = false;
+                stopMonitorThread();
+                NativeTraceLogger.error("tcp", "tcp_monitor_start_error",
+                        "Error iniciando monitor pasivo TCP: " + ex.getMessage(), errorData(ex));
+                closeInternal("monitor_start_error", ex);
+                call.reject("Error iniciando monitor pasivo CAN por Wi-Fi: " + ex.getMessage(), "ERR_DISCONNECTED", ex);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void stopMonitor(PluginCall call) {
+        ioExecutor.execute(() -> {
+            boolean wasActive = monitorActive;
+            monitorActive = false;
+            stopMonitorThread();
+            flushMonitorBuffer();
+            if (wasActive && isSocketOpen()) {
+                try {
+                    String stopCmd = "slcan".equals(monitorDialect) ? "C\r" : "\r";
+                    writeRaw(stopCmd);
+                    sleepQuietly(30);
+                    drainInputQuietly();
+                } catch (Exception ex) {
+                    NativeTraceLogger.warn("tcp", "tcp_monitor_stop_error",
+                            "Error deteniendo monitor pasivo TCP: " + ex.getMessage(), errorData(ex));
+                }
+            }
+            NativeTraceLogger.info("tcp", "tcp_monitor_stopped", "Monitor pasivo CAN detenido por Wi-Fi TCP");
+            JSObject res = new JSObject();
+            res.put("ok", true);
             call.resolve(res);
         });
     }
@@ -444,6 +700,13 @@ public class ElmTcpPlugin extends Plugin {
         String prevHost = connectedHost;
         int prevPort = connectedPort;
         boolean prevWifiBound = wifiBound;
+
+        monitorActive = false;
+        stopMonitorThread();
+        synchronized (monitorLock) {
+            monitorLineBuf.setLength(0);
+            monitorBatch.clear();
+        }
 
         try {
             if (inputStream != null) inputStream.close();
