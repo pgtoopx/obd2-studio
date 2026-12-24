@@ -414,6 +414,7 @@ async function uploadJsonlInChunks({ content, filename, vehicle_slug = null, vin
 
   let sessionId = null;
   let totalImported = 0;
+  let staleDeleteAttempts = 0;
 
   for (let i = 0; i < chunks.length; i++) {
     const isLast = i === chunks.length - 1;
@@ -433,17 +434,34 @@ async function uploadJsonlInChunks({ content, filename, vehicle_slug = null, vin
       payload.session_id = sessionId;
     }
 
-    let res;
-    try {
-      res = await apiFetchJson("/api/sessions/import-jsonl", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-    } catch (err) {
+    let res = null;
+    let lastErr = null;
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        res = await apiFetchJson("/api/sessions/import-jsonl", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        const transientHttp = res && !res.ok && (res.status === 429 || res.status >= 500);
+        if (transientHttp && attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 250 * attempt));
+          continue;
+        }
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 250 * attempt));
+          continue;
+        }
+      }
+    }
+    if (!res) {
       if (sessionId != null) {
         await apiFetchJson(`/api/sessions/${sessionId}`, { method: "DELETE" }).catch(() => {});
       }
-      throw err;
+      throw lastErr || new Error(`Error de red subiendo lote ${i + 1}/${chunks.length}.`);
     }
 
     if (!res.ok || !res.data?.ok) {
@@ -451,6 +469,25 @@ async function uploadJsonlInChunks({ content, filename, vehicle_slug = null, vin
         await apiFetchJson(`/api/sessions/${sessionId}`, { method: "DELETE" }).catch(() => {});
       }
       throw new Error(res.data?.error || `Error subiendo lote ${i + 1}/${chunks.length} (HTTP ${res.status}).`);
+    }
+
+    if (i === 0 && res.data.deduplicated) {
+      if (res.data.status === "importing" && res.data.session_id != null && staleDeleteAttempts < 1) {
+        staleDeleteAttempts += 1;
+        await apiFetchJson(`/api/sessions/${res.data.session_id}`, { method: "DELETE" }).catch(() => {});
+        i -= 1;
+        continue;
+      }
+      if (res.data.status === "importing") {
+        throw new Error(`La sesión incompleta #${res.data.session_id} no pudo reemplazarse automáticamente.`);
+      }
+      return {
+        ok: true,
+        session_id: res.data.session_id,
+        imported_count: res.data.total_imported_count ?? 0,
+        chunks: 1,
+        deduplicated: true,
+      };
     }
 
     sessionId = res.data.session_id;
@@ -1544,13 +1581,14 @@ async function uploadStoredRecordingToCloud(id, btnEl = null, opts = {}) {
             ended_at: rec.endedAt || null,
             protocol: rec.transport ? String(rec.transport).toUpperCase() : "JSONL",
           };
+          const hasSyncedCleanly = Boolean(rec.cloudSyncedAt && !rec.cloudSyncError && !rec.cloudSampleUploadIncomplete);
           const res = await uploadJsonlInChunks({
             content,
             filename: `grabacion_${stamp}.jsonl`,
             vehicle_slug: rec.vehicleSlug || OBDCore.ProfileStore.getActiveVehicleSlug(),
             vin: rec.vin && rec.vin !== "--" ? rec.vin : (vehicleInfo?.vin || null),
             metadata,
-            allow_duplicate: !opts.auto,
+            allow_duplicate: Boolean(!opts.auto && hasSyncedCleanly),
             onProgress: ({ chunk, totalChunks }) => {
               if (btnEl && totalChunks > 1) {
                 btnEl.innerText = `⏳ Subiendo ${chunk}/${totalChunks}...`;

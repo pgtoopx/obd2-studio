@@ -1145,15 +1145,15 @@ async function connectMode(mode, savedConn = null) {
     if (typeof renderAllSensors === "function") renderAllSensors();
     if (activeTransport?.dialect !== "slcan") {
       await refreshVehicleInfo();
+      if (vehicleInfo?.vin && vehicleInfo.vin !== "No reportado") {
+        if (autoRecording && (!autoRecording.vin || autoRecording.vin === "--")) autoRecording.vin = vehicleInfo.vin;
+        if (activeRecording && (!activeRecording.vin || activeRecording.vin === "--")) activeRecording.vin = vehicleInfo.vin;
+      }
+      if (Boolean(AppSettings.get("autoDetectOnConnect"))) {
+        await autoMatchVehicleByVin({ fromConnect: true, silentIfUnchanged: true });
+      }
+      if (typeof scanDTCs === "function") await scanDTCs();
     }
-    if (vehicleInfo?.vin && vehicleInfo.vin !== "No reportado") {
-      if (autoRecording && (!autoRecording.vin || autoRecording.vin === "--")) autoRecording.vin = vehicleInfo.vin;
-      if (activeRecording && (!activeRecording.vin || activeRecording.vin === "--")) activeRecording.vin = vehicleInfo.vin;
-    }
-    if (Boolean(AppSettings.get("autoDetectOnConnect"))) {
-      await autoMatchVehicleByVin({ fromConnect: true, silentIfUnchanged: true });
-    }
-    if (typeof scanDTCs === "function") await scanDTCs();
     if (typeof refreshSqliteSessions === "function") await refreshSqliteSessions();
     if (typeof updateClientRawCount === "function") updateClientRawCount();
     drawThermalChart();

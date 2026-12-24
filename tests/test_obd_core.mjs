@@ -3638,6 +3638,62 @@ test("ERR_MONITOR_ACTIVE does not disconnect CapacitorBluetoothTransport", async
   assert.equal(bt.mode, "ble", "ERR_MONITOR_ACTIVE must keep transport connected");
 });
 
+test("uploadJsonlInChunks retries transient 503 and short-circuits deduplicated closed sessions", async () => {
+  const sessCode = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "sessions.js"), "utf8");
+  const reqs = [];
+  let postCount = 0;
+  const sandbox = {
+    window: null,
+    document: { getElementById: () => null },
+    navigator: { onLine: true },
+    OBDCore: { ProfileStore: { getActiveVehicleSlug: () => "generic_obd2" } },
+    apiFetchJson: async (url, opts) => {
+      reqs.push([opts?.method || "GET", url]);
+      if (url === "/api/sessions/import-jsonl") {
+        postCount += 1;
+        if (postCount === 1) {
+          return { ok: false, status: 503, data: { ok: false, error: "Temporary outage" } };
+        }
+        return { ok: true, status: 201, data: { ok: true, session_id: 91, imported_count: 1, total_imported_count: 1 } };
+      }
+      return { ok: true, status: 200, data: { ok: true } };
+    },
+    console, setTimeout, clearTimeout, Date, Math, JSON, Array, Object, String, Number, Boolean, Map, Set, RegExp, Error, Promise,
+    TextEncoder, Blob,
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(sessCode, sandbox);
+
+  const okRes = await sandbox.uploadJsonlInChunks({
+    content: JSON.stringify({ command: "010C", raw_response: "7E8 04 41 0C 0C 80" }),
+    filename: "retry.jsonl",
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.session_id, 91);
+  assert.equal(postCount, 2, "must retry transient HTTP 503");
+
+  let deletedId = null;
+  let dedupStep = 0;
+  sandbox.apiFetchJson = async (url, opts) => {
+    if ((opts?.method || "GET") === "DELETE") {
+      deletedId = url;
+      return { ok: true, status: 200, data: { ok: true } };
+    }
+    dedupStep += 1;
+    if (dedupStep === 1) {
+      return { ok: true, status: 200, data: { ok: true, session_id: 23, status: "importing", total_imported_count: 10, deduplicated: true } };
+    }
+    return { ok: true, status: 200, data: { ok: true, session_id: 24, status: "closed", total_imported_count: 20, deduplicated: true } };
+  };
+  const dedupRes = await sandbox.uploadJsonlInChunks({
+    content: JSON.stringify({ command: "010C", raw_response: "7E8 04 41 0C 0C 80" }),
+    filename: "dedup.jsonl",
+  });
+  assert.equal(deletedId, "/api/sessions/23", "stale importing session must be deleted before retry");
+  assert.equal(dedupRes.session_id, 24);
+  assert.equal(dedupRes.deduplicated, true);
+});
+
 
 
 
