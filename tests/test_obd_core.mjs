@@ -3341,6 +3341,16 @@ test("VIN validation, bus status classification, BUS_SILENT idle probe, structur
   assert.equal(obdCore.classifyBusStatus("?"), "elm_error");
   assert.equal(obdCore.classifyBusStatus("7E8 03 7F 22 31"), "nrc");
   assert.equal(obdCore.classifyBusStatus("7E8 04 41 0C 0C 80"), "ok");
+  assert.equal(
+    obdCore.classifyBusStatus("7E8 10 13 41 8C 30 00 00 00\n7E8 21 00 00 00 00 00 FF FF\n7E8 22 C7 7F 00 00 00 00 FF"),
+    "ok",
+    "7F inside ISO-TP 018C payload must not trigger false-positive nrc"
+  );
+  assert.equal(
+    obdCore.parseMode09Ascii("7E8 10 14 49 02 01 4B 50 41\n7E8 21 58 36 32 45 45 53 4D\n7E8 22 50 31 33 39 31 31 33", "02"),
+    "KPAX62EESMP139113",
+    "parseMode09Ascii must strip ISO-TP PCI bytes (21/22) from ATH1 VIN responses"
+  );
 
   // Pinned root-cause errors survive ring buffer overflow
   const loggerCode = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "app-logger.js"), "utf8");

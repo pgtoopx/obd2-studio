@@ -3564,6 +3564,7 @@ class TestSessionExecutionLogging(unittest.TestCase):
                             json.dumps({"command": "0105", "raw_response": "NO DATA"}),
                             json.dumps({"command": "010D", "raw_response": "7E8 03 41 0D 00"}),
                             json.dumps({"command": "22F190", "raw_response": "7E8 03 7F 22 31"}),
+                            json.dumps({"command": "018C", "raw_response": "7E8 10 13 41 8C 30 00 00 00\n7E8 21 00 00 00 00 00 FF FF\n7E8 22 C7 7F 00 00 00 00 FF"}),
                         ]),
                         "filename": "status_and_idemp.jsonl",
                         "vin": 'KPA!X62EESM"P139113',
@@ -3581,6 +3582,7 @@ class TestSessionExecutionLogging(unittest.TestCase):
                 self.assertEqual(statuses["0105"], "no_data")
                 self.assertEqual(statuses["010D"], "ok")
                 self.assertEqual(statuses["22F190"], "nrc")
+                self.assertEqual(statuses["018C"], "ok")
 
                 st, imp_dedup_2 = _http_json(
                     f"{base}/api/sessions/import-jsonl",

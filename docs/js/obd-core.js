@@ -2389,9 +2389,26 @@
 
   function parseMode09Ascii(rawStr, pidHex) {
     if (!rawStr || /NO DATA|ERROR|UNABLE|STOPPED/i.test(rawStr)) return null;
+    const targetPid = String(pidHex || "").trim().toUpperCase();
+    if (typeof parseElmFrames === "function") {
+      const parsed = parseElmFrames(rawStr);
+      for (const frame of parsed?.frames || []) {
+        if (frame.is_negative) continue;
+        const p = frame.payload || [];
+        if (p.length > 3 && p[0] === "49" && p[1] === targetPid) {
+          let txt = "";
+          for (const hx of p.slice(3)) {
+            const code = parseInt(hx, 16);
+            if (code >= 32 && code <= 126) txt += String.fromCharCode(code);
+          }
+          const clean = txt.trim();
+          if (clean) return clean;
+        }
+      }
+    }
     const tokens = rawStr.replace(/[\r\n:]/g, " ").trim().split(/\s+/).filter((t) => /^[0-9A-Fa-f]{2}$/.test(t)).map((t) => t.toUpperCase());
     const idx = tokens.indexOf("49");
-    if (idx === -1 || tokens[idx + 1] !== pidHex.toUpperCase()) return null;
+    if (idx === -1 || tokens[idx + 1] !== targetPid) return null;
     const payload = tokens.slice(idx + 3);
     let text = "";
     for (const hx of payload) {
@@ -4493,7 +4510,10 @@
     if (/BUS INIT|UNABLE TO CONNECT|CAN ERROR/i.test(text)) return "bus_error";
     if (/NO DATA/i.test(text)) return "no_data";
     if (/^\s*\?\s*$|STOPPED|BUFFER FULL|\bERROR\b/i.test(text)) return "elm_error";
-    if (/\b7F\s+[0-9A-F]{2}\s+[0-9A-F]{2}\b/i.test(text)) return "nrc";
+    const parsed = typeof parseElmFrames === "function" ? parseElmFrames(text) : null;
+    if (parsed && Array.isArray(parsed.negative_responses) && parsed.negative_responses.length > 0) {
+      return "nrc";
+    }
     return "ok";
   }
 

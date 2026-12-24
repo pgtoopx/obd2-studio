@@ -2019,6 +2019,7 @@ def classify_bus_status(raw_response, has_nrc=False):
         return "no_data"
     if re.search(r"^\s*\?\s*$|STOPPED|BUFFER FULL|\bERROR\b", text, re.IGNORECASE):
         return "elm_error"
-    if re.search(r"\b7F\s+[0-9A-F]{2}\s+[0-9A-F]{2}\b", text, re.IGNORECASE):
+    parsed = parse_elm_frames(text)
+    if parsed.get("negative_responses"):
         return "nrc"
     return "ok"

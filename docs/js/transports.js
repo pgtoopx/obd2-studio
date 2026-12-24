@@ -744,7 +744,7 @@
         await sendInit("ATL0", 150);
         await sendInit("ATH1", 150);
         await sendInit("ATSP0", 200);
-        await sendInit("ATST32", 150);
+        await sendInit("ATST10", 150);
         const ati = await sendInit("ATI", 150);
         const sti = await sendInit("STI", 150);
         const atdp = await sendInit("ATDP", 150);
