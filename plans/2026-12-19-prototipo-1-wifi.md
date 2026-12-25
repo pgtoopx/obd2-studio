@@ -48,7 +48,15 @@ ESP32-C3 GPIO 4 -- SN65HVD230 CTX
 ESP32-C3 GPIO 5 -- SN65HVD230 CRX
 ```
 
-`SN65HVD230` VCC stays on 3.3 V, not on the Mini360 5 V output. GPIO 4 and GPIO 5 were chosen because ESP32-C3 strapping pins are GPIO 2, GPIO 8, and GPIO 9. `Rs` on this blue module is already pulled for high-speed by the onboard resistor; no extra wire. `R2` is often 120 Ω between CANH and CANL. The car bus is already terminated; if the module measures about 120 Ω off the car, remove or jumper `R2` before leaving it on the vehicle bus.
+`SN65HVD230` VCC stays on 3.3 V, not on the Mini360 5 V output. GPIO 4 and GPIO 5 were chosen because ESP32-C3 strapping pins are GPIO 2, GPIO 8, and GPIO 9. `Rs` on this blue module is already pulled for high-speed by the onboard resistor (`R1`); no extra wire.
+
+> **Correction (2026-12-25) — `R2` (120 Ω CAN termination):** The original note wrote *"remove or jumper `R2`"*. **Never jumper/bridge `R2`** — shorting those pads connects `CANH` directly to `CANL` (`0 Ω`) and takes the vehicle CAN bus offline while plugged in.
+>
+> - **Why `R2` must be removed (left open) on a vehicle:** A healthy ISO 15765-4 CAN bus already has two `120 Ω` termination resistors, one at each physical end of the harness (`120 Ω ‖ 120 Ω = 60 Ω`). The blue `SN65HVD230` breakout ships with a `120 Ω` resistor (`R2`, typically marked `121` or `1200`) between `CANH` and `CANL` for standalone bench endpoints. Plugging it into the OBD-II port adds a **third** resistor in parallel (`120 Ω ‖ 120 Ω ‖ 120 Ω = 40 Ω`), forcing every transceiver on the bus to drive ~50% more current per dominant bit and increasing edge distortion and bus-error risk (especially when transmitting in `normal` mode).
+> - **How to check:** With the module **disconnected from the vehicle and unpowered**, measure resistance (`Ω`) between `CANH` and `CANL`:
+>   - `~120 Ω` → `R2` is populated and should be removed before leaving the adapter attached in `normal` mode.
+>   - `OL` / open circuit (or high resistance) → no termination resistor present; leave as is.
+> - **How to remove:** Desolder `R2` and leave both pads **completely open and isolated** (leave `R1` untouched). Re-measure `CANH`–`CANL` afterwards to confirm open circuit (`OL`), never `0 Ω`.
 
 ## What the repo already had
 
