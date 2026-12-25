@@ -1287,6 +1287,33 @@ function _collectUdsPreconditions() {
   };
 }
 
+async function checkWicanStatusUI() {
+  if (!OBDCore.ProfileStore.backendAvailable) {
+    return _setUdsResultBox("Backend no disponible: la consulta WiCAN requiere el puente HTTP.");
+  }
+  const url = (document.getElementById("inpWicanUrl")?.value || "http://192.168.80.1").trim();
+  const badge = document.getElementById("wicanStatusBadge");
+  try {
+    const res = await apiFetchJson(`/api/adapters/wican-status?url=${encodeURIComponent(url)}`);
+    if (badge) {
+      if (!res.reachable) {
+        badge.textContent = "WiCAN: Offline";
+        badge.className = "px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-800 text-slate-400 border border-slate-700";
+      } else if (res.ready_for_active_tx) {
+        badge.textContent = `WiCAN: ${res.can_mode || "normal"}`;
+        badge.className = "px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40";
+      } else {
+        badge.textContent = `WiCAN: ${res.can_mode || "warn"}`;
+        badge.className = "px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40";
+      }
+    }
+    _setUdsResultBox(res);
+  } catch (err) {
+    if (badge) badge.textContent = "WiCAN: Error";
+    _setUdsResultBox(`Error consultando WiCAN: ${err?.message || err}`);
+  }
+}
+
 async function refreshUdsStatusUI() {
   if (!OBDCore.ProfileStore.backendAvailable) {
     return _setUdsResultBox("Backend no disponible: los controles UDS requieren el puente HTTP.");

@@ -75,7 +75,7 @@ def _group_can_signals(signals):
     return groups, meta
 
 
-def export_dbc(signals, vehicle_meta=None, include_comments=True, include_val_tables=True):
+def export_dbc(signals, vehicle_meta=None, include_comments=True, include_val_tables=True, message_comments=None):
     """
     Export OBD2 Studio `CAN:<CAN_ID>` signals into a Vector `.dbc` string.
     Designed to round-trip losslessly through `dbc_importer.parse_dbc()`.
@@ -108,6 +108,16 @@ def export_dbc(signals, vehicle_meta=None, include_comments=True, include_val_ta
         msg_name = f"MSG_{can_id_hex}"
         dlc = m["dlc"]
         lines.append(f"BO_ {m['raw_id']} {msg_name}: {dlc} {header_name}")
+        if include_comments and message_comments:
+            bo_comment = (
+                message_comments.get(can_id_hex)
+                or message_comments.get(f"0x{can_id_hex}")
+                or message_comments.get(f"0X{can_id_hex}")
+            )
+            if bo_comment:
+                escaped_bo = str(bo_comment).strip().replace('"', '\\"')
+                if escaped_bo:
+                    cm_lines.append(f'CM_ BO_ {m["raw_id"]} "{escaped_bo}";')
 
         seen_names = set()
         for sig in groups[can_id_hex]:

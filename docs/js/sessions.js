@@ -2198,3 +2198,83 @@ function triggerDownload(filename, content, mime) {
   a.click();
   URL.revokeObjectURL(url);
 }
+
+function _parseWindowPair(raw, label) {
+  const parts = String(raw || "").split(/[\s,;:-]+/).filter(Boolean).map(Number);
+  if (parts.length !== 2 || parts.some((n) => !Number.isFinite(n))) {
+    throw new Error(`${label} inválida (usa formato inicio,fin en segundos, ej. 0,5)`);
+  }
+  return parts;
+}
+
+async function runCanDiffUI() {
+  const outEl = document.getElementById("canDiffResult");
+  if (!OBDCore.ProfileStore.backendAvailable) {
+    if (outEl) outEl.textContent = "Conecta el backend para ejecutar Diff CAN A/B.";
+    return;
+  }
+  let winA;
+  let winB;
+  try {
+    winA = _parseWindowPair(document.getElementById("canDiffWinA")?.value, "Ventana A");
+    winB = _parseWindowPair(document.getElementById("canDiffWinB")?.value, "Ventana B");
+  } catch (err) {
+    if (outEl) outEl.textContent = err.message;
+    return;
+  }
+
+  const sidRaw = (document.getElementById("canDiffSessionId")?.value || "").trim();
+  const payload = {
+    window_a: winA,
+    window_b: winB,
+    ignore_counters: Boolean(document.getElementById("canDiffIgnoreCounters")?.checked),
+    ignore_checksums: Boolean(document.getElementById("canDiffIgnoreChecksums")?.checked),
+  };
+
+  if (sidRaw) {
+    payload.session_id = Number(sidRaw);
+  } else {
+    const entries = Array.isArray(currentRawRows) ? currentRawRows : (activeTransport?.getRawBusLogs?.() || []);
+    if (!entries.length) {
+      if (outEl) outEl.textContent = "No hay sesión ni buffer local cargado. Indica un ID de sesión o carga el buffer.";
+      return;
+    }
+    payload.entries = entries;
+  }
+
+  if (outEl) outEl.textContent = "Analizando ventanas CAN...";
+  try {
+    const res = await apiFetchJson("/api/can/diff", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (!res?.ok) {
+      if (outEl) outEl.textContent = `Error: ${res?.error || "Sin tramas pasivas"}`;
+      return;
+    }
+    const lines = [
+      `IDs vistos: ${res.can_ids_seen} | Duración: ${res.duration_s}s | Bits: ${res.top_bit_changes?.length || 0} | Bytes: ${res.top_byte_changes?.length || 0} | Words: ${res.top_word_changes?.length || 0}`,
+    ];
+    if (res.top_bit_changes?.length) {
+      lines.push("\nTOP BITS (A -> B):");
+      for (const b of res.top_bit_changes.slice(0, 15)) {
+        lines.push(`  0x${b.can_id} B${b.byte}[${b.bit}] (bix=${b.bix_msb0}): ${b.rate_a} -> ${b.rate_b} (score=${b.score})`);
+      }
+    }
+    if (res.top_word_changes?.length) {
+      lines.push("\nTOP WORDS u16-BE (A -> B):");
+      for (const w of res.top_word_changes.slice(0, 10)) {
+        lines.push(`  0x${w.can_id} B${w.byte_start}:B${w.byte_start + 1}: ${w.mean_a} -> ${w.mean_b} (Δ=${w.delta_mean}, score=${w.score})`);
+      }
+    }
+    if (res.top_byte_changes?.length && !res.top_bit_changes?.length) {
+      lines.push("\nTOP BYTES (A -> B):");
+      for (const by of res.top_byte_changes.slice(0, 12)) {
+        lines.push(`  0x${by.can_id} B${by.byte}: ${by.mean_a} -> ${by.mean_b} (Δ=${by.delta_mean}, score=${by.score})`);
+      }
+    }
+    if (outEl) outEl.textContent = lines.join("\n");
+  } catch (err) {
+    if (outEl) outEl.textContent = `Error: ${err?.message || err}`;
+  }
+}

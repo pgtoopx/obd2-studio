@@ -208,8 +208,13 @@ class TestDbcExporterAndCodecGen(unittest.TestCase):
         from dbc_exporter import export_dbc
 
         original = self._sample_signals()
-        dbc_text = export_dbc(original, vehicle_meta={"name": "Musso D22DTR"})
+        dbc_text = export_dbc(
+            original,
+            vehicle_meta={"name": "Musso D22DTR"},
+            message_comments={"308": "Engine torque and RPM frame"},
+        )
         self.assertIn("BO_ ", dbc_text)
+        self.assertIn('CM_ BO_ 776 "Engine torque and RPM frame";', dbc_text)
         self.assertIn("VAL_ ", dbc_text)
         self.assertIn("CM_ SG_ ", dbc_text)
 
