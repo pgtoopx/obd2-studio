@@ -125,6 +125,14 @@ function renderModulesAndFunctions() {
       : `<option value="ECM">ECM (7E0→7E8)</option>`;
     if (prev && modules.some((m) => m.code === prev)) sweepSel.value = prev;
   }
+  const udsSel = document.getElementById("udsCtrlModuleSelect");
+  if (udsSel) {
+    const prev = udsSel.value;
+    udsSel.innerHTML = modules.length
+      ? modules.map((m) => `<option value="${escapeHtml(m.code)}">${escapeHtml(m.code)} (${escapeHtml(m.tx_id)}→${escapeHtml(m.rx_id || "*")})</option>`).join("")
+      : `<option value="ECM">ECM (7E0→7E8)</option>`;
+    if (prev && modules.some((m) => m.code === prev)) udsSel.value = prev;
+  }
 }
 
 async function runEcuDiscovery() {
@@ -1247,4 +1255,177 @@ function renderReadinessResult(res) {
       </div>
     </div>
   `;
+}
+
+// --- Controles Bidireccionales UDS (Fase 2) ---
+let _udsExtendedActive = false;
+
+function _setUdsResultBox(obj) {
+  const el = document.getElementById("udsCtrlResult");
+  if (!el) return;
+  el.textContent = typeof obj === "string" ? obj : JSON.stringify(obj, null, 2);
+}
+
+function _updateUdsSessionBadge(active, sessionType = "01") {
+  _udsExtendedActive = Boolean(active);
+  const badge = document.getElementById("udsSessionBadge");
+  const btn = document.getElementById("btnUdsSession");
+  if (badge) {
+    badge.textContent = `10 ${sessionType || (active ? "03" : "01")}`;
+    badge.className = active
+      ? "px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40"
+      : "px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-800 text-slate-300 border border-slate-700";
+  }
+  if (btn) btn.textContent = active ? "Cerrar 10 01" : "Abrir 10 03";
+}
+
+function _collectUdsPreconditions() {
+  return {
+    require_koeo: Boolean(document.getElementById("udsPreKoeo")?.checked),
+    require_speed_zero: Boolean(document.getElementById("udsPreSpeedZero")?.checked),
+    min_battery_v: document.getElementById("udsPreBattery")?.checked ? 11.8 : null,
+  };
+}
+
+async function refreshUdsStatusUI() {
+  if (!OBDCore.ProfileStore.backendAvailable) {
+    return _setUdsResultBox("Backend no disponible: los controles UDS requieren el puente HTTP.");
+  }
+  try {
+    const res = await apiFetchJson("/api/uds/status");
+    _updateUdsSessionBadge(res.session_active, res.session_type);
+    _setUdsResultBox(res);
+  } catch (err) {
+    _setUdsResultBox(`Error consultando estado UDS: ${err?.message || err}`);
+  }
+}
+
+async function udsToggleExtendedSession() {
+  if (!OBDCore.ProfileStore.backendAvailable) {
+    return showConnAlert("Conecta el backend para abrir sesión UDS.", "warning");
+  }
+  const modCode = document.getElementById("udsCtrlModuleSelect")?.value || "ECM";
+  try {
+    const res = await apiFetchJson("/api/uds/session", {
+      method: "POST",
+      body: JSON.stringify({
+        action: _udsExtendedActive ? "close" : "open",
+        module_code: modCode,
+        session_type: "03",
+        keepalive: true,
+        vehicle_slug: OBDCore.ProfileStore.getActiveVehicleSlug(),
+      }),
+    });
+    const nextActive = res.ok ? !_udsExtendedActive : _udsExtendedActive;
+    _updateUdsSessionBadge(nextActive, nextActive ? "03" : "01");
+    _setUdsResultBox(res);
+    showConnAlert(res.ok ? "Sesión UDS actualizada." : (res.error || "Error cambiando sesión UDS."), res.ok ? "success" : "error");
+  } catch (err) {
+    _setUdsResultBox(`Error: ${err?.message || err}`);
+  }
+}
+
+async function udsReturnAllControlsUI() {
+  if (!OBDCore.ProfileStore.backendAvailable) {
+    return showConnAlert("Conecta el backend para devolver controles.", "warning");
+  }
+  try {
+    const res = await apiFetchJson("/api/uds/return-all", { method: "POST", body: JSON.stringify({}) });
+    _updateUdsSessionBadge(false, "01");
+    _setUdsResultBox(res);
+    showConnAlert(res.ok ? "Controles devueltos a la ECU (2F 00 + 10 01)." : (res.error || "Error devolviendo controles."), res.ok ? "success" : "error");
+  } catch (err) {
+    _setUdsResultBox(`Error: ${err?.message || err}`);
+  }
+}
+
+async function runUdsBidirectionalAction() {
+  if (!OBDCore.ProfileStore.backendAvailable) {
+    return showConnAlert("Conecta el backend para ejecutar controles UDS.", "warning");
+  }
+  const service = document.getElementById("udsCtrlService")?.value || "probe_routine";
+  const modCode = document.getElementById("udsCtrlModuleSelect")?.value || "ECM";
+  const rawId = (document.getElementById("udsCtrlId")?.value || "").trim().toUpperCase();
+  const rawParam = (document.getElementById("udsCtrlParam")?.value || "").trim();
+  const slug = OBDCore.ProfileStore.getActiveVehicleSlug();
+  const preconditions = _collectUdsPreconditions();
+
+  if (!rawId) return showConnAlert("Ingresa un DID o Routine ID en hexadecimal.", "error");
+
+  try {
+    if (service === "probe_routine" || service === "probe_io") {
+      const ids = rawId.split(/[\s,;]+/).filter(Boolean);
+      const res = await apiFetchJson("/api/uds/probe", {
+        method: "POST",
+        body: JSON.stringify({
+          kind: service === "probe_io" ? "io_control" : "routine",
+          ids,
+          module_code: modCode,
+          vehicle_slug: slug,
+        }),
+      });
+      _setUdsResultBox(res);
+      return;
+    }
+
+    if (service === "restore_did") {
+      const res = await apiFetchJson("/api/uds/restore-did", {
+        method: "POST",
+        body: JSON.stringify({ did: rawId, module_code: modCode, vehicle_slug: slug }),
+      });
+      _setUdsResultBox(res);
+      return;
+    }
+
+    const ok = await showAppConfirm(
+      `Se enviará una operación ${service} al módulo ${modCode} (${rawId}). Verifica condiciones de seguridad del vehículo antes de continuar.`,
+      { title: "Confirmar control UDS", confirmLabel: "Enviar", danger: true }
+    );
+    if (!ok) return;
+
+    let res;
+    if (service === "io_control") {
+      const [cp, optHex] = rawParam.split(":");
+      res = await apiFetchJson("/api/uds/io-control", {
+        method: "POST",
+        body: JSON.stringify({
+          did: rawId,
+          control_param: (cp || "return_control").trim().toLowerCase(),
+          option_bytes: optHex ? optHex.trim() : null,
+          module_code: modCode,
+          preconditions,
+          vehicle_slug: slug,
+        }),
+      });
+    } else if (service === "routine_control") {
+      const [sf, optHex] = rawParam.split(":");
+      res = await apiFetchJson("/api/uds/routine-control", {
+        method: "POST",
+        body: JSON.stringify({
+          routine_id: rawId,
+          subfunction: (sf || "results").trim().toLowerCase(),
+          option_bytes: optHex ? optHex.trim() : null,
+          module_code: modCode,
+          preconditions,
+          vehicle_slug: slug,
+        }),
+      });
+    } else if (service === "write_did") {
+      res = await apiFetchJson("/api/uds/write-did", {
+        method: "POST",
+        body: JSON.stringify({
+          did: rawId,
+          data_bytes: rawParam,
+          module_code: modCode,
+          preconditions,
+          backup: true,
+          vehicle_slug: slug,
+        }),
+      });
+    }
+    _setUdsResultBox(res);
+    showConnAlert(res?.ok ? "Operación UDS completada." : (res?.error || "Operación rechazada/bloqueada."), res?.ok ? "success" : "warning");
+  } catch (err) {
+    _setUdsResultBox(`Error: ${err?.message || err}`);
+  }
 }

@@ -680,6 +680,64 @@
             Configura el rango hexadecimal (ej. <code class="text-slate-200">F180</code>–<code class="text-slate-200">F19F</code>) y presiona <strong>Iniciar Barrido DIDs</strong>.
           </div>
         </div>
+
+        <div id="udsBidirectionalPanel" class="glass-card panel-compact shadow border-t-2 border-t-amber-500/60 space-y-2.5">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                <span>Controles Bidireccionales UDS</span>
+                <span id="udsSessionBadge" class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-800 text-slate-300 border border-slate-700">10 01</span>
+              </h3>
+              <p class="text-[11px] text-slate-400">Sesión extendida (<code class="text-slate-200">10 03</code> + <code class="text-slate-200">3E 80</code>), actuadores <code class="text-slate-200">2F</code>, rutinas <code class="text-slate-200">31</code>, escritura <code class="text-slate-200">2E</code> con respaldo y probe NRC no destructivo.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" onclick="udsToggleExtendedSession()" id="btnUdsSession" class="min-h-[36px] px-3 py-1.5 rounded-xl text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-500/40 transition">Abrir 10 03</button>
+              <button type="button" onclick="udsReturnAllControlsUI()" class="min-h-[36px] px-3 py-1.5 rounded-xl text-[11px] font-bold bg-rose-500/25 hover:bg-rose-500/35 text-rose-200 border border-rose-500/50 transition">Devolver Todo (2F 00)</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+            <div>
+              <label for="udsCtrlModuleSelect" class="block text-[11px] text-slate-300 mb-1">Módulo ECU</label>
+              <select id="udsCtrlModuleSelect" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-slate-200 font-mono"></select>
+            </div>
+            <div>
+              <label for="udsCtrlService" class="block text-[11px] text-slate-300 mb-1">Operación</label>
+              <select id="udsCtrlService" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-slate-200">
+                <option value="probe_routine">Probe seguro rutinas (31 03)</option>
+                <option value="probe_io">Probe seguro actuadores (2F 00)</option>
+                <option value="io_control">0x2F Actuador (IO Control)</option>
+                <option value="routine_control">0x31 Rutina (Routine Control)</option>
+                <option value="write_did">0x2E Escribir DID (con backup)</option>
+                <option value="restore_did">Restaurar backup DID (0x2E)</option>
+              </select>
+            </div>
+            <div>
+              <label for="udsCtrlId" class="block text-[11px] text-slate-300 mb-1">DID / Routine ID (hex o lista coma)</label>
+              <input id="udsCtrlId" type="text" value="0100,0101" placeholder="D101" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono uppercase focus:outline-none focus:border-amber-500" />
+            </div>
+            <div>
+              <label for="udsCtrlParam" class="block text-[11px] text-slate-300 mb-1">Subfunción / Payload hex</label>
+              <input id="udsCtrlParam" type="text" value="results" placeholder="return_control | short_term_adjust:01" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[13px] sm:text-xs text-white font-mono focus:outline-none focus:border-amber-500" />
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div class="flex flex-wrap items-center gap-3 text-slate-300">
+              <label class="flex items-center gap-1.5 cursor-pointer"><input id="udsPreKoeo" type="checkbox" checked class="accent-amber-500" /> KOEO (0 RPM)</label>
+              <label class="flex items-center gap-1.5 cursor-pointer"><input id="udsPreSpeedZero" type="checkbox" checked class="accent-amber-500" /> 0 km/h</label>
+              <label class="flex items-center gap-1.5 cursor-pointer"><input id="udsPreBattery" type="checkbox" checked class="accent-amber-500" /> &ge; 11.8 V</label>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="refreshUdsStatusUI()" class="min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">Estado</button>
+              <button type="button" onclick="runUdsBidirectionalAction()" class="min-h-[34px] px-3.5 py-1 rounded-lg font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition">Ejecutar</button>
+            </div>
+          </div>
+
+          <div id="udsCtrlResult" class="text-[11px] font-mono text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-3 whitespace-pre-wrap">
+            Listo. Se recomienda iniciar con Probe seguro (<code class="text-slate-200">31 03</code> / <code class="text-slate-200">2F 00</code>) para mapear NRC sin activar salidas.
+          </div>
+        </div>
       </div>
     </section>
 
@@ -1036,6 +1094,12 @@
               </button>
               <button onclick="openDbcImportModal()" class="min-h-[36px] sm:min-h-0 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/40 transition">
                 📥 Importar .DBC
+              </button>
+              <button onclick="exportVehicleDbc()" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-purple-200 border border-purple-500/30 transition">
+                Exportar .DBC
+              </button>
+              <button onclick="generateVehicleCodec('python')" class="min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-emerald-200 border border-emerald-500/30 transition">
+                Codec .py
               </button>
               <button onclick="scanAllSensors()" id="btnScanAll" class="min-h-[36px] sm:min-h-0 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 transition">
                 ⚡ Barrido Completo

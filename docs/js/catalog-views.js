@@ -323,6 +323,58 @@ function closeDbcImportModal() {
   document.getElementById("dbcImportModal")?.classList.add("hidden");
 }
 
+function _triggerTextDownload(filename, content, mimeType = "text/plain;charset=utf-8") {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function exportVehicleDbc() {
+  const slug = OBDCore.ProfileStore.getActiveVehicleSlug();
+  if (!slug) return showConnAlert("No hay vehículo activo.", "error");
+  if (!OBDCore.ProfileStore.backendAvailable) {
+    return showConnAlert("Conecta el backend para exportar .DBC.", "warning");
+  }
+  try {
+    const res = await apiFetchJson(`/api/vehicles/${encodeURIComponent(slug)}/export-dbc?format=json`);
+    if (!res?.ok || !res.dbc_text) {
+      return showConnAlert(res?.error || "No se pudo exportar .DBC.", "error");
+    }
+    _triggerTextDownload(`${slug}.dbc`, res.dbc_text);
+    showConnAlert(`Archivo ${slug}.dbc descargado.`, "success");
+  } catch (err) {
+    showConnAlert(`Error exportando .DBC: ${err?.message || err}`, "error");
+  }
+}
+
+async function generateVehicleCodec(language = "python") {
+  const slug = OBDCore.ProfileStore.getActiveVehicleSlug();
+  if (!slug) return showConnAlert("No hay vehículo activo.", "error");
+  if (!OBDCore.ProfileStore.backendAvailable) {
+    return showConnAlert("Conecta el backend para generar codecs CAN.", "warning");
+  }
+  try {
+    const res = await apiFetchJson(`/api/vehicles/${encodeURIComponent(slug)}/generate-codec`, {
+      method: "POST",
+      body: JSON.stringify({ language }),
+    });
+    if (!res?.ok || !res.code) {
+      return showConnAlert(res?.error || "No se pudo generar el codec.", "error");
+    }
+    const ext = language === "javascript" ? "mjs" : "py";
+    _triggerTextDownload(`${slug}_codec.${ext}`, res.code);
+    showConnAlert(`Codec ${slug}_codec.${ext} generado.`, "success");
+  } catch (err) {
+    showConnAlert(`Error generando codec: ${err?.message || err}`, "error");
+  }
+}
+
 async function loadDbcFileToModal(ev) {
   const file = ev?.target?.files?.[0];
   if (!file) return;
