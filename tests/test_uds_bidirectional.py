@@ -206,16 +206,61 @@ class TestUdsSessionManagerAndProbe(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *a): return False
 
-        with patch("urllib.request.urlopen", return_value=_Resp(payload)):
+        with patch("urllib.request.OpenerDirector.open", return_value=_Resp(payload)):
             st = check_wican_status("http://192.168.80.1")
         self.assertTrue(st["reachable"])
         self.assertFalse(st["ready_for_active_tx"])
         self.assertTrue(any("listen_only" in w for w in st["warnings"]))
 
-        with patch("urllib.request.urlopen", side_effect=OSError("unreachable")):
+        with patch("urllib.request.OpenerDirector.open", side_effect=OSError("unreachable")):
             off = check_wican_status("http://192.168.80.1")
         self.assertFalse(off["reachable"])
         self.assertFalse(off["ready_for_active_tx"])
+
+        # SSRF guard: public hosts and cloud link-local metadata must be rejected without network I/O
+        with patch("urllib.request.OpenerDirector.open", side_effect=AssertionError("must not open disallowed host")):
+            meta = check_wican_status("http://169.254.169.254")
+            pub = check_wican_status("http://93.184.216.34")
+        self.assertFalse(meta["reachable"])
+        self.assertIn("not allowed", meta["error"])
+        self.assertFalse(pub["reachable"])
+        self.assertIn("not allowed", pub["error"])
+
+    def test_probe_rejects_string_ids_and_oversized_list(self):
+        from uds_bidirectional import probe_uds_capabilities
+
+        ecu = FakeEcuTransport()
+        with self.assertRaises(ValueError):
+            probe_uds_capabilities(ecu, kind="routine", ids="0100")
+        with self.assertRaises(ValueError):
+            probe_uds_capabilities(ecu, kind="routine", ids=[f"{i:04X}" for i in range(300)])
+
+    def test_write_did_validates_payload_before_backup_read(self):
+        from uds_bidirectional import UdsSessionManager
+
+        ecu = FakeEcuTransport()
+        mgr = UdsSessionManager(ecu)
+        with self.assertRaises(ValueError):
+            mgr.write_did("F190", [], backup=True)
+        self.assertEqual(ecu.commands, [])
+
+    def test_reopen_session_uses_isolated_stop_event_per_thread(self):
+        from uds_bidirectional import UdsSessionManager
+
+        ecu = FakeEcuTransport()
+        mgr = UdsSessionManager(ecu, keepalive_interval_s=0.05)
+        self.assertTrue(mgr.open_session("03", start_keepalive=True)["ok"])
+        ev1 = mgr._stop_event
+        t1 = mgr._keepalive_thread
+        self.assertIsNotNone(ev1)
+        self.assertTrue(mgr.open_session("03", start_keepalive=True)["ok"])
+        ev2 = mgr._stop_event
+        self.assertTrue(ev1.is_set())
+        self.assertIsNot(ev1, ev2)
+        self.assertFalse(ev2.is_set())
+        t1.join(timeout=1.0)
+        self.assertFalse(t1.is_alive())
+        mgr.close_session()
 
 
 if __name__ == "__main__":

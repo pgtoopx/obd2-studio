@@ -912,8 +912,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if path == "/api/can/diff":
             wa = body.get("window_a")
             wb = body.get("window_b")
-            if not (isinstance(wa, (list, tuple)) and len(wa) == 2 and isinstance(wb, (list, tuple)) and len(wb) == 2):
-                return self._send_json({"ok": False, "error": "'window_a' and 'window_b' must be [start, end] pairs"}, 400)
+            def _is_num(x):
+                return isinstance(x, (int, float)) and not isinstance(x, bool)
+            if not (isinstance(wa, (list, tuple)) and len(wa) == 2 and all(_is_num(v) for v in wa)
+                    and isinstance(wb, (list, tuple)) and len(wb) == 2 and all(_is_num(v) for v in wb)):
+                return self._send_json({"ok": False, "error": "'window_a' and 'window_b' must be numeric [start, end] pairs"}, 400)
             try:
                 min_chg = _parse_float_param(body.get("min_change_ratio", 0.5), 0.5, min_val=0.05, max_val=1.0, name="min_change_ratio")
                 if body.get("session_id") is not None:
@@ -931,6 +934,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     entries = body.get("entries")
                     if entries is None:
                         entries = body.get("content", "")
+                    if not isinstance(entries, (list, str)):
+                        return self._send_json({"ok": False, "error": "'entries' must be a list or raw text string"}, 400)
                     res = diff_can_windows(
                         entries,
                         window_a=(wa[0], wa[1]),
@@ -939,7 +944,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                         ignore_counters=bool(body.get("ignore_counters", True)),
                         ignore_checksums=bool(body.get("ignore_checksums", True)),
                     )
-            except (ValueError, _BadRequestError) as exc:
+            except (ValueError, TypeError, _BadRequestError) as exc:
                 return self._send_json({"ok": False, "error": str(exc)}, 400)
             return self._send_json(res, status=200 if res.get("ok") else 400)
 
@@ -1006,9 +1011,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
             return self._send_json(res, status=200 if res.get("ok") else 400)
 
         if path == "/api/uds/probe":
+            ids = body.get("ids")
+            if not isinstance(ids, list) or len(ids) > 256:
+                return self._send_json({"ok": False, "error": "'ids' must be a list of up to 256 hex IDs"}, 400)
             res = self._bridge.uds_probe_capabilities(
                 kind=body.get("kind", "routine"),
-                ids=body.get("ids") or [],
+                ids=ids,
                 module_code=body.get("module_code"),
                 vehicle_slug=body.get("vehicle_slug"),
             )

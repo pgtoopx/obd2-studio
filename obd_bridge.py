@@ -1557,17 +1557,24 @@ class OBDBridge:
             self._poller_paused = False
             self.stop_bus_monitor()
         try:
-            # Safety: return any active 0x2F IO controls and close extended session before socket teardown
+            # Safety: always stop keepalive & clear UDS state; return active 0x2F controls if still connected
             uds_mgr = self._uds_mgr
             if uds_mgr is not None:
-                snap = uds_mgr.snapshot()
-                if snap["session_active"] or snap["active_io_controls"]:
+                try:
+                    with self._bus_lock:
+                        snap = uds_mgr.snapshot()
+                        if (snap["session_active"] or snap["active_io_controls"]) and self._is_connected():
+                            uds_mgr.close_session()
+                        else:
+                            uds_mgr.reset_local_state()
+                except Exception:
                     try:
-                        with self._bus_lock:
-                            if self._is_connected():
-                                uds_mgr.close_session()
+                        uds_mgr.reset_local_state()
                     except Exception:
                         pass
+                self._uds_module_code = None
+                self._uds_tx_id = None
+                self._uds_rx_id = None
             with self._bus_lock:
                 if self.mode == "slcan" and self.sock:
                     try:
@@ -3917,7 +3924,10 @@ class OBDBridge:
                 return {"ok": False, "error": "Detén el monitor pasivo antes de abrir una sesión UDS"}
             eff_code, _ = self._uds_select_module(module_code=module_code, vehicle_slug=vehicle_slug)
             mgr = self._ensure_uds_manager()
-            res = mgr.open_session(session_type=session_type, start_keepalive=bool(keepalive))
+            try:
+                res = mgr.open_session(session_type=session_type, start_keepalive=bool(keepalive))
+            except (ValueError, TypeError) as exc:
+                return {"ok": False, "error": str(exc)}
             res["module_code"] = eff_code
             return res
 
@@ -3927,8 +3937,16 @@ class OBDBridge:
             return {"ok": True, "status": "default_session", "returned_controls": []}
         with self._bus_lock:
             if not self._is_connected():
+                mgr.reset_local_state()
+                self._uds_module_code = None
+                self._uds_tx_id = None
+                self._uds_rx_id = None
                 return {"ok": True, "status": "disconnected", "returned_controls": []}
-            return mgr.close_session()
+            res = mgr.close_session()
+            self._uds_module_code = None
+            self._uds_tx_id = None
+            self._uds_rx_id = None
+            return res
 
     def uds_return_all_controls(self):
         mgr = self._uds_mgr
@@ -3941,6 +3959,8 @@ class OBDBridge:
             return {"ok": bool(res.get("ok", True)), "returned_controls": res.get("returned_controls", []), "session_closed": True}
 
     def uds_io_control(self, did, control_param, option_bytes=None, module_code=None, preconditions=None, force=False, vehicle_slug=None):
+        if preconditions is not None and not isinstance(preconditions, dict):
+            return {"ok": False, "error": "'preconditions' must be an object"}
         is_release = str(control_param or "").strip().lower() in ("return_control", "00", "reset_to_default", "01")
         tel = self._uds_telemetry_snapshot()
         interlocks = evaluate_safety_interlocks(preconditions, tel)
@@ -3962,6 +3982,8 @@ class OBDBridge:
             return res
 
     def uds_routine_control(self, routine_id, subfunction, option_bytes=None, module_code=None, preconditions=None, force=False, vehicle_slug=None):
+        if preconditions is not None and not isinstance(preconditions, dict):
+            return {"ok": False, "error": "'preconditions' must be an object"}
         is_readonly = str(subfunction or "").strip().lower() in ("results", "request_results", "03", "stop", "02")
         tel = self._uds_telemetry_snapshot()
         interlocks = evaluate_safety_interlocks(preconditions, tel)
@@ -3983,6 +4005,8 @@ class OBDBridge:
             return res
 
     def uds_write_did(self, did, data_bytes, module_code=None, preconditions=None, backup=True, force=False, vehicle_slug=None):
+        if preconditions is not None and not isinstance(preconditions, dict):
+            return {"ok": False, "error": "'preconditions' must be an object"}
         tel = self._uds_telemetry_snapshot()
         interlocks = evaluate_safety_interlocks(preconditions, tel)
         if not interlocks["allowed"] and not force:

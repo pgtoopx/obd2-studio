@@ -156,14 +156,26 @@ class TestPhase1And2Integration(unittest.TestCase):
         self.assertEqual(st, 409)
         self.assertTrue(blocked["blocked"])
 
-        # MCP refuses active 0x2F, 0x31 start, and 0x2E without confirm=true
+        # MCP refuses active 0x2F, 0x31 start, and 0x2E without strict boolean confirm=true
         _, m_io = self._call_mcp("uds_io_control", {"did": "D101", "control_param": "short_term_adjust"})
         self.assertFalse(m_io["ok"])
         self.assertIn("confirm=true", m_io["error"])
-        _, m_rt = self._call_mcp("uds_routine_control", {"routine_id": "0301", "subfunction": "start"})
+        _, m_io_str = self._call_mcp("uds_io_control", {"did": "D101", "control_param": "short_term_adjust", "confirm": "false"})
+        self.assertFalse(m_io_str["ok"])
+        _, m_rt = self._call_mcp("uds_routine_control", {"routine_id": "0301", "subfunction": "start", "confirm": 1})
         self.assertFalse(m_rt["ok"])
-        _, m_wr = self._call_mcp("uds_write_did", {"did": "F190", "data_bytes": "4142"})
+        _, m_wr = self._call_mcp("uds_write_did", {"did": "F190", "data_bytes": "4142", "confirm": "no"})
         self.assertFalse(m_wr["ok"])
+
+        # HTTP input validation returns 400 (never 500)
+        st, _ = self._http_json("POST", "/api/uds/session", {"action": "open", "session_type": "ZZ"})
+        self.assertEqual(st, 400)
+        st, _ = self._http_json("POST", "/api/uds/probe", {"kind": "routine", "ids": "0100"})
+        self.assertEqual(st, 400)
+        st, _ = self._http_json("POST", "/api/uds/io-control", {"did": "D101", "control_param": "short_term_adjust", "preconditions": "bad"})
+        self.assertEqual(st, 400)
+        st, _ = self._http_json("POST", "/api/can/diff", {"entries": [], "window_a": [None, 1], "window_b": [2, 3]})
+        self.assertEqual(st, 400)
 
         # Probe endpoint works safely against demo bridge
         st, probe_res = self._http_json(
@@ -172,6 +184,15 @@ class TestPhase1And2Integration(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertTrue(probe_res["ok"])
         self.assertEqual(probe_res["probed_count"], 2)
+
+        # B1: disconnect() cleans up UDS keepalive & stale state even when mode already flipped to disconnected
+        st, _ = self._http_json("POST", "/api/uds/session", {"action": "open", "module_code": "ECM"})
+        self.assertEqual(st, 200)
+        self.bridge.mode = "disconnected"  # simulate unexpected socket drop
+        self.bridge.disconnect()
+        uds_after = self.bridge.get_uds_status()
+        self.assertFalse(uds_after["session_active"])
+        self.assertFalse(uds_after["keepalive_running"])
 
 
 if __name__ == "__main__":

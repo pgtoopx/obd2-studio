@@ -774,15 +774,22 @@ class OBDMcpServer:
     def _t_diff_can_windows(self, args):
         wa = args.get("window_a")
         wb = args.get("window_b")
-        if not (isinstance(wa, list) and len(wa) == 2 and isinstance(wb, list) and len(wb) == 2):
-            raise ValueError("'window_a' and 'window_b' must be [start, end] pairs")
+        def _is_num(x):
+            return isinstance(x, (int, float)) and not isinstance(x, bool)
+        if not (isinstance(wa, list) and len(wa) == 2 and all(_is_num(v) for v in wa)
+                and isinstance(wb, list) and len(wb) == 2 and all(_is_num(v) for v in wb)):
+            raise ValueError("'window_a' and 'window_b' must be numeric [start, end] pairs")
+        min_chg = max(0.05, min(1.0, float(args.get("min_change_ratio", 0.5))))
         if args.get("session_id") is not None:
+            sid = int(args["session_id"])
+            if sid < 1:
+                raise ValueError("'session_id' must be >= 1")
             return diff_session_windows(
                 self._db,
-                int(args["session_id"]),
+                sid,
                 window_a=(wa[0], wa[1]),
                 window_b=(wb[0], wb[1]),
-                min_change_ratio=float(args.get("min_change_ratio", 0.5)),
+                min_change_ratio=min_chg,
                 ignore_counters=bool(args.get("ignore_counters", True)),
                 ignore_checksums=bool(args.get("ignore_checksums", True)),
             )
@@ -790,7 +797,7 @@ class OBDMcpServer:
             args.get("entries") or args.get("content") or "",
             window_a=(wa[0], wa[1]),
             window_b=(wb[0], wb[1]),
-            min_change_ratio=float(args.get("min_change_ratio", 0.5)),
+            min_change_ratio=min_chg,
             ignore_counters=bool(args.get("ignore_counters", True)),
             ignore_checksums=bool(args.get("ignore_checksums", True)),
         )
@@ -830,16 +837,19 @@ class OBDMcpServer:
         return res
 
     def _t_uds_probe_capabilities(self, args):
+        ids = args.get("ids")
+        if not isinstance(ids, list) or len(ids) > 256:
+            raise ValueError("'ids' must be a list of up to 256 hex IDs")
         return self._bridge.uds_probe_capabilities(
             kind=args.get("kind", "routine"),
-            ids=args.get("ids") or [],
+            ids=ids,
             module_code=args.get("module_code"),
             vehicle_slug=args.get("vehicle_slug"),
         )
 
     def _t_uds_io_control(self, args):
         cp = str(args.get("control_param") or "return_control").strip().lower()
-        if cp not in ("return_control", "00", "reset_to_default", "01") and not args.get("confirm"):
+        if cp not in ("return_control", "00", "reset_to_default", "01") and args.get("confirm") is not True:
             return {"ok": False, "error": "Explicit confirm=true is required for active 0x2F IO control"}
         return self._bridge.uds_io_control(
             did=args.get("did"),
@@ -853,7 +863,7 @@ class OBDMcpServer:
 
     def _t_uds_routine_control(self, args):
         sf = str(args.get("subfunction") or "results").strip().lower()
-        if sf not in ("results", "request_results", "03", "stop", "02") and not args.get("confirm"):
+        if sf not in ("results", "request_results", "03", "stop", "02") and args.get("confirm") is not True:
             return {"ok": False, "error": "Explicit confirm=true is required for 0x31 routine start"}
         return self._bridge.uds_routine_control(
             routine_id=args.get("routine_id"),
@@ -866,7 +876,7 @@ class OBDMcpServer:
         )
 
     def _t_uds_write_did(self, args):
-        if not args.get("confirm"):
+        if args.get("confirm") is not True:
             return {"ok": False, "error": "Explicit confirm=true is required for 0x2E write DID"}
         return self._bridge.uds_write_did(
             did=args.get("did"),

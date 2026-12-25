@@ -3,6 +3,7 @@
 from collections import defaultdict
 import json
 import math
+import pprint
 import re
 
 
@@ -219,8 +220,8 @@ def generate_codec_code(signals, language="python", integrity_rules=None):
     rules_json = json.dumps(rules, indent=2)
 
     if lang == "python":
-        py_spec = spec_json.replace("true", "True").replace("false", "False").replace("null", "None")
-        py_rules = rules_json.replace("true", "True").replace("false", "False").replace("null", "None")
+        py_spec = pprint.pformat(spec, indent=2, sort_dicts=False)
+        py_rules = pprint.pformat(rules, indent=2, sort_dicts=False)
         return f'''"""Auto-generated CAN codec (OBD2 Studio)."""
 
 FRAME_SPECS = {py_spec}
@@ -398,7 +399,15 @@ function applyIntegrity(canId, buf, counter = null) {{
   const rule = INTEGRITY_RULES[canId];
   if (!rule) return buf;
   const bIdx = Number.isInteger(rule.byte) ? rule.byte : buf.length - 1;
-  if (rule.kind === "xor_nibble_high" && bIdx < buf.length) {{
+  if (rule.kind === "rolling_counter_mod" && bIdx < buf.length) {{
+    const mod = rule.mod || 16;
+    const bitStart = rule.bit_start || 0;
+    const bitLen = rule.bit_len || 8;
+    if (counter !== null) {{
+      const mask = ((1 << bitLen) - 1) << bitStart;
+      buf[bIdx] = (buf[bIdx] & (~mask & 0xFF)) | (((Math.trunc(counter) % mod) << bitStart) & mask);
+    }}
+  }} else if (rule.kind === "xor_nibble_high" && bIdx < buf.length) {{
     const cBits = rule.counter_bits || 4;
     const cMask = (1 << cBits) - 1;
     if (counter !== null) buf[bIdx] = (buf[bIdx] & (~cMask & 0xFF)) | (counter & cMask);
@@ -416,6 +425,12 @@ function applyIntegrity(canId, buf, counter = null) {{
     let ones = 0;
     while (v) {{ ones += v & 1; v >>= 1; }}
     buf[bIdx] = (buf[bIdx] & (~(1 << pbit) & 0xFF)) | ((ones & 1) << pbit);
+  }} else if (rule.kind === "xor8" && bIdx < buf.length) {{
+    let xv = 0;
+    for (let j = 0; j < buf.length; j++) {{
+      if (j !== bIdx) xv ^= buf[j];
+    }}
+    buf[bIdx] = xv & 0xFF;
   }}
   return buf;
 }}

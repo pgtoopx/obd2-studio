@@ -329,7 +329,7 @@ class UdsSessionManager:
         self._bus_lock = bus_lock
 
         self._lock = threading.Lock()
-        self._stop_event = threading.Event()
+        self._stop_event = None
         self._keepalive_thread = None
 
         self.session_active = False
@@ -356,15 +356,15 @@ class UdsSessionManager:
         decoded["pending_retries"] = retries
         return decoded
 
-    def _keepalive_loop(self):
-        while not self._stop_event.wait(self._keepalive_interval_s):
+    def _keepalive_loop(self, stop_event):
+        while not stop_event.wait(self._keepalive_interval_s):
             acquired = True
             if self._bus_lock is not None:
                 acquired = self._bus_lock.acquire(blocking=False)
             if not acquired:
                 continue
             try:
-                if not self.session_active:
+                if stop_event.is_set() or not self.session_active:
                     break
                 self._call_bus("3E80", timeout_ms=300)
             except Exception:
@@ -375,11 +375,23 @@ class UdsSessionManager:
                     self._bus_lock.release()
 
     def _stop_keepalive_thread(self):
-        self._stop_event.set()
+        ev = self._stop_event
         t = self._keepalive_thread
+        self._stop_event = None
+        self._keepalive_thread = None
+        if ev is not None:
+            ev.set()
         if t is not None and t is not threading.current_thread():
             t.join(timeout=1.0)
-        self._keepalive_thread = None
+
+    def reset_local_state(self):
+        """Stop keepalive thread and clear local UDS state without transmitting on the bus."""
+        self._stop_keepalive_thread()
+        with self._lock:
+            self.session_active = False
+            self.session_type = "01"
+            self.active_io_controls.clear()
+            self.did_backups.clear()
 
     def open_session(self, session_type="03", start_keepalive=True):
         st_hex = _normalize_id_hex(session_type, width=2, label="session_type")
@@ -390,8 +402,14 @@ class UdsSessionManager:
                 self.session_active = st_hex != "01"
                 self.session_type = st_hex
         if res["ok"] and st_hex != "01" and start_keepalive:
-            self._stop_event.clear()
-            t = threading.Thread(target=self._keepalive_loop, daemon=True, name="uds-keepalive")
+            stop_ev = threading.Event()
+            t = threading.Thread(
+                target=self._keepalive_loop,
+                args=(stop_ev,),
+                daemon=True,
+                name="uds-keepalive",
+            )
+            self._stop_event = stop_ev
             self._keepalive_thread = t
             t.start()
         return res
@@ -423,6 +441,7 @@ class UdsSessionManager:
 
     def write_did(self, did, data_bytes, backup=True):
         did_hex = _normalize_id_hex(did, width=4, label="DID")
+        cmd = build_write_did_cmd(did_hex, data_bytes)
         backup_hex = None
         if backup:
             raw_read = self._call_bus(f"22{did_hex}", timeout_ms=600)
@@ -431,7 +450,6 @@ class UdsSessionManager:
                 backup_hex = "".join(payload)
                 with self._lock:
                     self.did_backups[did_hex] = backup_hex
-        cmd = build_write_did_cmd(did_hex, data_bytes)
         res = self._send_with_pending_retry(0x2E, cmd, expected_id=did_hex, timeout_ms=900)
         res["did"] = did_hex
         res["backup_hex"] = backup_hex
@@ -496,7 +514,11 @@ def probe_uds_capabilities(transact_fn, kind="routine", ids=None, timeout_ms=450
     if eff_kind not in ("routine", "io_control"):
         raise ValueError(f"Unsupported probe kind: {kind!r} (use 'routine' or 'io_control')")
 
-    target_ids = list(ids or [])
+    if not isinstance(ids, (list, tuple)):
+        raise ValueError("'ids' must be a list of hex IDs")
+    target_ids = list(ids)
+    if len(target_ids) > 256:
+        raise ValueError(f"Too many IDs to probe ({len(target_ids)} > max 256)")
     results = []
     for raw_id in target_ids:
         id_hex = _normalize_id_hex(raw_id, width=4, label=eff_kind)
@@ -527,8 +549,28 @@ def probe_uds_capabilities(transact_fn, kind="routine", ids=None, timeout_ms=450
     }
 
 
+def _is_allowed_wican_host(hostname):
+    import ipaddress
+
+    host = str(hostname or "").strip().lower().strip("[]")
+    if not host:
+        return False
+    if host in ("localhost",):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return not ip.is_link_local and (ip.is_private or ip.is_loopback)
+    except ValueError:
+        return host.endswith(".local") or host.endswith(".lan") or host == "wican"
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(newurl, code, f"Redirect blocked ({code})", headers, fp)
+
+
 def check_wican_status(base_url="http://192.168.80.1", timeout_s=1.5):
-    """Read-only check against MeatPi wican-fw `GET /check_status`."""
+    """Read-only check against MeatPi wican-fw `GET /check_status` (private/loopback/local hosts only)."""
     raw_url = str(base_url or "http://192.168.80.1").strip().rstrip("/")
     parsed = urllib.parse.urlparse(raw_url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
@@ -539,11 +581,20 @@ def check_wican_status(base_url="http://192.168.80.1", timeout_s=1.5):
             "error": "Invalid URL scheme (only http:// or https:// allowed)",
             "warnings": [],
         }
+    if not _is_allowed_wican_host(parsed.hostname):
+        return {
+            "reachable": False,
+            "ready_for_active_tx": False,
+            "url": raw_url,
+            "error": f"Host '{parsed.hostname}' is not allowed (private/loopback/local addresses only)",
+            "warnings": [],
+        }
 
     status_url = f"{raw_url}/check_status"
     try:
+        opener = urllib.request.build_opener(_NoRedirectHandler())
         req = urllib.request.Request(status_url, headers={"Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=max(0.2, float(timeout_s))) as resp:
+        with opener.open(req, timeout=max(0.2, float(timeout_s))) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
         return {
