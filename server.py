@@ -16,7 +16,9 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 
+from can_diff import diff_can_windows, diff_session_windows
 from db import DEFAULT_CATALOG_PATH, DEFAULT_CUSTOM_VIEWS, get_db
+from dbc_exporter import export_dbc, generate_codec_code
 from dbc_importer import import_dbc_signalset
 from mcp_server import (
     OBDMcpServer,
@@ -519,6 +521,13 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": str(exc)}, 400)
             return self._send_json(self._bridge.get_bus_monitor_status(since=since, limit=limit))
 
+        if path == "/api/uds/status":
+            return self._send_json(self._bridge.get_uds_status())
+
+        if path == "/api/adapters/wican-status":
+            target_url = qs.get("url", ["http://192.168.80.1"])[0]
+            return self._send_json(self._bridge.get_wican_status(base_url=target_url))
+
         # --- Rutas Catálogo de Referencia Offline ---
         if path == "/api/reference/makes":
             ref = getattr(self.server, "reference_catalog", None) or OfflineVehicleCatalog()
@@ -567,6 +576,17 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"ok": True, "functions": profile["functions"]})
             if len(parts) == 4 and sub == "configs":
                 return self._send_json({"ok": True, "configs": profile["configs"], "items": profile["configs_meta"]})
+            if len(parts) == 4 and sub == "export-dbc":
+                dbc_text = export_dbc(profile.get("signals", []), vehicle_meta=profile)
+                fmt = str(qs.get("format", [""])[0] or "").strip().lower()
+                if fmt == "json":
+                    return self._send_json({"ok": True, "vehicle_slug": slug, "dbc_text": dbc_text})
+                safe_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", slug).strip("_") or "vehicle"
+                return self._send_text(
+                    dbc_text,
+                    content_type="text/plain; charset=utf-8",
+                    filename=f"{safe_slug}.dbc",
+                )
 
         # --- Rutas Conexiones ---
         if path == "/api/connections":
@@ -887,6 +907,112 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 self._refresh_catalog()
             status = 200 if res.get("ok") else 400
             return self._send_json(res, status=status)
+
+        # --- Phase 1: Passive CAN Window Diff ---
+        if path == "/api/can/diff":
+            wa = body.get("window_a")
+            wb = body.get("window_b")
+            if not (isinstance(wa, (list, tuple)) and len(wa) == 2 and isinstance(wb, (list, tuple)) and len(wb) == 2):
+                return self._send_json({"ok": False, "error": "'window_a' and 'window_b' must be [start, end] pairs"}, 400)
+            try:
+                min_chg = _parse_float_param(body.get("min_change_ratio", 0.5), 0.5, min_val=0.05, max_val=1.0, name="min_change_ratio")
+                if body.get("session_id") is not None:
+                    sid = _parse_int_param(body.get("session_id"), 0, min_val=1, name="session_id")
+                    res = diff_session_windows(
+                        self._db,
+                        sid,
+                        window_a=(wa[0], wa[1]),
+                        window_b=(wb[0], wb[1]),
+                        min_change_ratio=min_chg,
+                        ignore_counters=bool(body.get("ignore_counters", True)),
+                        ignore_checksums=bool(body.get("ignore_checksums", True)),
+                    )
+                else:
+                    entries = body.get("entries")
+                    if entries is None:
+                        entries = body.get("content", "")
+                    res = diff_can_windows(
+                        entries,
+                        window_a=(wa[0], wa[1]),
+                        window_b=(wb[0], wb[1]),
+                        min_change_ratio=min_chg,
+                        ignore_counters=bool(body.get("ignore_counters", True)),
+                        ignore_checksums=bool(body.get("ignore_checksums", True)),
+                    )
+            except (ValueError, _BadRequestError) as exc:
+                return self._send_json({"ok": False, "error": str(exc)}, 400)
+            return self._send_json(res, status=200 if res.get("ok") else 400)
+
+        # --- Phase 2: Safe UDS Bidirectional Endpoints ---
+        if path == "/api/uds/session":
+            action = str(body.get("action") or "open").strip().lower()
+            if action == "close":
+                res = self._bridge.uds_session_close()
+            else:
+                res = self._bridge.uds_session_open(
+                    module_code=body.get("module_code"),
+                    session_type=body.get("session_type", "03"),
+                    keepalive=bool(body.get("keepalive", True)),
+                    vehicle_slug=body.get("vehicle_slug"),
+                )
+            return self._send_json(res, status=200 if res.get("ok") else 400)
+
+        if path == "/api/uds/io-control":
+            res = self._bridge.uds_io_control(
+                did=body.get("did"),
+                control_param=body.get("control_param", "return_control"),
+                option_bytes=body.get("option_bytes"),
+                module_code=body.get("module_code"),
+                preconditions=body.get("preconditions"),
+                force=bool(body.get("force", False)),
+                vehicle_slug=body.get("vehicle_slug"),
+            )
+            return self._send_json(res, status=200 if res.get("ok") else (409 if res.get("blocked") else 400))
+
+        if path == "/api/uds/routine-control":
+            res = self._bridge.uds_routine_control(
+                routine_id=body.get("routine_id"),
+                subfunction=body.get("subfunction", "results"),
+                option_bytes=body.get("option_bytes"),
+                module_code=body.get("module_code"),
+                preconditions=body.get("preconditions"),
+                force=bool(body.get("force", False)),
+                vehicle_slug=body.get("vehicle_slug"),
+            )
+            return self._send_json(res, status=200 if res.get("ok") else (409 if res.get("blocked") else 400))
+
+        if path == "/api/uds/write-did":
+            res = self._bridge.uds_write_did(
+                did=body.get("did"),
+                data_bytes=body.get("data_bytes"),
+                module_code=body.get("module_code"),
+                preconditions=body.get("preconditions"),
+                backup=bool(body.get("backup", True)),
+                force=bool(body.get("force", False)),
+                vehicle_slug=body.get("vehicle_slug"),
+            )
+            return self._send_json(res, status=200 if res.get("ok") else (409 if res.get("blocked") else 400))
+
+        if path == "/api/uds/restore-did":
+            res = self._bridge.uds_restore_did(
+                did=body.get("did"),
+                module_code=body.get("module_code"),
+                vehicle_slug=body.get("vehicle_slug"),
+            )
+            return self._send_json(res, status=200 if res.get("ok") else 400)
+
+        if path == "/api/uds/return-all":
+            res = self._bridge.uds_return_all_controls()
+            return self._send_json(res, status=200 if res.get("ok") else 400)
+
+        if path == "/api/uds/probe":
+            res = self._bridge.uds_probe_capabilities(
+                kind=body.get("kind", "routine"),
+                ids=body.get("ids") or [],
+                module_code=body.get("module_code"),
+                vehicle_slug=body.get("vehicle_slug"),
+            )
+            return self._send_json(res, status=200 if res.get("ok") else 400)
 
         if path == "/api/sessions/import-jsonl":
             content = body.get("content", "")
@@ -1226,6 +1352,21 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     return self._send_json({"ok": True, **res}, 201)
                 except Exception as e:
                     return self._send_json({"ok": False, "error": str(e)}, 400)
+
+            if sub == "generate-codec":
+                profile = self._db.resolve_vehicle_profile(slug)
+                if not profile:
+                    return self._send_json({"ok": False, "error": f"Vehículo '{slug}' no encontrado"}, 404)
+                lang = str(body.get("language") or "python").strip().lower()
+                try:
+                    code = generate_codec_code(
+                        profile.get("signals", []),
+                        language=lang,
+                        integrity_rules=body.get("integrity_rules"),
+                    )
+                    return self._send_json({"ok": True, "vehicle_slug": slug, "language": lang, "code": code})
+                except ValueError as exc:
+                    return self._send_json({"ok": False, "error": str(exc)}, 400)
 
             if sub == "configs":
                 key = body.get("config_key")

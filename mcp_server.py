@@ -17,7 +17,9 @@ import sys
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from can_diff import diff_can_windows, diff_session_windows
 from db import DEFAULT_CATALOG_PATH, DEFAULT_CUSTOM_VIEWS, get_db
+from dbc_exporter import export_dbc, generate_codec_code
 from dbc_importer import import_dbc_signalset
 from obd_bridge import (
     OBDBridge,
@@ -769,6 +771,113 @@ class OBDMcpServer:
         self._refresh_catalog()
         return {"ok": True, **res}
 
+    def _t_diff_can_windows(self, args):
+        wa = args.get("window_a")
+        wb = args.get("window_b")
+        if not (isinstance(wa, list) and len(wa) == 2 and isinstance(wb, list) and len(wb) == 2):
+            raise ValueError("'window_a' and 'window_b' must be [start, end] pairs")
+        if args.get("session_id") is not None:
+            return diff_session_windows(
+                self._db,
+                int(args["session_id"]),
+                window_a=(wa[0], wa[1]),
+                window_b=(wb[0], wb[1]),
+                min_change_ratio=float(args.get("min_change_ratio", 0.5)),
+                ignore_counters=bool(args.get("ignore_counters", True)),
+                ignore_checksums=bool(args.get("ignore_checksums", True)),
+            )
+        return diff_can_windows(
+            args.get("entries") or args.get("content") or "",
+            window_a=(wa[0], wa[1]),
+            window_b=(wb[0], wb[1]),
+            min_change_ratio=float(args.get("min_change_ratio", 0.5)),
+            ignore_counters=bool(args.get("ignore_counters", True)),
+            ignore_checksums=bool(args.get("ignore_checksums", True)),
+        )
+
+    def _t_export_dbc(self, args):
+        slug = str(args.get("vehicle_slug") or "").strip()
+        profile = self._db.resolve_vehicle_profile(slug)
+        if not profile:
+            raise LookupError(f"Vehicle '{slug}' not found")
+        return {
+            "ok": True,
+            "vehicle_slug": slug,
+            "dbc_text": export_dbc(profile.get("signals", []), vehicle_meta=profile),
+        }
+
+    def _t_generate_can_codec(self, args):
+        slug = str(args.get("vehicle_slug") or "").strip()
+        profile = self._db.resolve_vehicle_profile(slug)
+        if not profile:
+            raise LookupError(f"Vehicle '{slug}' not found")
+        lang = str(args.get("language") or "python").strip().lower()
+        return {
+            "ok": True,
+            "vehicle_slug": slug,
+            "language": lang,
+            "code": generate_codec_code(
+                profile.get("signals", []),
+                language=lang,
+                integrity_rules=args.get("integrity_rules"),
+            ),
+        }
+
+    def _t_uds_control_status(self, args):
+        res = self._bridge.get_uds_status()
+        if args.get("wican_url"):
+            res["wican"] = self._bridge.get_wican_status(base_url=args["wican_url"])
+        return res
+
+    def _t_uds_probe_capabilities(self, args):
+        return self._bridge.uds_probe_capabilities(
+            kind=args.get("kind", "routine"),
+            ids=args.get("ids") or [],
+            module_code=args.get("module_code"),
+            vehicle_slug=args.get("vehicle_slug"),
+        )
+
+    def _t_uds_io_control(self, args):
+        cp = str(args.get("control_param") or "return_control").strip().lower()
+        if cp not in ("return_control", "00", "reset_to_default", "01") and not args.get("confirm"):
+            return {"ok": False, "error": "Explicit confirm=true is required for active 0x2F IO control"}
+        return self._bridge.uds_io_control(
+            did=args.get("did"),
+            control_param=cp,
+            option_bytes=args.get("option_bytes"),
+            module_code=args.get("module_code"),
+            preconditions=args.get("preconditions"),
+            force=bool(args.get("force", False)),
+            vehicle_slug=args.get("vehicle_slug"),
+        )
+
+    def _t_uds_routine_control(self, args):
+        sf = str(args.get("subfunction") or "results").strip().lower()
+        if sf not in ("results", "request_results", "03", "stop", "02") and not args.get("confirm"):
+            return {"ok": False, "error": "Explicit confirm=true is required for 0x31 routine start"}
+        return self._bridge.uds_routine_control(
+            routine_id=args.get("routine_id"),
+            subfunction=sf,
+            option_bytes=args.get("option_bytes"),
+            module_code=args.get("module_code"),
+            preconditions=args.get("preconditions"),
+            force=bool(args.get("force", False)),
+            vehicle_slug=args.get("vehicle_slug"),
+        )
+
+    def _t_uds_write_did(self, args):
+        if not args.get("confirm"):
+            return {"ok": False, "error": "Explicit confirm=true is required for 0x2E write DID"}
+        return self._bridge.uds_write_did(
+            did=args.get("did"),
+            data_bytes=args.get("data_bytes"),
+            module_code=args.get("module_code"),
+            preconditions=args.get("preconditions"),
+            backup=bool(args.get("backup", True)),
+            force=bool(args.get("force", False)),
+            vehicle_slug=args.get("vehicle_slug"),
+        )
+
     def _t_autofill_vin(self, args):
         vin = str(args.get("vin") or "").strip()
         res = autofill_vehicle_from_vin(vin, catalog=self._reference_catalog)
@@ -1374,6 +1483,134 @@ _TOOL_SPECS = [
             "required": ["vehicle_slug", "dbc_text"],
         },
         "handler": OBDMcpServer._t_import_dbc,
+    },
+    {
+        "name": "diff_can_windows",
+        "description": "Compare two time windows on passive CAN frames, detect rolling counters/checksums, and rank changed bits/bytes/words.",
+        "annotations": _ro_ann(read_only=True, idempotent=True),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "integer"},
+                "content": {"type": "string"},
+                "window_a": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                "window_b": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                "min_change_ratio": {"type": "number", "default": 0.5},
+                "ignore_counters": {"type": "boolean", "default": True},
+                "ignore_checksums": {"type": "boolean", "default": True},
+            },
+            "required": ["window_a", "window_b"],
+        },
+        "handler": OBDMcpServer._t_diff_can_windows,
+    },
+    {
+        "name": "export_dbc",
+        "description": "Export a vehicle profile's CAN:<ID> signals as a Vector .dbc file string.",
+        "annotations": _ro_ann(read_only=True, idempotent=True),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"vehicle_slug": {"type": "string"}},
+            "required": ["vehicle_slug"],
+        },
+        "handler": OBDMcpServer._t_export_dbc,
+    },
+    {
+        "name": "generate_can_codec",
+        "description": "Generate zero-dependency Python or JavaScript CAN frame decoder/encoder code with optional integrity helpers.",
+        "annotations": _ro_ann(read_only=True, idempotent=True),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "vehicle_slug": {"type": "string"},
+                "language": {"type": "string", "enum": ["python", "javascript"], "default": "python"},
+                "integrity_rules": {"type": "object"},
+            },
+            "required": ["vehicle_slug"],
+        },
+        "handler": OBDMcpServer._t_generate_can_codec,
+    },
+    {
+        "name": "uds_control_status",
+        "description": "Inspect active UDS bidirectional session, active 0x2F IO overrides, 0x2E backups, telemetry interlock snapshot, and optional WiCAN status.",
+        "annotations": _ro_ann(read_only=True, idempotent=True),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"wican_url": {"type": "string"}},
+        },
+        "handler": OBDMcpServer._t_uds_control_status,
+    },
+    {
+        "name": "uds_probe_capabilities",
+        "description": "Non-destructively probe UDS routine (31 03) or IO control (2F 00) capability via NRC classification. Never sends 31 01 or 2F 03.",
+        "annotations": _ro_ann(read_only=True, idempotent=True),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["routine", "io_control"], "default": "routine"},
+                "ids": {"type": "array", "items": {"type": "string"}},
+                "module_code": {"type": "string"},
+                "vehicle_slug": {"type": "string"},
+            },
+            "required": ["ids"],
+        },
+        "handler": OBDMcpServer._t_uds_probe_capabilities,
+    },
+    {
+        "name": "uds_io_control",
+        "description": "Send ISO 14229 service 0x2F (InputOutputControlByIdentifier) with telemetry safety interlocks. Active overrides require confirm=true.",
+        "annotations": _ro_ann(read_only=False, idempotent=False),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "did": {"type": "string"},
+                "control_param": {"type": "string", "enum": ["return_control", "reset_to_default", "freeze_current", "short_term_adjust"]},
+                "option_bytes": {"type": "string"},
+                "module_code": {"type": "string"},
+                "preconditions": {"type": "object"},
+                "confirm": {"type": "boolean", "default": False},
+                "force": {"type": "boolean", "default": False},
+            },
+            "required": ["did", "control_param"],
+        },
+        "handler": OBDMcpServer._t_uds_io_control,
+    },
+    {
+        "name": "uds_routine_control",
+        "description": "Send ISO 14229 service 0x31 (RoutineControl) with telemetry safety interlocks. Starting a routine requires confirm=true.",
+        "annotations": _ro_ann(read_only=False, idempotent=False),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "routine_id": {"type": "string"},
+                "subfunction": {"type": "string", "enum": ["start", "stop", "results"]},
+                "option_bytes": {"type": "string"},
+                "module_code": {"type": "string"},
+                "preconditions": {"type": "object"},
+                "confirm": {"type": "boolean", "default": False},
+                "force": {"type": "boolean", "default": False},
+            },
+            "required": ["routine_id", "subfunction"],
+        },
+        "handler": OBDMcpServer._t_uds_routine_control,
+    },
+    {
+        "name": "uds_write_did",
+        "description": "Write an ISO 14229 DID (0x2E) after automatically backing up current value via 0x22. Requires confirm=true.",
+        "annotations": _ro_ann(read_only=False, idempotent=False),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "did": {"type": "string"},
+                "data_bytes": {"type": "string"},
+                "module_code": {"type": "string"},
+                "preconditions": {"type": "object"},
+                "backup": {"type": "boolean", "default": True},
+                "confirm": {"type": "boolean", "default": False},
+                "force": {"type": "boolean", "default": False},
+            },
+            "required": ["did", "data_bytes"],
+        },
+        "handler": OBDMcpServer._t_uds_write_did,
     },
     {
         "name": "autofill_vin",

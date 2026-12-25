@@ -58,6 +58,12 @@ from protocol_frames import (
     parse_elm_monitor_line,
     parse_slcan_frame,
 )
+from uds_bidirectional import (
+    UdsSessionManager,
+    check_wican_status,
+    evaluate_safety_interlocks,
+    probe_uds_capabilities as engine_probe_uds_capabilities,
+)
 
 LOGS_DIR = os.environ.get("OBD_LOGS_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
 
@@ -355,6 +361,12 @@ class OBDBridge:
         self._monitor_error = None
         self._monitor_db_pending = []
         self._monitor_last_flush = 0.0
+
+        # Estado del motor UDS bidireccional (10 03 + 3E 80 + 2F/31/2E)
+        self._uds_mgr = None
+        self._uds_module_code = None
+        self._uds_tx_id = None
+        self._uds_rx_id = None
 
         self._reload_profile(self.vehicle_slug)
         self.supported_ids = self._default_supported_for_profile(self._profile)
@@ -1057,7 +1069,7 @@ class OBDBridge:
 
         return "NO DATA", self._replay_tx, self._replay_rx or None
 
-    def _transact_logged(self, cmd, delay=0.06, module_code=None, tx_id=None, rx_id=None):
+    def _transact_logged(self, cmd, delay=0.06, module_code=None, tx_id=None, rx_id=None, direction="tx_rx"):
         """Ejecuta comando en vivo, demo o replay y registra automáticamente en raw_bus_logs."""
         clean_cmd = cmd.strip()
         if self._monitor_active:
@@ -1139,6 +1151,7 @@ class OBDBridge:
                         "errors": parsed["errors"],
                     },
                     status=status,
+                    direction=direction,
                     bus_protocol=self.bus_protocol,
                     dialect=self.dialect,
                 )
@@ -1544,6 +1557,17 @@ class OBDBridge:
             self._poller_paused = False
             self.stop_bus_monitor()
         try:
+            # Safety: return any active 0x2F IO controls and close extended session before socket teardown
+            uds_mgr = self._uds_mgr
+            if uds_mgr is not None:
+                snap = uds_mgr.snapshot()
+                if snap["session_active"] or snap["active_io_controls"]:
+                    try:
+                        with self._bus_lock:
+                            if self._is_connected():
+                                uds_mgr.close_session()
+                    except Exception:
+                        pass
             with self._bus_lock:
                 if self.mode == "slcan" and self.sock:
                     try:
@@ -3800,3 +3824,221 @@ class OBDBridge:
                 "vehicle": self._profile if applied else self.db.resolve_vehicle_profile(matched_slug),
                 "session_id": self.active_session_id,
             }
+
+    # --- Motor UDS Bidireccional Seguro (10 03 + 3E 80 + 2F / 31 / 2E) ---
+
+    def _ensure_uds_manager(self):
+        if self._uds_mgr is None:
+            def _uds_tx(cmd, timeout_ms=700):
+                delay = min(0.25, max(0.05, float(timeout_ms or 700) / 4000.0))
+                direction = "tx_rx" if str(cmd).upper().startswith("22") else "tx_control"
+                raw, _ = self._transact_logged(
+                    cmd,
+                    delay=delay,
+                    module_code=self._uds_module_code or self.active_module_code,
+                    tx_id=self._uds_tx_id,
+                    rx_id=self._uds_rx_id,
+                    direction=direction,
+                )
+                return raw
+
+            self._uds_mgr = UdsSessionManager(_uds_tx, bus_lock=self._bus_lock)
+        return self._uds_mgr
+
+    def _uds_select_module(self, module_code=None, vehicle_slug=None):
+        slug = vehicle_slug or self.vehicle_slug
+        profile = self.db.resolve_vehicle_profile(slug) or self._profile or {}
+        eff_code = module_code or self._uds_module_code or self.active_module_code
+        mod_def = next((m for m in profile.get("modules", []) if m["code"] == eff_code), None)
+        tx_id = mod_def["tx_id"] if mod_def else None
+        rx_id = mod_def["rx_id"] if mod_def else None
+        switch_cmds = build_module_switch_cmds(mod_def, adapter_caps=self.adapter_capabilities)
+        for sc in switch_cmds:
+            self._transact_logged(
+                sc, delay=0.05, module_code=eff_code, tx_id=tx_id, rx_id=rx_id, direction="tx_rx"
+            )
+        self._uds_module_code = eff_code
+        self._uds_tx_id = tx_id
+        self._uds_rx_id = rx_id
+        return eff_code, mod_def
+
+    def _uds_telemetry_snapshot(self):
+        """Build real-telemetry snapshot for safety interlocks (never treats invalid ATRV as battery_v)."""
+        with self.lock:
+            latest = dict(self.latest)
+            raw_atrv = self.battery_voltage
+
+        def _val(key):
+            entry = latest.get(key)
+            if isinstance(entry, dict):
+                v = entry.get("value")
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    return float(v)
+            return None
+
+        battery_v = _val("0142")
+        if battery_v is None:
+            for nm_key in ("CAN_500_VOLTAGE", "CAN_506_VOLTAGE", "CAN_507_VOLTAGE"):
+                v = _val(nm_key)
+                if v is not None:
+                    battery_v = v
+                    break
+        brake_raw = _val("CAN_200_BRAKE_SW")
+        return {
+            "rpm": _val("010C") if _val("010C") is not None else _val("CAN_308_ENGINE_RPM"),
+            "speed_kmh": _val("010D") if _val("010D") is not None else _val("CAN_409_SPEED"),
+            "battery_v": battery_v,
+            "atrv_v": float(raw_atrv) if isinstance(raw_atrv, (int, float)) and not isinstance(raw_atrv, bool) else None,
+            "brake_pressed": bool(brake_raw) if brake_raw is not None else None,
+        }
+
+    def get_uds_status(self):
+        mgr = self._uds_mgr
+        snap = mgr.snapshot() if mgr is not None else {
+            "session_active": False,
+            "session_type": "01",
+            "keepalive_running": False,
+            "active_io_controls": {},
+            "did_backups": {},
+        }
+        return {
+            "ok": True,
+            "connected": self._is_connected(),
+            "module_code": self._uds_module_code or self.active_module_code,
+            "telemetry": self._uds_telemetry_snapshot(),
+            **snap,
+        }
+
+    def uds_session_open(self, module_code=None, session_type="03", keepalive=True, vehicle_slug=None):
+        with self._bus_lock:
+            if not self._is_connected():
+                return {"ok": False, "error": "Adaptador no conectado"}
+            if self._monitor_active:
+                return {"ok": False, "error": "Detén el monitor pasivo antes de abrir una sesión UDS"}
+            eff_code, _ = self._uds_select_module(module_code=module_code, vehicle_slug=vehicle_slug)
+            mgr = self._ensure_uds_manager()
+            res = mgr.open_session(session_type=session_type, start_keepalive=bool(keepalive))
+            res["module_code"] = eff_code
+            return res
+
+    def uds_session_close(self):
+        mgr = self._uds_mgr
+        if mgr is None:
+            return {"ok": True, "status": "default_session", "returned_controls": []}
+        with self._bus_lock:
+            if not self._is_connected():
+                return {"ok": True, "status": "disconnected", "returned_controls": []}
+            return mgr.close_session()
+
+    def uds_return_all_controls(self):
+        mgr = self._uds_mgr
+        if mgr is None:
+            return {"ok": True, "returned_controls": [], "session_closed": False}
+        with self._bus_lock:
+            if not self._is_connected():
+                return {"ok": False, "error": "Adaptador no conectado"}
+            res = mgr.close_session()
+            return {"ok": bool(res.get("ok", True)), "returned_controls": res.get("returned_controls", []), "session_closed": True}
+
+    def uds_io_control(self, did, control_param, option_bytes=None, module_code=None, preconditions=None, force=False, vehicle_slug=None):
+        is_release = str(control_param or "").strip().lower() in ("return_control", "00", "reset_to_default", "01")
+        tel = self._uds_telemetry_snapshot()
+        interlocks = evaluate_safety_interlocks(preconditions, tel)
+        if not is_release and not interlocks["allowed"] and not force:
+            return {"ok": False, "blocked": True, "interlocks": interlocks, "error": "Safety interlock blocked 0x2F IO control"}
+        with self._bus_lock:
+            if not self._is_connected():
+                return {"ok": False, "error": "Adaptador no conectado"}
+            if self._monitor_active:
+                return {"ok": False, "error": "Detén el monitor pasivo antes de enviar controles UDS"}
+            eff_code, _ = self._uds_select_module(module_code=module_code, vehicle_slug=vehicle_slug)
+            mgr = self._ensure_uds_manager()
+            try:
+                res = mgr.io_control(did, control_param, option_bytes=option_bytes)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            res["module_code"] = eff_code
+            res["interlocks"] = interlocks
+            return res
+
+    def uds_routine_control(self, routine_id, subfunction, option_bytes=None, module_code=None, preconditions=None, force=False, vehicle_slug=None):
+        is_readonly = str(subfunction or "").strip().lower() in ("results", "request_results", "03", "stop", "02")
+        tel = self._uds_telemetry_snapshot()
+        interlocks = evaluate_safety_interlocks(preconditions, tel)
+        if not is_readonly and not interlocks["allowed"] and not force:
+            return {"ok": False, "blocked": True, "interlocks": interlocks, "error": "Safety interlock blocked 0x31 routine control"}
+        with self._bus_lock:
+            if not self._is_connected():
+                return {"ok": False, "error": "Adaptador no conectado"}
+            if self._monitor_active:
+                return {"ok": False, "error": "Detén el monitor pasivo antes de enviar controles UDS"}
+            eff_code, _ = self._uds_select_module(module_code=module_code, vehicle_slug=vehicle_slug)
+            mgr = self._ensure_uds_manager()
+            try:
+                res = mgr.routine_control(routine_id, subfunction, option_bytes=option_bytes)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            res["module_code"] = eff_code
+            res["interlocks"] = interlocks
+            return res
+
+    def uds_write_did(self, did, data_bytes, module_code=None, preconditions=None, backup=True, force=False, vehicle_slug=None):
+        tel = self._uds_telemetry_snapshot()
+        interlocks = evaluate_safety_interlocks(preconditions, tel)
+        if not interlocks["allowed"] and not force:
+            return {"ok": False, "blocked": True, "interlocks": interlocks, "error": "Safety interlock blocked 0x2E write DID"}
+        with self._bus_lock:
+            if not self._is_connected():
+                return {"ok": False, "error": "Adaptador no conectado"}
+            if self._monitor_active:
+                return {"ok": False, "error": "Detén el monitor pasivo antes de escribir DIDs UDS"}
+            eff_code, _ = self._uds_select_module(module_code=module_code, vehicle_slug=vehicle_slug)
+            mgr = self._ensure_uds_manager()
+            try:
+                res = mgr.write_did(did, data_bytes, backup=bool(backup))
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            res["module_code"] = eff_code
+            res["interlocks"] = interlocks
+            return res
+
+    def uds_restore_did(self, did, module_code=None, vehicle_slug=None):
+        with self._bus_lock:
+            if not self._is_connected():
+                return {"ok": False, "error": "Adaptador no conectado"}
+            eff_code, _ = self._uds_select_module(module_code=module_code, vehicle_slug=vehicle_slug)
+            mgr = self._ensure_uds_manager()
+            try:
+                res = mgr.restore_did(did)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            res["module_code"] = eff_code
+            return res
+
+    def uds_probe_capabilities(self, kind="routine", ids=None, module_code=None, timeout_ms=450, vehicle_slug=None):
+        with self._bus_lock:
+            if not self._is_connected():
+                return {"ok": False, "error": "Adaptador no conectado"}
+            if self._monitor_active:
+                return {"ok": False, "error": "Detén el monitor pasivo antes de sondear capacidades UDS"}
+            eff_code, _ = self._uds_select_module(module_code=module_code, vehicle_slug=vehicle_slug)
+            def _probe_tx(cmd, timeout_ms=450):
+                raw, _ = self._transact_logged(
+                    cmd,
+                    delay=min(0.2, max(0.04, float(timeout_ms) / 4000.0)),
+                    module_code=eff_code,
+                    tx_id=self._uds_tx_id,
+                    rx_id=self._uds_rx_id,
+                    direction="tx_rx",
+                )
+                return raw
+            try:
+                res = engine_probe_uds_capabilities(_probe_tx, kind=kind, ids=ids, timeout_ms=timeout_ms)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            res["module_code"] = eff_code
+            return res
+
+    @staticmethod
+    def get_wican_status(base_url="http://192.168.80.1", timeout_s=1.5):
+        return check_wican_status(base_url=base_url, timeout_s=timeout_s)
