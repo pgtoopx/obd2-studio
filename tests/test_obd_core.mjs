@@ -2304,7 +2304,7 @@ test("Dual auto/manual recording streams stay isolated, capture from connectStar
   const manualId = vm.runInContext("activeRecording.id", sandbox);
   assert.notEqual(autoId, manualId);
 
-  // Poll 2 during manual session (both auto and manual receive)
+  // Poll 2 during manual session (manual owns this window; auto must NOT duplicate)
   vm.runInContext('activeTransport.latest["010C"].value = 2100;', sandbox);
   trSandbox.OBDTransports.rawBusBuffer.push({ iso_time: new Date().toISOString(), cmd: "010C", raw: "7E8 04 41 0C 20 D0" });
   sandbox.captureCsvRow();
@@ -2328,12 +2328,14 @@ test("Dual auto/manual recording streams stay isolated, capture from connectStar
 
   assert.equal(savedAuto.origin, "auto");
   assert.equal(savedManual.origin, "manual");
-  assert.equal(savedAuto.rows.length, 3);
+  assert.equal(savedAuto.rows.length, 2, "auto recording must only capture rows outside manual recording");
   assert.equal(savedManual.rows.length, 1);
   assert.ok(autoChunks.some((c) => c.cmd === "ATZ"), "auto recording captures connect-phase ATZ");
-  assert.equal(autoChunks.length, 4);
+  assert.equal(autoChunks.length, 3, "auto recording must not duplicate manual raw frames");
+  assert.equal(autoChunks.some((c) => c.cmd === "010C"), false, "auto recording must exclude raw frames captured during manual recording");
   assert.equal(manualChunks.some((c) => c.cmd === "ATZ"), false);
   assert.equal(manualChunks.length, 1);
+  assert.equal(manualChunks[0].cmd, "010C");
 
   // Legacy recording without origin defaults to manual in filterStoredRecordings
   const legacyRec = { id: "rec_legacy_1", startedAt: "2026-01-01T00:00:00.000Z", transport: "ble", vin: "OLDVIN123", rows: [] };

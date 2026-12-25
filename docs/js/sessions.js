@@ -776,8 +776,15 @@ async function _getFullRawRowsForRecording(rec) {
   return Array.isArray(rec.rawRows) ? rec.rawRows : [];
 }
 
+function _hasActiveManualRecording() {
+  if (typeof activeRecording === "undefined" || !activeRecording) return false;
+  const st = _getRecordingStreamState(activeRecording);
+  return Boolean(st ? st.active : isRecordingCsv);
+}
+
 function _syncRecordingBuffers(rec) {
   if (!rec) return;
+  if (rec.origin === "auto" && _hasActiveManualRecording()) return;
   if (!Array.isArray(rec.rawRows)) rec.rawRows = [];
   if (!Array.isArray(rec.appLogs)) rec.appLogs = [];
   const st = _getRecordingStreamState(rec);
@@ -807,8 +814,11 @@ function _syncRecordingBuffers(rec) {
 }
 
 function _syncActiveRecordingBuffers() {
-  if (autoRecording) _syncRecordingBuffers(autoRecording);
-  if (activeRecording) _syncRecordingBuffers(activeRecording);
+  if (_hasActiveManualRecording()) {
+    _syncRecordingBuffers(activeRecording);
+  } else if (autoRecording) {
+    _syncRecordingBuffers(autoRecording);
+  }
 }
 
 function _syncActiveRecordingRawRows() {
@@ -846,6 +856,7 @@ function _attachRecordingListener(rec) {
   if (typeof OBDTransports?.rawBusBuffer?.addListener === "function") {
     st.unsubscribe = OBDTransports.rawBusBuffer.addListener((entry) => {
       if (!st.active) return;
+      if (rec.origin === "auto" && _hasActiveManualRecording()) return;
       _pushRawEntryToRecording(rec, entry);
       if (typeof updateRecordingStatusUI === "function") {
         updateRecordingStatusUI();
@@ -868,6 +879,18 @@ async function _finalizeRecordingStream(rec, phase = "stop") {
     rawCount: rec.rawChunkedCount || rec.rawRows?.length || 0,
   });
   _syncRecordingBuffers(rec);
+  if (rec.origin === "manual" && typeof autoRecording !== "undefined" && autoRecording) {
+    const autoSt = _getRecordingStreamState(autoRecording);
+    if (autoSt) {
+      autoSt.minRawId = Math.max(autoSt.minRawId || 0, OBDTransports?.rawBusBuffer?._seq || 0);
+      if (Array.isArray(rec.appLogs)) {
+        for (const entry of rec.appLogs) {
+          const key = _appLogEntryKey(entry);
+          if (key) autoSt.seenAppKeys.add(key);
+        }
+      }
+    }
+  }
   if (st) st.active = false;
   await _enqueueStreamChunkFlush(rec, true);
   if (st && typeof st.unsubscribe === "function") {
@@ -1008,6 +1031,9 @@ async function stopAutoRecording(opts = {}) {
 
 async function startCsvLogging(opts = {}) {
   if (isRecordingCsv && activeRecording) return activeRecording;
+  if (typeof autoRecording !== "undefined" && autoRecording) {
+    _syncRecordingBuffers(autoRecording);
+  }
   isRecordingCsv = true;
   activeRecording = _createRecordingObject({
     origin: "manual",
@@ -1100,30 +1126,26 @@ function _appendRowToStream(rec, row, phase = "periodic") {
 }
 
 function captureCsvRow() {
-  const targets = [autoRecording, activeRecording].filter(Boolean);
-  if (!targets.length) return;
+  const target = _hasActiveManualRecording() ? activeRecording : autoRecording;
+  if (!target) return;
   const row = _buildTelemetryRow();
-  for (const rec of targets) {
-    _appendRowToStream(rec, { ...row }, "periodic");
-  }
+  _appendRowToStream(target, { ...row }, "periodic");
   updateRecordingStatusUI();
-  if (targets.some((r) => (r.rows.length % 5) === 0) && typeof syncNativeKeepAliveSession === "function") {
+  if ((target.rows.length % 5) === 0 && typeof syncNativeKeepAliveSession === "function") {
     syncNativeKeepAliveSession("update");
   }
 }
 
 function captureCsvGap(gapMs, reason = "reconnect_gap", meta = {}) {
-  const targets = [autoRecording, activeRecording].filter(Boolean);
-  if (!targets.length) return;
+  const target = _hasActiveManualRecording() ? activeRecording : autoRecording;
+  if (!target) return;
   const row = {
     Timestamp: new Date().toISOString(),
     _event: String(reason || "reconnect_gap"),
     _gap_ms: Math.max(0, Math.round(Number(gapMs) || 0)),
   };
   if (meta && meta.attempt !== undefined) row._reconnect_attempt = meta.attempt;
-  for (const rec of targets) {
-    _appendRowToStream(rec, { ...row }, "gap");
-  }
+  _appendRowToStream(target, { ...row }, "gap");
   updateRecordingStatusUI();
 }
 
