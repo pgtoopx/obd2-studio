@@ -4517,7 +4517,74 @@
     return "ok";
   }
 
+  const CONNECTION_MODES = Object.freeze({
+    DISCONNECTED: "disconnected",
+    OBD2_FULL: "obd2_full",
+    CAN_DIRECT: "can_direct",
+    CAN_LISTEN_ONLY: "can_listen_only",
+  });
+
+  /**
+   * Resolve the unified application connection mode from transport metadata.
+   */
+  function resolveConnectionMode({ transportType = "disconnected", dialect = null, listenOnly = false, monitoring = false } = {}) {
+    const tType = String(transportType || "disconnected").trim().toLowerCase();
+    if (!tType || tType === "disconnected") return CONNECTION_MODES.DISCONNECTED;
+    const d = String(dialect || "").trim().toLowerCase();
+    if (d === "slcan" || tType === "slcan") {
+      return listenOnly ? CONNECTION_MODES.CAN_LISTEN_ONLY : CONNECTION_MODES.CAN_DIRECT;
+    }
+    if (monitoring && listenOnly) {
+      return CONNECTION_MODES.CAN_LISTEN_ONLY;
+    }
+    return CONNECTION_MODES.OBD2_FULL;
+  }
+
+  /**
+   * Define which UI tabs and controls are active for a given connection mode.
+   * Clean separation: OBD2-only surfaces are hidden in direct/listen-only CAN modes.
+   */
+  function getUiSurfacePolicy(connectionMode = CONNECTION_MODES.DISCONNECTED) {
+    const isCan = connectionMode === CONNECTION_MODES.CAN_DIRECT || connectionMode === CONNECTION_MODES.CAN_LISTEN_ONLY;
+    const isListenOnly = connectionMode === CONNECTION_MODES.CAN_LISTEN_ONLY;
+    if (isCan) {
+      return {
+        mode: connectionMode,
+        isCanMode: true,
+        isListenOnly,
+        allowPolling: false,
+        showVehicleInfoBar: false,
+        showBatteryBadge: false,
+        showPollBadge: false,
+        showCanBanner: true,
+        visibleTabs: ["sessions", "terminal"],
+        defaultTab: "sessions",
+        defaultSubTab: { sessions: "rawbus" },
+        terminalMode: isListenOnly ? "slcan_listen" : "slcan",
+        badgeLabel: isListenOnly ? "CAN Pasivo" : "CAN Directo",
+      };
+    }
+    return {
+      mode: connectionMode || CONNECTION_MODES.DISCONNECTED,
+      isCanMode: false,
+      isListenOnly: false,
+      allowPolling: connectionMode === CONNECTION_MODES.OBD2_FULL,
+      showVehicleInfoBar: connectionMode === CONNECTION_MODES.OBD2_FULL,
+      showBatteryBadge: true,
+      showPollBadge: true,
+      showCanBanner: false,
+      visibleTabs: ["monitor", "diagnostics", "terminal", "sessions", "explore"],
+      defaultTab: "monitor",
+      defaultSubTab: { sessions: "recordings" },
+      terminalMode: "obd2",
+      badgeLabel: "OBD2",
+    };
+  }
+
   global.OBDCore = {
+    CONNECTION_MODES,
+    resolveConnectionMode,
+    getUiSurfacePolicy,
     CATEGORIES,
     SENSOR_CATALOG,
     CATALOG_BY_ID: Object.fromEntries(SENSOR_CATALOG.map((s) => [s.id, s])),

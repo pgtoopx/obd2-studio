@@ -3859,8 +3859,10 @@ class TestSlcanAndPassiveMonitor(unittest.TestCase):
                         p = part.strip()
                         if not p:
                             continue
-                        if p in ("C", "S6", "O"):
+                        if p in ("C", "S6", "O", "L"):
                             self._queue.append(b"\r")
+                        elif p == "V":
+                            self._queue.append(b"V1013\r")
                         elif p.startswith("t7DF802010C"):
                             # 1200 RPM = 4800 = 0x12C0
                             self._queue.append(b"t7E8804410C12C0000000\r")
@@ -3892,8 +3894,11 @@ class TestSlcanAndPassiveMonitor(unittest.TestCase):
                 self.assertEqual(st["dialect"], "slcan")
                 self.assertTrue(st["adapter_capabilities"]["supports_slcan"])
                 self.assertIn("C\r", fake_sock.sent)
+                self.assertIn("V\r", fake_sock.sent)
                 self.assertIn("S6\r", fake_sock.sent)
                 self.assertIn("O\r", fake_sock.sent)
+                self.assertIn("V1013", st["adapter_version"])
+                self.assertFalse(st["listen_only"])
 
                 # OBD-II query transparent over SLCAN
                 raw_res = bridge.send_raw("010C", delay=0.01)
@@ -3964,6 +3969,54 @@ class TestSlcanAndPassiveMonitor(unittest.TestCase):
                     srv.server_close()
             finally:
                 bridge.disconnect()
+
+            # Verify listen_only=True sends L\r and blocks active TX
+            listen_sock = _FakeSlcanSocket()
+            with mock.patch("obd_bridge.socket.socket", return_value=listen_sock):
+                ok_l, msg_l = bridge.connect(
+                    ip="127.0.0.1",
+                    port=23,
+                    mode="slcan",
+                    vehicle_slug="generic_obd2",
+                    can_baud=500,
+                    listen_only=True,
+                )
+            self.assertTrue(ok_l, msg_l)
+            try:
+                st_l = bridge.get_status()
+                self.assertTrue(st_l["listen_only"])
+                self.assertIn("L\r", listen_sock.sent)
+                self.assertNotIn("O\r", listen_sock.sent)
+                blocked = bridge.send_raw("010C", delay=0.01)
+                self.assertEqual(blocked["raw"], "LISTEN_ONLY")
+            finally:
+                bridge.disconnect()
+
+            # Verify NACK (\x07) fails SLCAN handshake instead of false-positive connect
+            class _NackSlcanSocket(_FakeSlcanSocket):
+                def sendall(self, data):
+                    txt = data.decode("ascii")
+                    self.sent.append(txt)
+                    for part in txt.split("\r"):
+                        p = part.strip()
+                        if p == "S6":
+                            self._queue.append(b"\x07")
+                        elif p in ("C", "V"):
+                            self._queue.append(b"\r")
+
+            nack_sock = _NackSlcanSocket()
+            with mock.patch("obd_bridge.socket.socket", return_value=nack_sock):
+                ok_nack, msg_nack = bridge.connect(
+                    ip="127.0.0.1",
+                    port=23,
+                    mode="slcan",
+                    vehicle_slug="generic_obd2",
+                    can_baud=500,
+                )
+            self.assertFalse(ok_nack)
+            self.assertIn("NACK", msg_nack)
+            self.assertTrue(nack_sock.closed)
+            self.assertEqual(bridge.get_status()["mode"], "disconnected")
             self.assertTrue(any(s.startswith("C") for s in fake_sock.sent[1:]))
 
 

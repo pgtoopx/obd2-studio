@@ -345,6 +345,7 @@ class OBDBridge:
         self._slcan_rx = ""
         self._slcan_cp = "18"
         self._slcan_can_baud = 500
+        self._slcan_listen_only = False
         self._monitor_lock = threading.RLock()
         self._monitor_lifecycle_lock = threading.RLock()
         self._monitor_stop_event = threading.Event()
@@ -485,6 +486,45 @@ class OBDBridge:
             raise RuntimeError("Socket SLCAN no conectado")
         sock.sendall((str(line).strip() + "\r").encode("ascii"))
 
+    def _slcan_cmd_ack(self, line, timeout_s=0.4):
+        """Send a Lawicel SLCAN command and await CR ACK or BEL (0x07) NACK."""
+        sock = self.sock
+        if not sock:
+            return False, "Socket SLCAN no conectado", ""
+        try:
+            sock.setblocking(True)
+            sock.settimeout(timeout_s)
+        except Exception:
+            pass
+        self._slcan_send_line(line)
+        buf = ""
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            try:
+                chunk = sock.recv(256)
+                if not chunk:
+                    return False, "Conexión cerrada por el adaptador", ""
+                buf += chunk.decode("ascii", errors="replace")
+                while True:
+                    idx_r = buf.find("\r")
+                    idx_bel = buf.find("\x07")
+                    cands = [i for i in (idx_r, idx_bel) if i >= 0]
+                    if not cands:
+                        break
+                    sep_idx = min(cands)
+                    sep = buf[sep_idx]
+                    payload = buf[:sep_idx].strip()
+                    buf = buf[sep_idx + 1 :]
+                    if sep == "\x07":
+                        return False, "NACK", payload
+                    # Ignore stray CAN frames arriving before ACK
+                    if payload and parse_slcan_frame(payload):
+                        continue
+                    return True, "ACK", payload
+            except socket.timeout:
+                break
+        return False, "TIMEOUT", buf.strip()
+
     def _slcan_read_until_idle(self, timeout_s=0.25, max_frames=32):
         sock = self.sock
         if not sock:
@@ -557,7 +597,13 @@ class OBDBridge:
             return f"{self.battery_voltage or 12.6}V", self._slcan_tx, self._slcan_rx or None
 
         # Raw Lawicel command pass-through
-        if clean_cmd and clean_cmd[0] in ("t", "T", "r", "R", "O", "C", "S", "V", "N", "Z"):
+        if clean_cmd and clean_cmd[0] in ("t", "T", "r", "R", "O", "L", "C", "S", "V", "v", "N", "Z", "F"):
+            if self._slcan_listen_only and clean_cmd[0] in ("t", "T", "r", "R", "O"):
+                return "LISTEN_ONLY", self._slcan_tx, self._slcan_rx or None
+            if clean_cmd == "L":
+                self._slcan_listen_only = True
+            elif clean_cmd == "O":
+                self._slcan_listen_only = False
             self._slcan_send_line(clean_cmd)
             time.sleep(max(0.01, min(0.2, delay)))
             frames = self._slcan_read_until_idle(timeout_s=0.3)
@@ -565,6 +611,9 @@ class OBDBridge:
                 return "OK", self._slcan_tx, self._slcan_rx or None
             lines = [f"{fr['can_id']} {fr['payload_hex']}".strip() for fr in frames]
             return "\n".join(lines), self._slcan_tx, frames[0]["can_id"]
+
+        if self._slcan_listen_only:
+            return "LISTEN_ONLY", self._slcan_tx, self._slcan_rx or None
 
         if not re.match(r"^[0-9A-F]{2,}$", c_compact) or (len(c_compact) % 2 != 0):
             return "?", self._slcan_tx, self._slcan_rx or None
@@ -1177,6 +1226,7 @@ class OBDBridge:
         replay_session_id=None,
         replay_readonly=True,
         can_baud=500,
+        listen_only=False,
     ):
         t0 = time.monotonic()
         self.disconnect()
@@ -1351,16 +1401,31 @@ class OBDBridge:
                     self._slcan_tx = "7DF"
                     self._slcan_rx = ""
                     self._slcan_cp = "18"
-                    self._slcan_send_line("C")
-                    time.sleep(0.03)
-                    self._slcan_send_line(baud_cmd)
-                    time.sleep(0.03)
-                    self._slcan_send_line("O")
-                    time.sleep(0.03)
-                    self._slcan_read_until_idle(timeout_s=0.1, max_frames=4)
+                    self._slcan_listen_only = bool(listen_only)
+                    open_cmd = "L" if self._slcan_listen_only else "O"
 
-                    self.adapter_version = f"SLCAN TCP ({eff_baud} kbps)"
-                    self.protocol = f"SLCAN Raw CAN ({eff_baud} kbps)"
+                    # Close any stale channel (NACK is acceptable if already closed)
+                    self._slcan_cmd_ack("C", timeout_s=0.25)
+                    ver_ok, _, fw_ver = self._slcan_cmd_ack("V", timeout_s=0.3)
+                    fw_ver = fw_ver.strip() if ver_ok and fw_ver else ""
+
+                    baud_ok, baud_status, _ = self._slcan_cmd_ack(baud_cmd, timeout_s=0.45)
+                    if not baud_ok:
+                        raise RuntimeError(
+                            f"Handshake SLCAN fallido en {baud_cmd} ({eff_baud} kbps): {baud_status}"
+                        )
+                    open_ok, open_status, _ = self._slcan_cmd_ack(open_cmd, timeout_s=0.45)
+                    if not open_ok:
+                        raise RuntimeError(
+                            f"Handshake SLCAN fallido en {open_cmd} ({'solo escucha' if self._slcan_listen_only else 'TX/RX'}): {open_status}"
+                        )
+
+                    self.adapter_version = f"SLCAN {fw_ver} ({eff_baud} kbps)" if fw_ver else f"SLCAN TCP ({eff_baud} kbps)"
+                    self.protocol = (
+                        f"SLCAN Pasivo {eff_baud} kbps (L)"
+                        if self._slcan_listen_only
+                        else f"SLCAN Raw CAN ({eff_baud} kbps)"
+                    )
                     self.bus_protocol = "ATSP8" if eff_baud == 250 else ("ATSPB" if eff_baud == 125 else "ATSP6")
                     self.dialect = "slcan"
                     self.adapter_capabilities = {
@@ -1373,6 +1438,7 @@ class OBDBridge:
                         "supports_sw_can": False,
                         "supports_j1850": False,
                         "can_baud": eff_baud,
+                        "listen_only": self._slcan_listen_only,
                     }
                     self.mode = "slcan"
                     self.connected_at = time.time()
@@ -1386,11 +1452,19 @@ class OBDBridge:
                     self.app_logger.info(
                         "bridge",
                         "connect_ok",
-                        f"Conectado por SLCAN ({self.ip}:{self.port} @ {eff_baud} kbps)",
+                        f"Conectado por SLCAN ({self.ip}:{self.port} @ {eff_baud} kbps, {'listen-only' if self._slcan_listen_only else 'TX/RX'})",
                         duration_ms=(time.monotonic() - t0) * 1000,
-                        data={"mode": "slcan", "ip": self.ip, "port": self.port, "can_baud": eff_baud, "session_id": self.active_session_id},
+                        data={
+                            "mode": "slcan",
+                            "ip": self.ip,
+                            "port": self.port,
+                            "can_baud": eff_baud,
+                            "listen_only": self._slcan_listen_only,
+                            "fw_version": fw_ver or None,
+                            "session_id": self.active_session_id,
+                        },
                     )
-                    return True, f"Conectado por SLCAN ({self.ip}:{self.port} @ {eff_baud} kbps)"
+                    return True, f"Conectado por {'SLCAN Pasivo' if self._slcan_listen_only else 'SLCAN'} ({self.ip}:{self.port} @ {eff_baud} kbps)"
                 except Exception as e:
                     if self.sock:
                         try:
@@ -2660,7 +2734,7 @@ class OBDBridge:
                         time.sleep(0.02)
                         self._slcan_send_line(SLCAN_BAUD_CMDS[eff_baud])
                         time.sleep(0.02)
-                        self._slcan_send_line("O")
+                        self._slcan_send_line("L" if self._slcan_listen_only else "O")
                         self._slcan_can_baud = eff_baud
                     mon_mode = "slcan"
                 elif self.mode == "demo":
@@ -2845,6 +2919,7 @@ class OBDBridge:
                 "protocol": self.protocol,
                 "bus_protocol": self.bus_protocol,
                 "dialect": self.dialect,
+                "listen_only": self._slcan_listen_only if self.mode == "slcan" else False,
                 "adapter_capabilities": dict(self.adapter_capabilities),
                 "monitor_active": self._monitor_active,
                 "monitor_count": self._monitor_total_count,

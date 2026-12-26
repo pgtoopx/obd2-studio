@@ -784,6 +784,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
             connection_id = body.get("connection_id")
             replay_session_id = body.get("replay_session_id")
             replay_readonly = bool(body.get("replay_readonly", True))
+            listen_only = bool(body.get("listen_only", False))
             ok, msg = self._bridge.connect(
                 ip=ip,
                 port=port,
@@ -793,6 +794,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 replay_session_id=replay_session_id,
                 replay_readonly=replay_readonly,
                 can_baud=can_baud,
+                listen_only=listen_only,
             )
             return self._send_json({"ok": ok, "message": msg, "obd": self._bridge.get_status()})
 

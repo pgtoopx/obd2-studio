@@ -1980,6 +1980,8 @@
       this._rxBuffer = "";
       this._reading = false;
       this._frameSink = null;
+      this._cmdWaiter = null;
+      this.listenOnly = false;
       this._currentTxId = "7DF";
       this._currentRxId = "";
       this.baudRate = 115200;
@@ -1999,6 +2001,35 @@
       await this.writer.write(new TextEncoder().encode(String(line).trim() + "\r"));
     }
 
+    _resolveCmdWaiter(result) {
+      const waiter = this._cmdWaiter;
+      if (!waiter) return false;
+      this._cmdWaiter = null;
+      if (waiter.timer) clearTimeout(waiter.timer);
+      waiter.resolve(result);
+      return true;
+    }
+
+    async _sendCmdExpectAck(cmd, timeoutMs = 450) {
+      if (!this.writer) {
+        return { ok: false, nack: false, timeout: false, line: "", error: "Puerto SLCAN no abierto" };
+      }
+      if (this._cmdWaiter) {
+        this._resolveCmdWaiter({ ok: false, nack: false, timeout: true, line: "" });
+      }
+      return new Promise(async (resolve) => {
+        const timer = setTimeout(() => {
+          this._resolveCmdWaiter({ ok: false, nack: false, timeout: true, line: "" });
+        }, Math.max(80, timeoutMs));
+        this._cmdWaiter = { resolve, timer };
+        try {
+          await this._writeLine(cmd);
+        } catch (err) {
+          this._resolveCmdWaiter({ ok: false, nack: false, timeout: false, line: "", error: err?.message || String(err) });
+        }
+      });
+    }
+
     async _readLoop() {
       const dec = new TextDecoder();
       let unexpectedDisconnect = false;
@@ -2011,17 +2042,33 @@
           }
           if (value) {
             this._rxBuffer += dec.decode(value, { stream: true });
-            const lines = this._rxBuffer.split(/[\r\n\x07]+/);
-            this._rxBuffer = lines.pop() || "";
-            for (const rawLine of lines) {
+            while (true) {
+              const m = this._rxBuffer.match(/[\r\n\x07]/);
+              if (!m) break;
+              const idx = m.index;
+              const sep = m[0];
+              const rawLine = this._rxBuffer.slice(0, idx);
+              this._rxBuffer = this._rxBuffer.slice(idx + 1);
               const trimmed = rawLine.trim();
-              if (!trimmed) continue;
-              const fr = OBDCore.parseSlcanFrame ? OBDCore.parseSlcanFrame(trimmed) : null;
-              if (!fr || fr.error) continue;
-              if (this._monitoring) {
-                this._pushMonitorFrame(fr, "slcan");
-              } else if (typeof this._frameSink === "function") {
-                this._frameSink(fr);
+              if (sep === "\x07") {
+                if (this._cmdWaiter) {
+                  this._resolveCmdWaiter({ ok: false, nack: true, timeout: false, line: trimmed });
+                }
+                continue;
+              }
+              if (trimmed) {
+                const fr = OBDCore.parseSlcanFrame ? OBDCore.parseSlcanFrame(trimmed) : null;
+                if (fr && !fr.error) {
+                  if (this._monitoring) {
+                    this._pushMonitorFrame(fr, "slcan");
+                  } else if (typeof this._frameSink === "function") {
+                    this._frameSink(fr);
+                  }
+                  continue;
+                }
+              }
+              if (sep === "\r" && this._cmdWaiter) {
+                this._resolveCmdWaiter({ ok: true, nack: false, timeout: false, line: trimmed });
               }
             }
           }
@@ -2033,6 +2080,9 @@
           }
           break;
         }
+      }
+      if (this._cmdWaiter) {
+        this._resolveCmdWaiter({ ok: false, nack: false, timeout: false, line: "", error: this.lastError || "Puerto cerrado" });
       }
       if (unexpectedDisconnect || this._reading) {
         this._reading = false;
@@ -2047,6 +2097,25 @@
       }
     }
 
+    async _cleanupFailedConnect() {
+      this._reading = false;
+      this._monitoring = false;
+      this._monitorRxBuffer = "";
+      this._monitorOnFrame = null;
+      this._monitorFilters = [];
+      this._frameSink = null;
+      if (this._cmdWaiter) {
+        this._resolveCmdWaiter({ ok: false, nack: false, timeout: false, line: "" });
+      }
+      this.mode = "disconnected";
+      try { if (this.reader) { await this.reader.cancel(); this.reader.releaseLock(); } } catch (_) {}
+      try { if (this.writer) this.writer.releaseLock(); } catch (_) {}
+      try { if (this.port) await this.port.close(); } catch (_) {}
+      this.reader = null;
+      this.writer = null;
+      this.port = null;
+    }
+
     async connect(opts = {}) {
       const optsObj = typeof opts === "object" && opts !== null ? opts : { baudRate: Number(opts) || 115200 };
       const interfaceType = optsObj.interfaceType || "serial";
@@ -2059,7 +2128,9 @@
       }
       const baudRate = Number(optsObj.baudRate) || 115200;
       const canBaud = Number(optsObj.canBaud) || 500;
+      const listenOnly = Boolean(optsObj.listenOnly);
       const baudCmd = OBDCore.SLCAN_BAUD_CMDS?.[canBaud] || "S6";
+      const openCmd = listenOnly ? "L" : "O";
       try {
         this.port = await nav.serial.requestPort();
         await this.port.open({ baudRate });
@@ -2069,32 +2140,47 @@
         this._reading = true;
         this._readLoop();
 
-        await this._writeLine("C");
-        await new Promise((r) => setTimeout(r, 10));
-        await this._writeLine(baudCmd);
-        await new Promise((r) => setTimeout(r, 10));
-        await this._writeLine("O");
-        await new Promise((r) => setTimeout(r, 10));
+        await this._sendCmdExpectAck("C", 250);
+        const verRes = await this._sendCmdExpectAck("V", 300);
+        const fwVersion = verRes.ok && verRes.line ? verRes.line : "";
+        const baudRes = await this._sendCmdExpectAck(baudCmd, 450);
+        if (!baudRes.ok) {
+          const reason = baudRes.nack
+            ? `El adaptador rechazó ${baudCmd} (${canBaud} kbps).`
+            : (baudRes.error || `Sin respuesta ACK al configurar ${baudCmd} (${canBaud} kbps). Verifica baud serial (${baudRate}) o que el adaptador esté en modo SLCAN.`);
+          await this._cleanupFailedConnect();
+          return { ok: false, message: `Handshake SLCAN fallido: ${reason}` };
+        }
+        const openRes = await this._sendCmdExpectAck(openCmd, 450);
+        if (!openRes.ok) {
+          const reason = openRes.nack
+            ? `El adaptador rechazó ${openCmd} (${listenOnly ? "solo escucha" : "TX/RX"}).`
+            : (openRes.error || `Sin respuesta ACK al abrir el bus CAN (${openCmd}).`);
+          await this._cleanupFailedConnect();
+          return { ok: false, message: `Handshake SLCAN fallido: ${reason}` };
+        }
 
         this.mode = "slcan";
         this.dialect = "slcan";
+        this.listenOnly = listenOnly;
         this.baudRate = baudRate;
         this.canBaud = canBaud;
         this.busProtocol = "SLCAN";
-        this.adapterVersion = "SLCAN (Lawicel)";
-        this.protocol = `SLCAN ${canBaud} kbps`;
+        this.busState = listenOnly ? "OK_LISTEN_ONLY" : "OK_CAN_OPEN";
+        this.adapterVersion = fwVersion ? `SLCAN ${fwVersion}` : "SLCAN (Lawicel)";
+        this.protocol = listenOnly
+          ? `SLCAN Pasivo ${canBaud} kbps (L)`
+          : `SLCAN ${canBaud} kbps (O)`;
         return {
           ok: true,
           dialect: "slcan",
-          message: `Conectado SLCAN (${canBaud} kbps @ ${baudRate} baud)`,
+          listenOnly,
+          canBaud,
+          adapterVersion: this.adapterVersion,
+          message: `Conectado ${this.protocol} @ ${baudRate} baud`,
         };
       } catch (err) {
-        this._reading = false;
-        this._monitoring = false;
-        this._monitorRxBuffer = "";
-        this._monitorOnFrame = null;
-        this._monitorFilters = [];
-        this.mode = "disconnected";
+        await this._cleanupFailedConnect();
         return { ok: false, message: `Error SLCAN Serial: ${err?.message || err}` };
       }
     }
@@ -2156,6 +2242,10 @@
           return "OK";
         }
         return "OK";
+      }
+
+      if (this.listenOnly) {
+        return "LISTEN_ONLY";
       }
 
       const compact = rawCmd.replace(/\s+/g, "");
@@ -2249,6 +2339,42 @@
       });
     }
 
+    async pollIds(targetIds, profileSignals = null) {
+      if (this._monitoring || this.listenOnly) {
+        return;
+      }
+      return super.pollIds(targetIds, profileSignals);
+    }
+
+    async sendRaw(cmd) {
+      const clean = String(cmd || "").trim();
+      if (!clean) return { ok: false, cmd: "", raw: "(comando vacío)" };
+      if (this.mode === "disconnected" || !this.writer) {
+        return { ok: false, cmd: clean, raw: "(SLCAN no conectado)" };
+      }
+      if (/^(?:[VvNFCLO]|S[0-8]|[tTrR][0-9A-Fa-f]+)$/.test(clean)) {
+        if (this.listenOnly && /^[tTrRO]/.test(clean)) {
+          return { ok: false, cmd: clean, raw: "BLOCKED: Canal abierto en solo escucha (L). Cambia a TX/RX para transmitir." };
+        }
+        const ack = await this._sendCmdExpectAck(clean, 450);
+        if (ack.ok) {
+          if (clean === "L") {
+            this.listenOnly = true;
+            this.protocol = `SLCAN Pasivo ${this.canBaud} kbps (L)`;
+          } else if (clean === "O") {
+            this.listenOnly = false;
+            this.protocol = `SLCAN ${this.canBaud} kbps (O)`;
+          }
+          return { ok: true, cmd: clean, raw: ack.line || "ACK (\\r)" };
+        }
+        return { ok: false, cmd: clean, raw: ack.nack ? "NACK (\\x07)" : (ack.error || "TIMEOUT") };
+      }
+      if (this.listenOnly) {
+        return { ok: false, cmd: clean, raw: "LISTEN_ONLY: Transmisión bloqueada en modo solo escucha (L)." };
+      }
+      return super.sendRaw(clean);
+    }
+
     supportsPassiveBusMonitor() {
       return true;
     }
@@ -2288,6 +2414,9 @@
       this._reading = false;
       this.mode = "disconnected";
       this._frameSink = null;
+      if (this._cmdWaiter) {
+        this._resolveCmdWaiter({ ok: false, nack: false, timeout: false, line: "" });
+      }
       try { if (this.reader) { await this.reader.cancel(); this.reader.releaseLock(); } } catch (_) {}
       try { if (this.writer) this.writer.releaseLock(); } catch (_) {}
       try { if (this.port) await this.port.close(); } catch (_) {}
@@ -2995,6 +3124,7 @@
             port,
             mode: opts.mode || "relay",
             can_baud: opts.canBaud || opts.can_baud || 500,
+            listen_only: opts.listenOnly !== undefined ? Boolean(opts.listenOnly) : Boolean(opts.listen_only),
             vehicle_slug: opts.vehicleSlug || OBDCore.ProfileStore?.getActiveVehicleSlug(),
             connection_id: opts.connectionId || null,
           }),
@@ -3004,10 +3134,14 @@
           this.adapterVersion = res.obd?.adapter_version || "ELM327 Wi-Fi";
           this.protocol = res.obd?.protocol || "ISO 15765-4 CAN (Wi-Fi Bridge)";
           this.busProtocol = res.obd?.bus_protocol || "ATSP6";
-          this.dialect = res.obd?.dialect || "elm";
+          this.dialect = res.obd?.dialect || (opts.mode === "slcan" ? "slcan" : "elm");
+          this.listenOnly = Boolean(res.obd?.listen_only ?? (this.dialect === "slcan" ? Boolean(opts.listenOnly) : false));
+          this.canBaud = Number(res.obd?.adapter_capabilities?.can_baud || opts.canBaud || opts.can_baud || 500);
           this.adapterCapabilities = res.obd?.adapter_capabilities || {};
           this.batteryVoltage = res.obd?.battery_voltage;
-          await this.discoverPids();
+          if (this.dialect !== "slcan") {
+            await this.discoverPids();
+          }
           _tlog("info", "transports", "wifi_bridge_connected", `Connected Wi-Fi Bridge (${ip}:${port})`, {
             ip,
             port,
@@ -3621,7 +3755,7 @@
       const res = await plugin.startMonitor({
         dialect: monDialect,
         canBaud: Number(opts.canBaud || this.canBaud || 500) || 500,
-        listenOnly: opts.listenOnly !== false,
+        listenOnly: opts.listenOnly !== undefined ? Boolean(opts.listenOnly) : (this.listenOnly !== false),
         command: monCmd,
       });
       if (res && res.ok === false) {
@@ -3778,17 +3912,22 @@
         this.lastError = null;
 
         if (reqDialect === "slcan") {
+          const listenOnly = cfg.listenOnly !== false;
+          this.listenOnly = listenOnly;
           this.busProtocol = reqCanBaud === 250 ? "ATSP8" : "ATSP6";
-          this.protocol = `SLCAN TCP (${reqCanBaud} kbps)`;
+          this.protocol = listenOnly
+            ? `SLCAN TCP Pasivo (${reqCanBaud} kbps)`
+            : `SLCAN TCP (${reqCanBaud} kbps)`;
           this.adapterVersion = "WiCAN / SLCAN TCP";
-          this.adapterCapabilities = { supports_slcan: true, supports_stn: false };
+          this.adapterCapabilities = { supports_slcan: true, supports_stn: false, can_baud: reqCanBaud };
           this.supportedIds = [];
-          this.busState = "OK_ECU_ONLINE";
+          this.busState = "READY_MONITOR";
           _tlog("info", "transports", "capacitor_tcp_connected", `Connected Capacitor TCP SLCAN (${targetHost}:${targetPort})`, {
             host: targetHost,
             port: targetPort,
             dialect: "slcan",
             canBaud: reqCanBaud,
+            listenOnly,
           });
           return {
             ok: true,
@@ -3796,7 +3935,8 @@
             port: targetPort,
             dialect: "slcan",
             canBaud: reqCanBaud,
-            message: `Conectado por Wi-Fi TCP SLCAN (${reqCanBaud} kbps) a ${targetHost}:${targetPort}`,
+            listenOnly,
+            message: `Conectado por Wi-Fi TCP ${listenOnly ? "SLCAN Pasivo" : "SLCAN"} (${reqCanBaud} kbps) a ${targetHost}:${targetPort}. Inicia el monitor para abrir el canal CAN.`,
           };
         }
 
@@ -3903,17 +4043,22 @@
         this.lastError = null;
 
         if (reqDialect === "slcan") {
+          const listenOnly = options.listenOnly !== false;
+          this.listenOnly = listenOnly;
           this.busProtocol = reqCanBaud === 250 ? "ATSP8" : "ATSP6";
-          this.protocol = `SLCAN ${this.btMode.toUpperCase()} (${reqCanBaud} kbps)`;
+          this.protocol = listenOnly
+            ? `SLCAN ${this.btMode.toUpperCase()} Pasivo (${reqCanBaud} kbps)`
+            : `SLCAN ${this.btMode.toUpperCase()} (${reqCanBaud} kbps)`;
           this.adapterVersion = "WiCAN / SLCAN BLE";
-          this.adapterCapabilities = { supports_slcan: true, supports_stn: false };
+          this.adapterCapabilities = { supports_slcan: true, supports_stn: false, can_baud: reqCanBaud };
           this.supportedIds = [];
-          this.busState = "OK_ECU_ONLINE";
+          this.busState = "READY_MONITOR";
           _tlog("info", "transports", "capacitor_bt_connected", `Connected Capacitor BT SLCAN (${this.btMode}) to ${this.deviceName}`, {
             address: this.address,
             btMode: this.btMode,
             dialect: "slcan",
             canBaud: reqCanBaud,
+            listenOnly,
           });
           return {
             ok: true,
@@ -3922,7 +4067,8 @@
             btMode: this.btMode,
             dialect: "slcan",
             canBaud: reqCanBaud,
-            message: `Conectado por Bluetooth SLCAN (${reqCanBaud} kbps) a ${this.deviceName}`,
+            listenOnly,
+            message: `Conectado por Bluetooth ${listenOnly ? "SLCAN Pasivo" : "SLCAN"} (${reqCanBaud} kbps) a ${this.deviceName}. Inicia el monitor para abrir el canal CAN.`,
           };
         }
 

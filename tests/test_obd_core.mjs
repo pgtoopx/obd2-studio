@@ -1695,7 +1695,11 @@ test("Etapa 2: OBDStorage incremental raw_chunks >2000 rows, SLCANTransport, and
           async write(chunk) {
             const line = new TextDecoder().decode(chunk).trim();
             slcanSent.push(line);
-            if (line.startsWith("t7DF802010C")) {
+            if (line === "V") {
+              slcanQueue.push("V1013\r");
+            } else if (line === "C" || line === "S6" || line === "O" || line === "L") {
+              slcanQueue.push("\r");
+            } else if (line.startsWith("t7DF802010C")) {
               slcanQueue.push("t7E8804410C12C0000000\r");
             }
           },
@@ -1729,8 +1733,9 @@ test("Etapa 2: OBDStorage incremental raw_chunks >2000 rows, SLCANTransport, and
   const slcan = new slSandbox.OBDTransports.SLCANTransport();
   const cRes = await slcan.connect({ interfaceType: "serial", baudRate: 115200, canBaud: 500 });
   assert.equal(cRes.ok, true, cRes.message);
-  assert.deepEqual(slcanSent.slice(0, 3), ["C", "S6", "O"]);
+  assert.deepEqual(slcanSent.slice(0, 4), ["C", "V", "S6", "O"]);
   assert.equal(slcan.dialect, "slcan");
+  assert.equal(slcan.adapterVersion, "SLCAN V1013");
 
   await slcan.pollIds(["010C"]);
   assert.equal(slcan.latest["010C"]?.value, 1200);
@@ -3694,6 +3699,167 @@ test("uploadJsonlInChunks retries transient 503 and short-circuits deduplicated 
   assert.equal(deletedId, "/api/sessions/23", "stale importing session must be deleted before retry");
   assert.equal(dedupRes.session_id, 24);
   assert.equal(dedupRes.deduplicated, true);
+});
+
+test("resolveConnectionMode and getUiSurfacePolicy separate OBD2 full vs direct/listen-only CAN", () => {
+  assert.equal(OBDCore.resolveConnectionMode({ transportType: "disconnected" }), "disconnected");
+  assert.equal(OBDCore.resolveConnectionMode({ transportType: "ble", dialect: "elm" }), "obd2_full");
+  assert.equal(OBDCore.resolveConnectionMode({ transportType: "wifi", dialect: "stn" }), "obd2_full");
+  assert.equal(OBDCore.resolveConnectionMode({ transportType: "slcan", dialect: "slcan", listenOnly: false }), "can_direct");
+  assert.equal(OBDCore.resolveConnectionMode({ transportType: "wifi", dialect: "slcan", listenOnly: true }), "can_listen_only");
+  assert.equal(OBDCore.resolveConnectionMode({ transportType: "ble", dialect: "slcan", listenOnly: true }), "can_listen_only");
+
+  const obdPolicy = OBDCore.getUiSurfacePolicy("obd2_full");
+  assert.equal(obdPolicy.isCanMode, false);
+  assert.equal(obdPolicy.allowPolling, true);
+  assert.deepEqual([...obdPolicy.visibleTabs], ["monitor", "diagnostics", "terminal", "sessions", "explore"]);
+  assert.equal(obdPolicy.showBatteryBadge, true);
+
+  const canPolicy = OBDCore.getUiSurfacePolicy("can_direct");
+  assert.equal(canPolicy.isCanMode, true);
+  assert.equal(canPolicy.allowPolling, false);
+  assert.deepEqual([...canPolicy.visibleTabs], ["sessions", "terminal"]);
+  assert.equal(canPolicy.defaultTab, "sessions");
+  assert.equal(canPolicy.defaultSubTab.sessions, "rawbus");
+  assert.equal(canPolicy.showBatteryBadge, false);
+  assert.equal(canPolicy.showCanBanner, true);
+
+  const listenPolicy = OBDCore.getUiSurfacePolicy("can_listen_only");
+  assert.equal(listenPolicy.isListenOnly, true);
+  assert.equal(listenPolicy.terminalMode, "slcan_listen");
+  assert.equal(listenPolicy.badgeLabel, "CAN Pasivo");
+});
+
+test("SLCANTransport rejects NACK handshake and blocks TX/polling in listenOnly mode", async () => {
+  // 1. NACK on S6 must fail closed and close port
+  let nackClosed = false;
+  const nackQueue = [];
+  let nackCancelled = false;
+  const nackPort = {
+    async open() { nackQueue.length = 0; nackCancelled = false; nackClosed = false; },
+    async close() { nackClosed = true; nackCancelled = true; },
+    writable: {
+      getWriter() {
+        return {
+          async write(chunk) {
+            const line = new TextDecoder().decode(chunk).trim();
+            if (line === "S6") nackQueue.push("\x07");
+            else nackQueue.push("\r");
+          },
+          releaseLock() {},
+        };
+      },
+    },
+    readable: {
+      getReader() {
+        return {
+          async read() {
+            while (!nackQueue.length && !nackCancelled) await new Promise((r) => setTimeout(r, 2));
+            if (nackCancelled) return { value: undefined, done: true };
+            return { value: new TextEncoder().encode(nackQueue.shift()), done: false };
+          },
+          async cancel() { nackCancelled = true; },
+          releaseLock() {},
+        };
+      },
+    },
+  };
+  const nackSandbox = loadTransportsSandbox({
+    navigator: { serial: { async requestPort() { return nackPort; } } },
+  });
+  const badSlcan = new nackSandbox.OBDTransports.SLCANTransport();
+  const badRes = await badSlcan.connect({ interfaceType: "serial", baudRate: 115200, canBaud: 500 });
+  assert.equal(badRes.ok, false);
+  assert.match(badRes.message, /rechazó S6/i);
+  assert.equal(badSlcan.mode, "disconnected");
+  assert.equal(nackClosed, true);
+
+  // 2. listenOnly=true sends L, skips TX on pollIds() and blocks sendRaw TX
+  const sent = [];
+  const okQueue = [];
+  let okCancelled = false;
+  const listenPort = {
+    async open() { okQueue.length = 0; okCancelled = false; },
+    async close() { okCancelled = true; },
+    writable: {
+      getWriter() {
+        return {
+          async write(chunk) {
+            const line = new TextDecoder().decode(chunk).trim();
+            sent.push(line);
+            if (line === "V") okQueue.push("V2000\r");
+            else okQueue.push("\r");
+          },
+          releaseLock() {},
+        };
+      },
+    },
+    readable: {
+      getReader() {
+        return {
+          async read() {
+            while (!okQueue.length && !okCancelled) await new Promise((r) => setTimeout(r, 2));
+            if (okCancelled) return { value: undefined, done: true };
+            return { value: new TextEncoder().encode(okQueue.shift()), done: false };
+          },
+          async cancel() { okCancelled = true; },
+          releaseLock() {},
+        };
+      },
+    },
+  };
+  const lSandbox = loadTransportsSandbox({
+    navigator: { serial: { async requestPort() { return listenPort; } } },
+  });
+  const lSlcan = new lSandbox.OBDTransports.SLCANTransport();
+  const okRes = await lSlcan.connect({ interfaceType: "serial", baudRate: 115200, canBaud: 500, listenOnly: true });
+  assert.equal(okRes.ok, true, okRes.message);
+  assert.deepEqual(sent.slice(0, 4), ["C", "V", "S6", "L"]);
+  assert.equal(lSlcan.listenOnly, true);
+
+  const countBefore = sent.length;
+  await lSlcan.pollIds(["010C"]);
+  assert.equal(sent.length, countBefore, "pollIds must never transmit in listenOnly");
+  const txRes = await lSlcan.sendRaw("t7DF802010C0000000000");
+  assert.equal(txRes.ok, false);
+  assert.match(txRes.raw, /BLOCKED|LISTEN_ONLY/i);
+  await lSlcan.disconnect();
+});
+
+test("WiFiBridgeTransport skips discoverPids when connecting in slcan mode", async () => {
+  const calls = [];
+  const bridgeSandbox = loadTransportsSandbox({
+    fetch: async (url, opts) => {
+      const body = opts?.body ? JSON.parse(opts.body) : null;
+      calls.push({ url, body });
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            ok: true,
+            message: "ok",
+            obd: {
+              adapter_version: "SLCAN V1013 (500 kbps)",
+              protocol: "SLCAN Pasivo 500 kbps (L)",
+              bus_protocol: "ATSP6",
+              dialect: "slcan",
+              listen_only: true,
+              adapter_capabilities: { supports_slcan: true, can_baud: 500 },
+            },
+          };
+        },
+      };
+    },
+  });
+  const wt = new bridgeSandbox.OBDTransports.WiFiBridgeTransport("http://127.0.0.1:8080");
+  let discoverCalled = false;
+  wt.discoverPids = async () => { discoverCalled = true; };
+  const res = await wt.connect("192.168.80.1", 3333, { mode: "slcan", canBaud: 500, listenOnly: true });
+  assert.equal(res.ok, true);
+  assert.equal(discoverCalled, false, "must not call discoverPids in slcan mode");
+  assert.equal(wt.listenOnly, true);
+  assert.equal(calls[0].body.listen_only, true);
 });
 
 

@@ -83,6 +83,8 @@ let DEFAULT_BRIDGE_URL = APP_META_FALLBACK.defaultBridgeUrl;
 // Runtime transport & navigation state
 let activeTransport = null;
 let transportType = "disconnected";
+let connectionMode = "disconnected";
+let preferredConnectMode = "obd2";
 let activeTab = "monitor";
 const activeSubTabs = {
   diagnostics: "modules",
