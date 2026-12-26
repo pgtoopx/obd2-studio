@@ -73,17 +73,21 @@ function switchMainTab(tab, opts = {}) {
     const isActive = t === targetMain;
     const btn = document.getElementById(`nav_${t}`);
     if (btn) {
+      const wasHidden = btn.classList.contains("hidden");
       btn.setAttribute("aria-selected", String(isActive));
-      btn.className = isActive
+      btn.className = (isActive
         ? "px-3.5 py-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition bg-sky-500 text-slate-950 shadow"
-        : "px-3.5 py-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition text-slate-300 hover:bg-slate-800 bg-slate-900/60";
+        : "px-3.5 py-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition text-slate-300 hover:bg-slate-800 bg-slate-900/60")
+        + (wasHidden ? " hidden" : "");
     }
     const mBtn = document.getElementById(`mnav_${t}`);
     if (mBtn) {
+      const wasHiddenM = mBtn.classList.contains("hidden");
       mBtn.setAttribute("aria-selected", String(isActive));
-      mBtn.className = isActive
+      mBtn.className = (isActive
         ? "min-h-[44px] min-w-0 px-0.5 flex flex-col items-center justify-center rounded-xl text-[10px] sm:text-[11px] font-bold transition bg-sky-500/20 text-sky-300 border border-sky-500/40"
-        : "min-h-[44px] min-w-0 px-0.5 flex flex-col items-center justify-center rounded-xl text-[10px] sm:text-[11px] font-semibold transition text-slate-400 hover:text-slate-200";
+        : "min-h-[44px] min-w-0 px-0.5 flex flex-col items-center justify-center rounded-xl text-[10px] sm:text-[11px] font-semibold transition text-slate-400 hover:text-slate-200")
+        + (wasHiddenM ? " hidden" : "");
     }
   });
 

@@ -396,7 +396,7 @@ function setPreferredConnectMode(mode, opts = {}) {
 function openSwitchModeModal(targetMode = "can") {
   const target = targetMode === "can" ? "can" : "obd2";
   const defaultTab = target === "can"
-    ? (navigator.serial && !window.OBDTransports?.isCapacitorNative?.() ? "wifi" : "wifi")
+    ? "wifi"
     : (savedConnections.length > 0 ? "saved" : "wifi");
   openConnectModal(defaultTab, target);
 }
@@ -415,13 +415,14 @@ async function checkWicanStatusModal() {
   line.classList.remove("hidden");
   try {
     const res = await apiFetchJson(`/api/adapters/wican-status?url=${encodeURIComponent(url)}`);
-    if (!res.reachable) {
+    const payload = (res && typeof res === "object" && res.data && typeof res.data === "object") ? res.data : (res || {});
+    if (!payload.reachable) {
       line.innerText = `WiCAN offline en ${url}`;
       line.className = "text-[11px] font-mono px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400";
       return;
     }
-    line.innerText = `WiCAN: proto=${res.protocol || "?"} · can_mode=${res.can_mode || "?"} · sleep=${res.sleep_status || "?"}`;
-    line.className = res.ready_for_active_tx
+    line.innerText = `WiCAN: proto=${payload.protocol || "?"} · can_mode=${payload.can_mode || "?"} · sleep=${payload.sleep_status || "?"}`;
+    line.className = payload.ready_for_active_tx
       ? "text-[11px] font-mono px-2 py-1 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-emerald-200"
       : "text-[11px] font-mono px-2 py-1 rounded-lg bg-amber-950/60 border border-amber-500/40 text-amber-200";
   } catch (err) {
@@ -481,11 +482,13 @@ function switchConnTab(tab) {
     const btn = document.getElementById(`tabBtn_${t}`);
     const panel = document.getElementById(`connPanel_${t}`);
     if (btn) {
+      const wasHidden = btn.classList.contains("hidden");
       btn.setAttribute("aria-selected", String(isActive));
       btn.setAttribute("tabindex", isActive ? "0" : "-1");
-      btn.className = isActive
+      btn.className = (isActive
         ? "min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-bold transition bg-sky-500 text-slate-950 shadow flex items-center justify-center gap-1 min-w-0"
-        : "min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 flex items-center justify-center gap-1 min-w-0";
+        : "min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 flex items-center justify-center gap-1 min-w-0")
+        + (wasHidden ? " hidden" : "");
     }
     if (panel) panel.classList.toggle("hidden", !isActive);
   });
@@ -1066,11 +1069,12 @@ let lastNativeBtDevices = [];
 function _updateBleConnectButtonLabel() {
   const lbl = document.getElementById("btnConnBleLabel");
   if (!lbl) return;
+  const isCan = preferredConnectMode === "can";
   if (selectedNativeBtDevice) {
     const name = selectedNativeBtDevice.name || selectedNativeBtDevice.address || "Bluetooth";
-    lbl.innerText = `Conectar a ${name}`;
+    lbl.innerText = isCan ? `Conectar CAN a ${name}` : `Conectar a ${name}`;
   } else {
-    lbl.innerText = "Conectar por Bluetooth";
+    lbl.innerText = isCan ? "Conectar CAN BT (SLCAN)" : "Conectar OBD2 Bluetooth";
   }
 }
 

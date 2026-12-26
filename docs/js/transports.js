@@ -3493,6 +3493,9 @@
     }
 
     async pollIds(targetIds, profileSignals = null) {
+      if (this._monitoring || this.dialect === "slcan" || this.listenOnly) {
+        return;
+      }
       return this._enqueue(async () => {
         const t0 = performance.now();
         if (this.busState === "BUS_SILENT" && this.mode !== "disconnected") {
@@ -3698,6 +3701,20 @@
         return;
       }
       return super.pollIds(targetIds, profileSignals);
+    }
+
+    async sendRaw(cmd) {
+      const clean = String(cmd || "").trim();
+      if (this._monitoring) {
+        return { ok: false, cmd: clean, raw: "MONITOR_ACTIVE: Detén el monitor pasivo antes de enviar comandos." };
+      }
+      if (this.listenOnly) {
+        const isSafeQuery = /^(?:[VvNFCL]|S[0-8])$/.test(clean);
+        if (!isSafeQuery) {
+          return { ok: false, cmd: clean, raw: "BLOCKED: Canal en solo escucha (L). Transmisión bloqueada." };
+        }
+      }
+      return super.sendRaw(clean);
     }
 
     _consumeMonitorChunk(chunk) {

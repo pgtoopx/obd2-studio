@@ -3876,7 +3876,11 @@ test("connection mode UI hides OBD2 tabs in CAN mode, persists SLCAN profiles, a
       innerHTML: "",
       title: "",
       scrollTop: 0,
-      className: extraClasses.join(" "),
+      get className() { return [...classes].join(" "); },
+      set className(val) {
+        classes.clear();
+        String(val || "").split(/\s+/).filter(Boolean).forEach((c) => classes.add(c));
+      },
       classList: {
         add: (...cs) => cs.forEach((c) => classes.add(c)),
         remove: (...cs) => cs.forEach((c) => classes.delete(c)),
@@ -4005,12 +4009,16 @@ test("connection mode UI hides OBD2 tabs in CAN mode, persists SLCAN profiles, a
   vm.runInNewContext(appCode, sandbox, { filename: "app.js" });
   vm.runInNewContext(connCode, sandbox, { filename: "connections.js" });
 
-  // Switch modal to CAN Directo -> hides BLE (Web Bluetooth) and Demo
+  // Switch modal to CAN Directo -> hides BLE (Web Bluetooth) and Demo, AND survives switchConnTab!
   sandbox.setPreferredConnectMode("can");
   assert.equal(getEl("tabBtn_ble").classList.contains("hidden"), true);
   assert.equal(getEl("tabBtn_demo").classList.contains("hidden"), true);
   assert.equal(getEl("canModeOptionsBar").classList.contains("hidden"), false);
   assert.equal(getEl("inpWifiDialect").value, "slcan");
+  sandbox.switchConnTab("serial");
+  assert.equal(getEl("tabBtn_ble").classList.contains("hidden"), true, "switchConnTab must preserve hidden on tabBtn_ble");
+  assert.equal(getEl("tabBtn_demo").classList.contains("hidden"), true, "switchConnTab must preserve hidden on tabBtn_demo");
+  sandbox.switchConnTab("wifi");
 
   // Save SLCAN profile -> preserves dialect, can_baud, listen_only, connection_mode
   await sandbox.saveCurrentConnectionProfile();
@@ -4029,15 +4037,32 @@ test("connection mode UI hides OBD2 tabs in CAN mode, persists SLCAN profiles, a
   sandbox.activeTransport = { dialect: "slcan", listenOnly: true, canBaud: 500, adapterVersion: "WiCAN", disconnect: async () => {} };
   sandbox.applyConnectionModeUI();
   assert.equal(getEl("nav_monitor").classList.contains("hidden"), true);
+  assert.equal(getEl("mnav_monitor").classList.contains("hidden"), true);
   assert.equal(getEl("nav_diagnostics").classList.contains("hidden"), true);
   assert.equal(getEl("nav_explore").classList.contains("hidden"), true);
   assert.equal(getEl("nav_sessions").classList.contains("hidden"), false);
   assert.equal(getEl("nav_terminal").classList.contains("hidden"), false);
   assert.equal(sandbox.activeTab, "sessions");
   assert.equal(sandbox.activeSubTabs.sessions, "rawbus");
+  // Switching between visible tabs must keep OBD2 tabs hidden on both desktop and mobile!
+  sandbox.switchMainTab("terminal");
+  assert.equal(getEl("nav_monitor").classList.contains("hidden"), true, "switchMainTab must preserve hidden on nav_monitor");
+  assert.equal(getEl("mnav_monitor").classList.contains("hidden"), true, "switchMainTab must preserve hidden on mnav_monitor");
+  sandbox.switchMainTab("sessions");
   assert.equal(getEl("batBadge").classList.contains("hidden"), true);
   assert.equal(getEl("canModeBanner").classList.contains("hidden"), false);
   assert.equal(getEl("mobileBottomNavGrid").className.includes("grid-cols-3"), true);
+
+  // checkWicanStatusModal must unwrap apiFetchJson { ok, status, data } envelope
+  sandbox.OBDCore.ProfileStore.backendAvailable = true;
+  sandbox.apiFetchJson = async () => ({
+    ok: true,
+    status: 200,
+    data: { reachable: true, protocol: "elm327", can_mode: "normal", sleep_status: "disable", ready_for_active_tx: true },
+  });
+  await sandbox.checkWicanStatusModal();
+  assert.match(getEl("wicanModalStatusLine").innerText, /proto=elm327.*can_mode=normal/);
+  sandbox.OBDCore.ProfileStore.backendAvailable = false;
 
   // _shouldKeepAliveSession includes slcan
   assert.equal(sandbox._shouldKeepAliveSession("slcan"), true);
@@ -4054,6 +4079,27 @@ test("connection mode UI hides OBD2 tabs in CAN mode, persists SLCAN profiles, a
   assert.equal(getEl("monitorFrameCount").innerText, "0 tramas");
   assert.equal(getEl("nav_monitor").classList.contains("hidden"), false);
   assert.equal(getEl("mobileBottomNavGrid").className.includes("grid-cols-6"), true);
+
+  // _CapacitorPluginTransport.sendRaw blocks TX when listenOnly is true
+  const capCalls = [];
+  const capSandbox = loadTransportsSandbox({
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: {
+        ElmTcp: {
+          async connect() { return { ok: true }; },
+          async sendCommand(arg) { capCalls.push(arg); return { response: "OK" }; },
+          async disconnect() { return { ok: true }; },
+        },
+      },
+    },
+  });
+  const capTcp = new capSandbox.OBDTransports.CapacitorTcpTransport();
+  await capTcp.connect({ host: "192.168.80.1", port: 3333, dialect: "slcan", canBaud: 500, listenOnly: true });
+  const capTxRes = await capTcp.sendRaw("t7DF802010C0000000000");
+  assert.equal(capTxRes.ok, false);
+  assert.match(capTxRes.raw, /BLOCKED/i);
+  assert.equal(capCalls.length, 0, "Capacitor TCP must not transmit in listenOnly mode");
 });
 
 

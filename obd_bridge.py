@@ -600,10 +600,12 @@ class OBDBridge:
         if clean_cmd and clean_cmd[0] in ("t", "T", "r", "R", "O", "L", "C", "S", "V", "v", "N", "Z", "F"):
             if self._slcan_listen_only and clean_cmd[0] in ("t", "T", "r", "R", "O"):
                 return "LISTEN_ONLY", self._slcan_tx, self._slcan_rx or None
-            if clean_cmd == "L":
-                self._slcan_listen_only = True
-            elif clean_cmd == "O":
-                self._slcan_listen_only = False
+            if clean_cmd in ("L", "O"):
+                ack_ok, ack_status, _ = self._slcan_cmd_ack(clean_cmd, timeout_s=0.45)
+                if ack_ok:
+                    self._slcan_listen_only = (clean_cmd == "L")
+                    return "OK", self._slcan_tx, self._slcan_rx or None
+                return ack_status, self._slcan_tx, self._slcan_rx or None
             self._slcan_send_line(clean_cmd)
             time.sleep(max(0.01, min(0.2, delay)))
             frames = self._slcan_read_until_idle(timeout_s=0.3)
@@ -1698,6 +1700,7 @@ class OBDBridge:
                 self.connected_at = None
                 self.bus_protocol = None
                 self.dialect = "elm"
+                self._slcan_listen_only = False
                 self.adapter_capabilities = {}
         finally:
             self._disconnecting = False

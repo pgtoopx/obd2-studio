@@ -314,6 +314,11 @@ async function sendTermCommand() {
     appendTerminalLine("[!] Monitor pasivo activo: detén el monitor antes de enviar comandos para no contaminar la captura.", "text-amber-300");
     return;
   }
+  const isListenOnly = connectionMode === "can_listen_only" || Boolean(activeTransport?.listenOnly);
+  if (isListenOnly && !/^(?:[VvNFCL]|S[0-8])$/.test(cmd)) {
+    appendTerminalLine("[!] Canal en Solo Escucha (L): transmisión TX bloqueada para proteger el bus.", "text-amber-300");
+    return;
+  }
 
   if (_isPotentiallyMutatingCommand(cmd) && typeof showAppConfirm === "function") {
     const rpm = activeTransport.latest?.["010C"]?.value;
@@ -347,6 +352,15 @@ async function sendTermCommand() {
 
   appendTerminalLine(`>> ${cmd}`, "text-sky-400 font-bold");
   const res = await activeTransport.sendRaw(cmd);
+  if (isCan && res?.ok && (cmd === "L" || cmd === "O") && OBDCore.resolveConnectionMode) {
+    connectionMode = OBDCore.resolveConnectionMode({
+      transportType,
+      dialect: activeTransport?.dialect,
+      listenOnly: Boolean(activeTransport?.listenOnly),
+      monitoring: Boolean(activeTransport?._monitoring),
+    });
+    if (typeof applyConnectionModeUI === "function") applyConnectionModeUI();
+  }
   if (typeof updateClientRawCount === "function") updateClientRawCount();
   appendTerminalLine(`<< ${res.raw || "(sin respuesta)"}`, "text-emerald-300");
 
