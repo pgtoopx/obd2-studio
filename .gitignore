@@ -17,3 +17,4 @@ mobile/android/local.properties
 *.apk
 !mobile/dist/
 !mobile/dist/obd2-studio-debug.apk
+.atl/

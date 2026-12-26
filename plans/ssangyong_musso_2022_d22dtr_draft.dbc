@@ -1,0 +1,302 @@
+VERSION "2026-12-25-draft"
+
+NS_ :
+	NS_DESC_
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	CAT_DEF_
+	CAT_
+	FILTER
+	BA_DEF_DEF_
+	EV_DATA_
+	ENVVAR_DATA_
+	SGTYPE_
+	SGTYPE_VAL_
+	BA_DEF_SGTYPE_
+	BA_SGTYPE_
+	SIG_TYPE_REF_
+	VAL_TABLE_
+	SIG_GROUP_
+	SIG_VALTYPE_
+	SIGTYPE_VALTYPE_
+	BO_TX_BU_
+	BA_DEF_REL_
+	BA_REL_
+	BA_DEF_DEF_REL_
+	BU_SG_REL_
+	BU_EV_REL_
+	BU_BO_REL_
+	SG_MUL_VAL_
+
+BS_:
+
+BU_: ECM TCM ABS_ESP SAS BCM CLUSTER NM_NODE_500 NM_NODE_506 NM_NODE_507 NM_NODE_509 NM_NODE_513 NM_NODE_514 NM_NODE_516 UNKNOWN
+
+BO_ 512 ABS_WheelSpeeds_Front: 8 ABS_ESP
+ SG_ Brake_Switch_Cand : 8|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ Alive_Counter_200 : 13|4@0+ (1,0) [0|15] "" Vector__XXX
+ SG_ Even_Parity_200 : 14|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ WheelSpeed_SideA_Front_Cand : 23|16@0+ (0.069444,0) [0|4551] "km/h" Vector__XXX
+ SG_ WheelSpeed_SideB_Front_Cand : 39|16@0+ (0.069444,0) [0|4551] "km/h" Vector__XXX
+ SG_ WheelSpeed_SideA_Avg_Cand : 55|16@0+ (0.069444,0) [0|4551] "km/h" Vector__XXX
+
+BO_ 520 ABS_WheelSpeeds_Rear: 8 ABS_ESP
+ SG_ Status_208_B1_Bit4_Unk : 12|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ WheelSpeed_SideB_Rear_Cand : 39|16@0+ (0.069444,0) [0|4551] "km/h" Vector__XXX
+ SG_ WheelSpeed_SideA_Rear_Cand : 55|16@0+ (0.069444,0) [0|4551] "km/h" Vector__XXX
+
+BO_ 528 ECM_Pedal_210: 8 ECM
+ SG_ Accel_Pedal_Raw_Cand : 23|8@0+ (1,0) [0|255] "raw" Vector__XXX
+ SG_ Status_210_B6_Unk : 55|8@0+ (1,0) [0|255] "raw" Vector__XXX
+
+BO_ 530 ECM_RPM_TorqueMirror_212: 8 ECM
+ SG_ Engine_RPM_Clamped_Cand : 7|16@0+ (1,0) [0|65535] "rpm" Vector__XXX
+ SG_ Torque_MirrorA_12b_Cand : 35|12@0+ (1,-2000) [-2000|2095] "raw" Vector__XXX
+ SG_ Torque_MirrorB_12b_Cand : 51|12@0+ (1,-2000) [-2000|2095] "raw" Vector__XXX
+
+BO_ 532 ECM_Torque_214: 8 ECM
+ SG_ Torque_Indicated_Cand : 7|16@0+ (1,-2000) [-2000|63535] "raw" Vector__XXX
+ SG_ Torque_DriverReq_Cand : 23|16@0+ (1,-2000) [-2000|63535] "raw" Vector__XXX
+ SG_ Torque_Intervention_Cand : 39|16@0+ (1,-2000) [-2000|63535] "raw" Vector__XXX
+ SG_ Aux_Slow_214_B7_Unk : 63|8@0+ (1,0) [0|255] "raw" Vector__XXX
+
+BO_ 544 SAS_SteeringAngle: 8 SAS
+ SG_ Steering_Angle_Cand : 7|16@0+ (0.1,-3276.8) [-3276.8|3276.7] "deg" Vector__XXX
+ SG_ Steering_Rate_Cand : 23|8@0+ (4,0) [0|1020] "deg/s" Vector__XXX
+ SG_ Status_220_B3_Const : 31|8@0+ (1,0) [0|255] "raw" Vector__XXX
+ SG_ Alive_Counter_220 : 35|4@0+ (1,0) [0|15] "" Vector__XXX
+ SG_ XOR_Checksum_220 : 39|4@0+ (1,0) [0|15] "" Vector__XXX
+
+BO_ 546 Static_Zeros_222: 8 UNKNOWN
+ SG_ Payload_222_StaticZero : 7|64@0+ (1,0) [0|0] "" Vector__XXX
+
+BO_ 563 ABS_WheelPulseCounters: 8 ABS_ESP
+ SG_ WheelPulse_SideA_Front : 7|8@0+ (1,0) [0|254] "ticks" Vector__XXX
+ SG_ WheelPulse_SideB_Front : 15|8@0+ (1,0) [0|254] "ticks" Vector__XXX
+ SG_ WheelPulse_SideA_Rear : 23|8@0+ (1,0) [0|254] "ticks" Vector__XXX
+ SG_ WheelPulse_SideB_Rear : 31|8@0+ (1,0) [0|254] "ticks" Vector__XXX
+
+BO_ 768 Powertrain_Alive_300: 8 UNKNOWN
+ SG_ Alive_Counter_300 : 5|6@0+ (1,0) [0|63] "" Vector__XXX
+ SG_ Mirror_B1_Bit7 : 15|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ Mirror_B3_Bit7 : 31|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ Mirror_B4_Bit7 : 39|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ Offset_Const_300_B45 : 38|15@0+ (1,-2000) [-2000|30767] "raw" Vector__XXX
+
+BO_ 776 ECM_EngineSpeed_308: 8 ECM
+ SG_ DFCO_Flags_308_B0_34_Cand : 4|2@0+ (1,0) [0|3] "" Vector__XXX
+ SG_ Flag_308_B0_Bit7_Unk : 7|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ Engine_RPM_Cand : 15|16@0+ (1,0) [0|65535] "rpm" Vector__XXX
+ SG_ Aux_Slow_308_B7_Unk : 63|8@0+ (1,0) [0|255] "raw" Vector__XXX
+
+BO_ 786 ECM_TorqueDomain_312: 8 ECM
+ SG_ Torque_Net_Cand : 7|16@0+ (1,-2000) [-2000|63535] "raw" Vector__XXX
+ SG_ Torque_Target_Unk : 23|16@0+ (1,-2000) [-2000|63535] "raw" Vector__XXX
+ SG_ Torque_MaxEnvelope_Cand : 39|16@0+ (1,-2000) [-2000|63535] "raw" Vector__XXX
+ SG_ Torque_CoastEcho_Unk : 55|16@0+ (1,-2000) [-2000|63535] "raw" Vector__XXX
+
+BO_ 800 Powertrain_SpeedStatus_320: 8 TCM
+ SG_ Vehicle_Speed_Delayed_Cand : 7|16@0+ (0.069444,0) [0|4551] "km/h" Vector__XXX
+ SG_ Mode_320_B2_HiNibble_Unk : 23|4@0+ (1,0) [0|15] "" Vector__XXX
+ SG_ Torque_12b_320_Cand : 19|12@0+ (1,-2000) [-2000|2095] "raw" Vector__XXX
+ SG_ Warmup80C_Flag_320_B4_0_Cand : 32|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ Brake_Echo_320_B4_2_Cand : 34|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ ZeroPedal_Flag_320_B4_4_Cand : 36|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ Status_320_B5_Unk : 47|8@0+ (1,0) [0|255] "raw" Vector__XXX
+ SG_ Cold64C_Flag_320_B6_0_Cand : 48|1@0+ (1,0) [0|1] "" Vector__XXX
+
+BO_ 816 VehicleSpeed_HiRes_330: 8 ABS_ESP
+ SG_ Vehicle_Speed_HiRes_Cand : 47|16@0+ (0.01,0) [0|655.35] "km/h" Vector__XXX
+
+BO_ 817 Static_331: 8 UNKNOWN
+ SG_ Static_331_B4 : 39|8@0+ (1,0) [0|255] "raw" Vector__XXX
+
+BO_ 821 Static_Zeros_335: 8 UNKNOWN
+ SG_ Payload_335_StaticZero : 7|64@0+ (1,0) [0|0] "" Vector__XXX
+
+BO_ 842 Static_Zeros_34A: 8 UNKNOWN
+ SG_ Payload_34A_StaticZero : 7|64@0+ (1,0) [0|0] "" Vector__XXX
+
+BO_ 880 Static_370: 8 UNKNOWN
+ SG_ Static_370_Word : 7|32@0+ (1,0) [0|4294967295] "raw" Vector__XXX
+
+BO_ 977 ECM_Demand_HiRes_3D1: 8 ECM
+ SG_ Pedal_Demand_HiRes_Cand : 7|16@0+ (1,0) [0|65535] "raw" Vector__XXX
+ SG_ Flag_3D1_B3_Bit0_Unk : 24|1@0+ (1,0) [0|1] "" Vector__XXX
+
+BO_ 978 Status_3D2: 8 UNKNOWN
+ SG_ Flag_3D2_B0_Bit1_Unk : 1|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ Flag_3D2_B0_Bit3_Unk : 3|1@0+ (1,0) [0|1] "" Vector__XXX
+
+BO_ 1032 Cluster_AuxSpeed_408: 8 UNKNOWN
+ SG_ Temp_408_B0_Cand : 7|8@0+ (1,-40) [-40|215] "degC" Vector__XXX
+ SG_ SlowStep2_408_B2_Unk : 23|8@0+ (1,0) [0|255] "raw" Vector__XXX
+ SG_ Vehicle_Speed_408_Cand : 31|16@0+ (0.09259,0) [0|6068] "km/h" Vector__XXX
+ SG_ Temp_408_B6_Cand : 55|8@0+ (1,-40) [-40|215] "degC" Vector__XXX
+
+BO_ 1033 Cluster_Speed_409: 8 CLUSTER
+ SG_ Status_409_B0_Unk : 7|8@0+ (1,0) [0|255] "raw" Vector__XXX
+ SG_ Vehicle_Speed_Int_Cand : 23|8@0+ (1,0) [0|255] "km/h" Vector__XXX
+
+BO_ 1041 Status_LoadBar_411: 8 UNKNOWN
+ SG_ Val_411_B1_Unk : 15|8@0+ (1,0) [0|255] "raw" Vector__XXX
+ SG_ Load_Bar_411_B2_Cand : 23|5@0+ (1,0) [0|31] "raw" Vector__XXX
+ SG_ Val_411_B3_Unk : 31|8@0+ (1,0) [0|255] "raw" Vector__XXX
+
+BO_ 1042 Cluster_Timers_412: 8 CLUSTER
+ SG_ Counter_412_9b_Unk : 0|9@0+ (1,0) [0|511] "raw" Vector__XXX
+ SG_ TurnSignal_Echo_412_B0_5_Cand : 5|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ Flag_412_B0_Bit6_Unk : 6|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ Flag_412_B0_Bit7_Unk : 7|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ Timer_Hours_412_B2_Cand : 23|8@0+ (1,0) [0|255] "h" Vector__XXX
+ SG_ Timer_Minutes_412_B3_Cand : 31|8@0+ (1,0) [0|59] "min" Vector__XXX
+ SG_ Val_412_B4_Unk : 39|8@0+ (1,0) [0|255] "raw" Vector__XXX
+ SG_ Timer2_Minutes_412_B5_Cand : 47|8@0+ (1,0) [0|59] "min" Vector__XXX
+
+BO_ 1280 NM_Node_500: 8 NM_NODE_500
+ SG_ Supply_Voltage_500_Cand : 31|8@0+ (0.1,0) [0|25.5] "V" Vector__XXX
+ SG_ Alive_Counter_500 : 63|8@0+ (1,0) [0|253] "" Vector__XXX
+
+BO_ 1286 NM_Node_506: 8 NM_NODE_506
+ SG_ Supply_Voltage_506_Cand : 31|8@0+ (0.1,0) [0|25.5] "V" Vector__XXX
+ SG_ Alive_Counter_506 : 63|8@0+ (1,0) [0|253] "" Vector__XXX
+
+BO_ 1287 NM_Node_507: 8 NM_NODE_507
+ SG_ Supply_Voltage_507_Cand : 31|8@0+ (0.1,0) [0|25.5] "V" Vector__XXX
+ SG_ Alive_Counter_507 : 63|8@0+ (1,0) [0|253] "" Vector__XXX
+
+BO_ 1289 NM_Node_509: 8 NM_NODE_509
+ SG_ Supply_Voltage_509_Cand : 31|8@0+ (0.1,0) [0|25.5] "V" Vector__XXX
+ SG_ Alive_Counter_509 : 63|8@0+ (1,0) [0|253] "" Vector__XXX
+
+BO_ 1297 BCM_Lights_Turns_511: 8 BCM
+ SG_ Body_State_511_B1_Unk : 15|8@0+ (1,0) [0|255] "raw" Vector__XXX
+ SG_ TurnStalk_SideA_511_B2_4_Cand : 20|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ TurnStalk_SideB_511_B2_5_Cand : 21|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ TurnLamp_SideA_511_B2_6_Cand : 22|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ TurnLamp_SideB_511_B2_7_Cand : 23|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ Body_State_511_B4_Unk : 39|8@0+ (1,0) [0|255] "raw" Vector__XXX
+ SG_ Body_State_511_B5_Unk : 47|8@0+ (1,0) [0|255] "raw" Vector__XXX
+
+BO_ 1299 NM_Node_513: 8 NM_NODE_513
+ SG_ Supply_Voltage_513_Cand : 31|8@0+ (0.1,0) [0|25.5] "V" Vector__XXX
+ SG_ Alive_Counter_513 : 63|8@0+ (1,0) [0|253] "" Vector__XXX
+
+BO_ 1300 NM_Node_514: 8 NM_NODE_514
+ SG_ Supply_Voltage_514_Cand : 31|8@0+ (0.1,0) [0|25.5] "V" Vector__XXX
+ SG_ Status_514_B5_Unk : 47|8@0+ (1,0) [0|255] "raw" Vector__XXX
+ SG_ Alive_Counter_514 : 63|8@0+ (1,0) [0|253] "" Vector__XXX
+
+BO_ 1302 NM_Node_516: 8 NM_NODE_516
+ SG_ Supply_Voltage_516_Cand : 31|8@0+ (0.1,0) [0|25.5] "V" Vector__XXX
+ SG_ Alive_Counter_516 : 63|8@0+ (1,0) [0|253] "" Vector__XXX
+
+BO_ 1317 Thermal_Warmup_525: 8 UNKNOWN
+ SG_ State_525_B0_Unk : 7|8@0+ (1,0) [0|255] "raw" Vector__XXX
+ SG_ Cold64C_Flag_525_B2_4_Cand : 20|1@0+ (1,0) [0|1] "" Vector__XXX
+ SG_ Aux_525_B7_Unk : 63|8@0+ (1,0) [0|255] "raw" Vector__XXX
+
+BO_ 1318 Static_526: 8 UNKNOWN
+ SG_ Static_526_B0 : 7|8@0+ (1,0) [0|255] "raw" Vector__XXX
+
+BO_ 1544 ECM_Thermal_Load_608: 8 ECM
+ SG_ Coolant_Temp_Cand : 7|8@0+ (1,-40) [-40|215] "degC" Vector__XXX
+ SG_ Status_608_B1_Unk : 15|8@0+ (1,0) [0|255] "raw" Vector__XXX
+ SG_ AirOrFuel_Flow_608_B23_Unk : 23|16@0+ (1,0) [0|65535] "raw" Vector__XXX
+ SG_ Torque_Indicated_Echo_Cand : 39|16@0+ (1,-2000) [-2000|63535] "raw" Vector__XXX
+ SG_ Status_608_B7_Unk : 63|8@0+ (1,0) [0|255] "raw" Vector__XXX
+
+BO_ 1545 Static_609: 8 UNKNOWN
+ SG_ Static_609_B0_B4 : 7|40@0+ (1,0) [0|1099511627775] "raw" Vector__XXX
+
+CM_ SG_ 512 Brake_Switch_Cand "[candidate] B1[0]=1 on braking/decel (s27 mean dv/dt=-55.2 vs +16.7 when 0). Verify with stationary brake-tap.";
+CM_ SG_ 512 Alive_Counter_200 "[confirmed] 4-bit rolling counter 0..15 in B1[5:2] (50 Hz nominal, 20.05 ms recovered period).";
+CM_ SG_ 512 Even_Parity_200 "[confirmed] B1[6] == popcount(B1[5:0]) & 1 across 23345/23345 (s27) and 2077/2077 (s25) frames (100.0000%).";
+CM_ SG_ 512 WheelSpeed_SideA_Front_Cand "[candidate] Paired with 0x208 B67 (rear) and 0x233 B0; faster when steering>0. Factor ~0.06944-0.07031 km/h/bit (pending paired 010D/GPS).";
+CM_ SG_ 512 WheelSpeed_SideB_Front_Cand "[candidate] Paired with 0x208 B45 (rear) and 0x233 B1; faster when steering<0. Factor ~0.06944-0.07031 km/h/bit.";
+CM_ SG_ 512 WheelSpeed_SideA_Avg_Cand "[confirmed-relation] Exact arithmetic mean (0x200_B23 + 0x208_B67)/2 (MAE=0.375 raw counts). Scale pending paired 010D/GPS.";
+CM_ SG_ 520 Status_208_B1_Bit4_Unk "[unknown] 0x20 -> 0x30 in s25 at t=41.62s while parked (Park/Hold/EPB candidate). Constant 0x20 in s27.";
+CM_ SG_ 520 WheelSpeed_SideB_Rear_Cand "[candidate] Paired with 0x200 B45 (front) and 0x233 B3. Scale pending paired 010D/GPS.";
+CM_ SG_ 520 WheelSpeed_SideA_Rear_Cand "[candidate] Paired with 0x200 B23 (front) and 0x233 B2. Scale pending paired 010D/GPS.";
+CM_ SG_ 528 Accel_Pedal_Raw_Cand "[candidate] Range 0..212 (s27); r=+0.99955 with 0x214 B23 in s25, r=+0.99802 with 0x3D1 B01. Likely 0.39216% or 0.4%/bit.";
+CM_ SG_ 530 Engine_RPM_Clamped_Cand "[candidate] Equals 0x308 B12 below ~1110-1130 RPM (MAE=19.27), clamps at 1127->1110 as coolant warms 40->82C.";
+CM_ SG_ 530 Torque_MirrorA_12b_Cand "[candidate] Matches 0x320 B23&0FFF (r=1.000 in s25); sentinel 0 (-2000) off-throttle. Exact Nm factor pending.";
+CM_ SG_ 530 Torque_MirrorB_12b_Cand "[candidate] Matches 0x312 B01/B23 on-throttle; sentinel 1200 (-800) off-throttle. Exact Nm factor pending.";
+CM_ SG_ 532 Torque_Indicated_Cand "[candidate] Offset 2000 (0x07D0=0); idle ~+170..+203, DFCO ~0..+8, max +1051. Copied to 0x608 B45 (r=+0.9972). Nm factor unknown.";
+CM_ SG_ 532 Torque_DriverReq_Cand "[candidate] Offset 2000; exactly 2000 when pedal=0, linear with 0x210 B2 (r=+0.99955 s25), max +1886.";
+CM_ SG_ 532 Torque_Intervention_Cand "[candidate] Constant 0x07D0 (2000 raw = 0) across both s27 and s25.";
+CM_ SG_ 532 Aux_Slow_214_B7_Unk "[unknown] Smooth slow byte 35..113; coupled linearly to 0x308 B7 (308_B7 = 2.000*214_B7 - 47.5, r=+1.000). Drops during accel.";
+CM_ SG_ 544 Steering_Angle_Cand "[candidate] Center 0x8000 (32768), observed -578.9..+574.0 deg at 0.1 deg/bit. Polarity (L vs R) pending physical turn test.";
+CM_ SG_ 544 Steering_Rate_Cand "[candidate] Tracks |d(angle)/dt|, approx 4 deg/s/bit (0..120 raw in s27). Verify cleanly without BLE jitter.";
+CM_ SG_ 544 Status_220_B3_Const "[unknown] Constant 0x0F across both s27 and s25.";
+CM_ SG_ 544 Alive_Counter_220 "[confirmed] 4-bit rolling counter 0..15 in B4[3:0] (100 Hz nominal, 10.02 ms recovered period).";
+CM_ SG_ 544 XOR_Checksum_220 "[confirmed] XOR of all nibbles B0..B3 and B4[3:0]; verified 46099/46099 (s27) and 3836/3836 (s25) (100.0000%).";
+CM_ SG_ 563 WheelPulse_SideA_Front "[confirmed-relation] Modulo 255 rolling counter (0x00..0xFE, 0xFF absent); paired 1:1 with 0x200 B23.";
+CM_ SG_ 563 WheelPulse_SideB_Front "[confirmed-relation] Modulo 255 rolling counter (0x00..0xFE, 0xFF absent); paired 1:1 with 0x200 B45.";
+CM_ SG_ 563 WheelPulse_SideA_Rear "[confirmed-relation] Modulo 255 rolling counter (0x00..0xFE, 0xFF absent); paired 1:1 with 0x208 B67.";
+CM_ SG_ 563 WheelPulse_SideB_Rear "[confirmed-relation] Modulo 255 rolling counter (0x00..0xFE, 0xFF absent); paired 1:1 with 0x208 B45.";
+CM_ SG_ 768 Alive_Counter_300 "[confirmed] 6-bit rolling counter 0..63 in B0[5:0] (100 Hz nominal, 10.00 ms recovered period).";
+CM_ SG_ 768 Mirror_B1_Bit7 "[confirmed] Mirrors Alive_Counter_300 bit 0; verified 45674/45674 (s27) and 3548/3548 (s25).";
+CM_ SG_ 768 Mirror_B3_Bit7 "[confirmed] Mirrors Alive_Counter_300 bit 0; verified 45674/45674 (s27) and 3548/3548 (s25).";
+CM_ SG_ 768 Mirror_B4_Bit7 "[confirmed] Mirrors Alive_Counter_300 bit 0; verified 45674/45674 (s27) and 3548/3548 (s25).";
+CM_ SG_ 776 DFCO_Flags_308_B0_34_Cand "[candidate] Both bits set (0x18/0x98) exclusively when RPM=1422..2589 and 0x214_B01=2000..2008 (overrun fuel cut).";
+CM_ SG_ 776 Flag_308_B0_Bit7_Unk "[confirmed-relation] Inverse of (0x320 B2_hi == 0x2) across 4642/4642 sampled frames (100.00%).";
+CM_ SG_ 776 Engine_RPM_Cand "[candidate] Range 613..2708 (s27), 840..1298 (s25); matches OBD 010C idle ~774 rpm and 6AT gear-ratio peaks.";
+CM_ SG_ 776 Aux_Slow_308_B7_Unk "[unknown] Smooth slow byte 23..178; = 2.000 * 0x214_B7 - 47.5 (r=+1.000).";
+CM_ SG_ 786 Torque_Net_Cand "[candidate] Offset 2000; r=+0.9955 vs 0x214 B01, goes negative (-173) on overrun fuel cut. Nm factor unknown.";
+CM_ SG_ 786 Torque_Target_Unk "[unknown] 2249..2861 raw; matches Torque_Net_Cand on-throttle, sits ~2420..2656 idle/coast.";
+CM_ SG_ 786 Torque_MaxEnvelope_Cand "[candidate] 2810..3680 raw (+810..+1680); tracks RPM (r=+0.892 s27, +0.953 s25). Peak ~420 Nm if 0.25 Nm/bit.";
+CM_ SG_ 786 Torque_CoastEcho_Unk "[unknown] Equals Torque_Net_Cand off-throttle; drops to ~1846..1997 during hard accel.";
+CM_ SG_ 800 Vehicle_Speed_Delayed_Cand "[candidate] Tracks 4-wheel average speed with ~80 ms lag (MAE=1.95 raw at lag=0.08s).";
+CM_ SG_ 800 Warmup80C_Flag_320_B4_0_Cand "[candidate] Switches 0->1 near coolant 80C in s27 (t=515.3..562.3s); constant 1 in s25 (81C).";
+CM_ SG_ 800 Brake_Echo_320_B4_2_Cand "[candidate] 98.7-100.0% agreement with 0x200 B1[0] brake switch and 100.0% pedal==0.";
+CM_ SG_ 800 ZeroPedal_Flag_320_B4_4_Cand "[candidate] Always has pedal==0 (100.0%); 51 short windows in s27, active while parked in s25.";
+CM_ SG_ 800 Cold64C_Flag_320_B6_0_Cand "[candidate] 1 for coolant 39..64C, 0 for coolant 64..82C (and all of s25 at 81C).";
+CM_ SG_ 816 Vehicle_Speed_HiRes_Cand "[candidate] ~7.04 * 0x200 raw (~101.97 * 0x409_B2); candidate 0.01 km/h/bit (max 65.37 km/h in s27).";
+CM_ SG_ 977 Pedal_Demand_HiRes_Cand "[candidate] r=+0.99802 vs 0x210 B2 (~262.6 * B2 + 81); non-zero at idle (51..80), drops to 4..14 on DFCO.";
+CM_ SG_ 978 Flag_3D2_B0_Bit1_Unk "[unknown] Single 0->1 transition in s27 at t=520.53s (coolant 80C).";
+CM_ SG_ 978 Flag_3D2_B0_Bit3_Unk "[unknown] Single 0->1 transition in s25 at t=46.79s while parked; constant 1 in s27.";
+CM_ SG_ 1032 Temp_408_B0_Cand "[candidate] 69..74 raw (29..34 degC if -40 offset); slow drifting thermal/sensor byte.";
+CM_ SG_ 1032 SlowStep2_408_B2_Unk "[unknown] Monotonic step -2 (0x84->0x82->0x80->0x7E) in s27 as coolant warms (r=-0.964); constant 0x88 in s25.";
+CM_ SG_ 1032 Vehicle_Speed_408_Cand "[candidate] 0.754 * 0x200 raw (4/3 ratio); factor ~0.09259-0.09375 km/h/bit pending paired validation.";
+CM_ SG_ 1032 Temp_408_B6_Cand "[candidate] 73..76 raw (33..36 degC if -40 offset); r=+0.947 vs coolant in s27; constant 0x49 in s25.";
+CM_ SG_ 1033 Vehicle_Speed_Int_Cand "[candidate] Integer speed 0..64 in s27; 6AT RPM/speed clusters match OBD 010C/010D (18-20, 22-24, 30-32, 42-44, 72-74).";
+CM_ SG_ 1041 Load_Bar_411_B2_Cand "[candidate] 5-bit value 0..20 (s27) / 0..6 (s25); r=+0.814 vs 0x608 B23 (low 3 bits constant 0b010).";
+CM_ SG_ 1042 TurnSignal_Echo_412_B0_5_Cand "[candidate] Fires synchronously with 0x511 B2 turn signal blinks in both s27 and s25.";
+CM_ SG_ 1042 Timer_Hours_412_B2_Cand "[candidate] Elapsed/run hours: 5->6 when B3 wraps 59->00 in s27; 5 in s25 (12 min gap between sessions).";
+CM_ SG_ 1042 Timer_Minutes_412_B3_Cand "[candidate] Increments +1 every 60.0s: 45->46 (s25), 57->59->00->07 (s27).";
+CM_ SG_ 1042 Timer2_Minutes_412_B5_Cand "[candidate] Independent +1/60s timer (+12.1s phase from B3): 55->56 (s25), 07->16 (s27).";
+CM_ SG_ 1280 Supply_Voltage_500_Cand "[candidate] Header 01 10 00; 14.3-14.6V (s27), 14.0-14.2V (s25), matches OBD 0142 range.";
+CM_ SG_ 1280 Alive_Counter_500 "[confirmed] Modulo 254 rolling counter (0x00..0xFD, skipping 0xFE/0xFF) at 2.00 Hz nominal.";
+CM_ SG_ 1286 Supply_Voltage_506_Cand "[candidate] Header 01 10 03; r=+0.926 vs 0x500 (+0.046V avg offset).";
+CM_ SG_ 1286 Alive_Counter_506 "[confirmed] Modulo 254 rolling counter (0x00..0xFD) at 2.00 Hz nominal.";
+CM_ SG_ 1287 Supply_Voltage_507_Cand "[candidate] Header 01 70 00; r=+0.762 vs 0x500 (-0.096V avg offset).";
+CM_ SG_ 1287 Alive_Counter_507 "[confirmed] Modulo 254 rolling counter (0x00..0xFD) at 2.00 Hz nominal.";
+CM_ SG_ 1289 Supply_Voltage_509_Cand "[candidate] Header 01 20 01; r=+0.822 vs 0x500 (-0.307V avg offset).";
+CM_ SG_ 1289 Alive_Counter_509 "[confirmed] Modulo 254 rolling counter (0x00..0xFD) at 2.00 Hz nominal.";
+CM_ SG_ 1297 TurnStalk_SideA_511_B2_4_Cand "[candidate] Steady during Side-A turn blink sequence (s27 t=71.3..75.2s); L vs R pending physical test.";
+CM_ SG_ 1297 TurnStalk_SideB_511_B2_5_Cand "[candidate] Steady during Side-B turn blink sequence (s25 t=4.0..13.3s); L vs R pending physical test.";
+CM_ SG_ 1297 TurnLamp_SideA_511_B2_6_Cand "[candidate] Blinks ~0.4s ON/OFF (~1.25 Hz) with Side-A stalk.";
+CM_ SG_ 1297 TurnLamp_SideB_511_B2_7_Cand "[candidate] Blinks ~0.4s ON/OFF (~1.25 Hz) with Side-B stalk.";
+CM_ SG_ 1299 Supply_Voltage_513_Cand "[candidate] Header 01 20 00; r=+0.920 vs 0x500 (-0.223V avg offset).";
+CM_ SG_ 1299 Alive_Counter_513 "[confirmed] Modulo 254 rolling counter (0x00..0xFD) at 2.00 Hz nominal.";
+CM_ SG_ 1300 Supply_Voltage_514_Cand "[candidate] Header 02 00 01 (B4=0xFE); r=+0.873 vs 0x500 (-0.155V avg offset).";
+CM_ SG_ 1300 Alive_Counter_514 "[confirmed] Modulo 254 rolling counter (0x00..0xFD) at 2.00 Hz nominal.";
+CM_ SG_ 1302 Supply_Voltage_516_Cand "[candidate] Header 01 70 01; r=+0.797 vs 0x500 (-0.178V avg offset).";
+CM_ SG_ 1302 Alive_Counter_516 "[confirmed] Modulo 254 rolling counter (0x00..0xFD) at 2.00 Hz nominal.";
+CM_ SG_ 1317 Cold64C_Flag_525_B2_4_Cand "[candidate] Switches 1->0 at t=266.77s (coolant=64C), synced with 0x320 B6[0]; 0 throughout s25 (81C).";
+CM_ SG_ 1544 Coolant_Temp_Cand "[candidate] 39->82 degC monotonic warmup (s27), constant 81 degC (s25); matches OBD 0105 range (79-83 degC).";
+CM_ SG_ 1544 AirOrFuel_Flow_608_B23_Unk "[unknown] 0..4604 raw; idle ~181, DFCO ~669 (high RPM), hard accel ~2362; r=+0.814 vs 0x411 B2[7:3].";
+CM_ SG_ 1544 Torque_Indicated_Echo_Cand "[confirmed-relation] Exact 10 Hz copy of 0x214 B01 (slope=0.9989, offset=+1.55, r=+0.9972).";
+
+VAL_ 512 Brake_Switch_Cand 0 "Released_Cand" 1 "Pressed_Cand" ;
+VAL_ 800 Brake_Echo_320_B4_2_Cand 0 "Released_Cand" 1 "Pressed_Cand" ;
+VAL_ 800 Cold64C_Flag_320_B6_0_Cand 0 "Warm_GE_64C_Cand" 1 "Cold_LT_64C_Cand" ;
+VAL_ 800 Warmup80C_Flag_320_B4_0_Cand 0 "Below_80C_Cand" 1 "AtOrAbove_80C_Cand" ;
+VAL_ 1317 Cold64C_Flag_525_B2_4_Cand 0 "Warm_GE_64C_Cand" 1 "Cold_LT_64C_Cand" ;
+VAL_ 1297 TurnStalk_SideA_511_B2_4_Cand 0 "Off" 1 "Active_SideA_Cand" ;
+VAL_ 1297 TurnStalk_SideB_511_B2_5_Cand 0 "Off" 1 "Active_SideB_Cand" ;
+VAL_ 1297 TurnLamp_SideA_511_B2_6_Cand 0 "Off" 1 "BlinkOn_SideA_Cand" ;
+VAL_ 1297 TurnLamp_SideB_511_B2_7_Cand 0 "Off" 1 "BlinkOn_SideB_Cand" ;

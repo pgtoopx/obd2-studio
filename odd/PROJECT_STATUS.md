@@ -44,7 +44,7 @@ Single-page operational snapshot of everything built, enabled in production, and
 | PWA Web Share Sheet | `done` | [`odd/tasks/pwa-share-sheet.md`](tasks/pwa-share-sheet.md) |
 | Modularity & UX Improvements | `done` | [`odd/tasks/modularity-and-ux-improvements.md`](tasks/modularity-and-ux-improvements.md) |
 | Frontend/Backend Separation, Landing Page (`docs/index.html`) & User Guide (`docs/guide.html`, `GUIDE.md`) | `done` | [`odd/tasks/frontend-separation-landing-docs.md`](tasks/frontend-separation-landing-docs.md) |
-| Responsive Compact Redesign (`v30`) | `done` *(tracker still showed T5 `in progress`; subsequent `v31..v44` shipped on `main`)* | [`odd/tasks/responsive-compact-redesign.md`](tasks/responsive-compact-redesign.md) |
+| Responsive Compact Redesign (`v30`) | `done` | [`odd/tasks/responsive-compact-redesign.md`](tasks/responsive-compact-redesign.md), `881fed1` |
 | Comprehensive UI Audit & Polish | `done` | [`odd/tasks/ui-comprehensive-audit.md`](tasks/ui-comprehensive-audit.md) |
 | Native Android Passive CAN Sniffing (BLE & Wi-Fi TCP) + Chunk Upload Retry | `done` | `4573139`, `1354f3f`, `8c19758`, `6479ab7` |
 | Automated Cloudflare Pages CI (`wrangler.jsonc`, `deploy-pages`, `AGENTS.md` split fix) | `done` | `45ac193`, CI run `51862579409` |
@@ -93,6 +93,8 @@ Tracker: [`odd/tasks/passive-codegen-uds-bidirectional.md`](tasks/passive-codege
 
 ### Priority 1 — Phase 0 (In-Vehicle Hardware & Discovery)
 
+Tracked in ODD format at [`odd/tasks/musso-d22dtr-field-validation.md`](tasks/musso-d22dtr-field-validation.md) (companion printable sheet: [`plans/2026-12-25-musso-d22dtr-validation-tasks.md`](../plans/2026-12-25-musso-d22dtr-validation-tasks.md); draft DBC verified `35` messages / `107` signals / `0` warnings).
+
 - [ ] Measure/remove `R2` (`120 Ω`) on the `SN65HVD230` module (leave open, re-verify `OL`).
 - [ ] Run **A1–A6** (active UDS/OBD, `can_mode: "normal"`, `ecu_protocol: "6"`): ECU discovery (`standard_can_11bit`, `full_11bit_700_7ff`), `F180..F19E` ident sheets, read-only `19 02/04/06` DTCs, baseline PIDs, `22 xxxx` sweep, and safe `31 03` / `2F 00` probes.
 - [ ] Run **B1–B2** passive maneuver capture (`L\r` listen-only, prefer Wi-Fi/TCP) with timestamps.
@@ -103,8 +105,6 @@ Tracker: [`odd/tasks/passive-codegen-uds-bidirectional.md`](tasks/passive-codege
 
 - [ ] Add `Cache-Control: no-cache, must-revalidate` for `/sw.js` and `no-store` for `/app-meta.json` in `server.py` (matching `docs/_headers`).
 - [ ] Verify whether `wican-fw` `v4.21` `/check_status` requires auth on the user's bench unit and optionally add explicit `POST /store_config` mode-switch helper (only after confirmation).
-- [ ] Close stale `T5` status line in [`odd/tasks/responsive-compact-redesign.md`](tasks/responsive-compact-redesign.md).
-- [ ] *(Repo hygiene)* Decide whether to commit or archive the pre-existing untracked files in `plans/2026-12-25-*` and `plans/ssangyong_musso_2022_d22dtr_draft.dbc`.
 - [ ] *(Infra)* Rotate `TAILSCALE_OAUTH_KEY` in Infisical if Tailscale sidecar access is desired again on `nexus-server`.
 
 ### Priority 3 — Phase 3 (Post-Field Automation & Control Packs)

@@ -17,7 +17,7 @@ Goal: Simplify and tighten OBD2 Studio's UI across mobile, tablet, and desktop s
 - T2 (S3) [delegated]: Compact dense lists and agile editors in `docs/js/settings.js` (Vehicles, Modules, Signals, Functions, Configs, Connections, Data/Backup). Route: parallel writer A (disjoint surface `docs/js/settings.js`). Status: done.
 - T3 (S5) [delegated]: Compact Diagnostics and Explore cards/tables/lists in `docs/js/ecu-scanner.js` and `docs/js/catalog-views.js`. Route: parallel writer B (disjoint surface `docs/js/ecu-scanner.js`, `docs/js/catalog-views.js`). Status: done.
 - T4 (S5) [delegated]: Compact Sessions list/viewer and Live Monitor cards/rows in `docs/js/sessions.js` and `docs/js/live-monitor.js`. Route: parallel writer C (disjoint surface `docs/js/sessions.js`, `docs/js/live-monitor.js`). Status: done.
-- T5 (S6) [inline]: Seam check (`node -c` all JS + SW, `node --test tests/test_obd_core.mjs` 42/42 pass, `python3 -m unittest discover -s tests -v` 74/74 pass, HTML tag balance OK), SW bumped to `obd2-studio-v30`, commit & push to `main`. Route: inline. Status: in progress.
+- T5 (S6) [inline]: Seam check (`node -c` all JS + SW, `node --test tests/test_obd_core.mjs` 42/42 pass, `python3 -m unittest discover -s tests -v` 74/74 pass, HTML tag balance OK), SW bumped to `obd2-studio-v30`, commit & push to `main`. Route: inline. Status: done (`881fed1`).
 
 ## Log
 
