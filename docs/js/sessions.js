@@ -1900,6 +1900,20 @@ async function exportDiagnosticReport() {
   await shareOrDownloadFile(filename, html, "text/html", "Reporte de Diagnóstico OBD2 Studio", `Reporte OBD-II - VIN: ${vehicleInfo?.vin || "--"}`);
 }
 
+function syncMonitorStartButtonState() {
+  const startBtn = document.getElementById("btnMonitorStart");
+  if (!startBtn) return;
+  const active = Boolean(activeTransport?._monitoring);
+  const canSupported = typeof activeTransport?.supportsPassiveBusMonitor === "function"
+    ? activeTransport.supportsPassiveBusMonitor()
+    : typeof activeTransport?.startBusMonitor === "function";
+  const ready = Boolean(activeTransport && transportType !== "disconnected" && canSupported);
+  startBtn.disabled = active || !ready;
+  startBtn.title = !ready
+    ? "Conecta un adaptador compatible para iniciar el monitor pasivo CAN"
+    : (active ? "Monitor pasivo en curso" : "Iniciar captura pasiva de tramas CAN");
+}
+
 function _updateMonitorUiState(active, count = null) {
   const badge = document.getElementById("monitorStatusBadge");
   const countEl = document.getElementById("monitorFrameCount");
@@ -1914,7 +1928,7 @@ function _updateMonitorUiState(active, count = null) {
   if (countEl && count !== null && count !== undefined) {
     countEl.innerText = `${count} tramas`;
   }
-  if (startBtn) startBtn.disabled = Boolean(active);
+  if (startBtn) startBtn.disabled = Boolean(active) || !activeTransport || transportType === "disconnected";
   if (stopBtn) stopBtn.disabled = !active;
 }
 
@@ -1933,7 +1947,7 @@ async function startPassiveBusMonitorUI(opts = {}) {
     filterIds = rawFilter.split(/[\s,;]+/).map((s) => s.trim().toUpperCase()).filter(Boolean);
   }
 
-  _monitorWasPolling = typeof pollTimer !== "undefined" && Boolean(pollTimer);
+  _monitorWasPolling = typeof pollTimer !== "undefined" && Boolean(pollTimer) && connectionMode === "obd2_full";
   if (typeof stopPolling === "function") stopPolling();
 
   let res;
@@ -2020,7 +2034,7 @@ async function stopPassiveBusMonitorUI(quiet = false) {
     } catch {}
   }
   _updateMonitorUiState(false, finalCount);
-  if (!quiet && _monitorWasPolling && activeTransport && transportType !== "disconnected" && typeof startPolling === "function") {
+  if (!quiet && _monitorWasPolling && activeTransport && transportType !== "disconnected" && connectionMode === "obd2_full" && typeof startPolling === "function") {
     startPolling();
   }
   _monitorWasPolling = false;

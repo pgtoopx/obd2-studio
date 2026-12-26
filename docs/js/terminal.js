@@ -73,7 +73,70 @@ const KNOWN_COMMANDS = [
   { cmd: "22F187", desc: "UDS: Leer número de parte OEM (DID F187)" },
 ];
 
+const KNOWN_SLCAN_COMMANDS = [
+  { cmd: "V", desc: "SLCAN: Consultar versión de hardware" },
+  { cmd: "v", desc: "SLCAN: Consultar versión de firmware" },
+  { cmd: "N", desc: "SLCAN: Número de serie del adaptador" },
+  { cmd: "F", desc: "SLCAN: Leer flags de error del bus CAN" },
+  { cmd: "C", desc: "SLCAN: Cerrar canal CAN" },
+  { cmd: "L", desc: "SLCAN: Abrir canal en Solo Escucha (pasivo)" },
+  { cmd: "O", desc: "SLCAN: Abrir canal en modo normal TX/RX" },
+  { cmd: "S6", desc: "SLCAN: Fijar CAN 500 kbps (HS-CAN)" },
+  { cmd: "S5", desc: "SLCAN: Fijar CAN 250 kbps (MS-CAN)" },
+  { cmd: "S4", desc: "SLCAN: Fijar CAN 125 kbps (LS-CAN)" },
+  { cmd: "S8", desc: "SLCAN: Fijar CAN 1000 kbps (1 Mbps)" },
+];
+
+function _isSlcanTerminalMode() {
+  return connectionMode === "can_direct" || connectionMode === "can_listen_only" || activeTransport?.dialect === "slcan";
+}
+
+function updateTerminalModeUI() {
+  const isCan = _isSlcanTerminalMode();
+  const isListen = connectionMode === "can_listen_only" || Boolean(activeTransport?.listenOnly);
+  const titleEl = document.getElementById("termTitle");
+  const subEl = document.getElementById("termSubtitle");
+  const noticeEl = document.getElementById("termModeNotice");
+  const modSel = document.getElementById("termModuleSelect");
+  const inp = document.getElementById("termInput");
+
+  document.getElementById("termQuickCmdsObd")?.classList.toggle("hidden", isCan);
+  document.getElementById("termQuickCmdsSlcan")?.classList.toggle("hidden", !isCan);
+  modSel?.classList.toggle("hidden", isCan);
+
+  if (titleEl) {
+    titleEl.innerText = isCan
+      ? (isListen ? "💻 Terminal SLCAN (Solo Escucha L)" : "💻 Terminal Directa SLCAN / CAN")
+      : "💻 Terminal Directa OBD-II / AT / UDS";
+  }
+  if (subEl) {
+    subEl.innerText = isCan
+      ? "Envía comandos Lawicel (V, v, N, F, C, L, O, S0..S8) o tramas CAN crudas (t/T) en el bus directo."
+      : "Envía comandos al adaptador o módulo ECU con decodificación automática de tramas y NRC.";
+  }
+  if (inp) {
+    inp.placeholder = isCan
+      ? "Comando SLCAN (ej: V, F, L, O, t7DF802010C0000000000)"
+      : "Comando AT / OBD / UDS (ej: 0105, 22F190, 1902AF)";
+  }
+  if (noticeEl) {
+    if (isCan && isListen) {
+      noticeEl.innerText = "Canal en Solo Escucha (L): la transmisión TX (t/T/r/R/O y consultas OBD2) está bloqueada para proteger el bus.";
+      noticeEl.classList.remove("hidden");
+    } else if (isCan) {
+      noticeEl.innerText = "Modo CAN Directo (O): evita mezclar tráfico mientras el monitor pasivo esté activo.";
+      noticeEl.classList.remove("hidden");
+    } else {
+      noticeEl.classList.add("hidden");
+    }
+  }
+  initTerminalSuggestions();
+}
+
 function getKnownCommandsList() {
+  if (_isSlcanTerminalMode()) {
+    return [...KNOWN_SLCAN_COMMANDS];
+  }
   const list = [...KNOWN_COMMANDS];
   for (const s of getResolvedCatalog()) {
     if (!list.some((c) => c.cmd === s.pid)) {
@@ -138,6 +201,7 @@ function onTermKey(ev) {
 }
 
 function tryDecodeTerminalResponse(cmd, raw) {
+  if (_isSlcanTerminalMode()) return null;
   if (!raw || /NO DATA|ERROR|UNABLE|STOPPED|\?/i.test(raw)) return null;
   const cleanCmd = cmd.trim().toUpperCase();
 
@@ -238,10 +302,16 @@ function _isPotentiallyMutatingCommand(cmd) {
 
 async function sendTermCommand() {
   const inp = document.getElementById("termInput");
-  const cmd = inp.value.trim().toUpperCase();
+  const isCan = _isSlcanTerminalMode();
+  const rawVal = inp.value.trim();
+  const cmd = isCan ? rawVal : rawVal.toUpperCase();
   if (!cmd) return;
   if (!activeTransport || !activeTransport.sendRaw) {
     appendTerminalLine("[-] Error: Conecte primero un adaptador o el Modo Demo.", "text-red-400");
+    return;
+  }
+  if (activeTransport._monitoring) {
+    appendTerminalLine("[!] Monitor pasivo activo: detén el monitor antes de enviar comandos para no contaminar la captura.", "text-amber-300");
     return;
   }
 

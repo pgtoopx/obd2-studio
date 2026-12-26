@@ -3862,6 +3862,200 @@ test("WiFiBridgeTransport skips discoverPids when connecting in slcan mode", asy
   assert.equal(calls[0].body.listen_only, true);
 });
 
+test("connection mode UI hides OBD2 tabs in CAN mode, persists SLCAN profiles, and resets stale state on disconnect", async () => {
+  function makeEl(id, extraClasses = []) {
+    const classes = new Set(extraClasses);
+    const attrs = new Map();
+    return {
+      id,
+      value: "",
+      checked: false,
+      disabled: false,
+      innerText: "",
+      textContent: "",
+      innerHTML: "",
+      title: "",
+      scrollTop: 0,
+      className: extraClasses.join(" "),
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        toggle: (c, force) => {
+          const on = force !== undefined ? Boolean(force) : !classes.has(c);
+          if (on) classes.add(c);
+          else classes.delete(c);
+          return on;
+        },
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) || null,
+      removeAttribute: (k) => attrs.delete(k),
+      querySelector: () => ({ innerText: "" }),
+      querySelectorAll: () => [],
+      focus() {},
+    };
+  }
+
+  const els = new Map();
+  const getEl = (id) => {
+    if (!els.has(id)) els.set(id, makeEl(id));
+    return els.get(id);
+  };
+  for (const id of [
+    "nav_monitor", "nav_diagnostics", "nav_terminal", "nav_sessions", "nav_explore",
+    "mnav_monitor", "mnav_diagnostics", "mnav_terminal", "mnav_sessions", "mnav_explore",
+    "tab_monitor", "tab_diagnostics", "tab_terminal", "tab_sessions", "tab_explore",
+    "sessionsSub_recordings", "sessionsSub_rawbus", "sessionsSub_cloud", "sessionsSub_applogs",
+    "batBadge", "pollBadge", "btnMatchVin", "connModeBadge", "canModeBanner",
+    "canModeBannerBadge", "canModeBannerMeta", "vehicleInfoBar", "mobileBottomNavGrid",
+    "connBadge", "connDot", "connText", "adapterSubtitle", "btnDisconnect",
+    "btnDisconnectTop", "connModalDisconnectSection", "connModalStatusTag", "drawerToggleLabel",
+    "monitorFrameCount", "reprocessSummaryBox", "udsSessionBadge", "wicanStatusBadge",
+    "wicanModalStatusLine", "dtcContainer", "replayStatusBanner", "connModalTitle",
+    "btnModeSelect_obd2", "btnModeSelect_can", "canModeOptionsBar", "connTabList",
+    "tabBtn_ble", "tabBtn_demo", "tabBtn_wifi", "tabBtn_serial", "tabBtn_saved",
+    "connPanel_saved", "connPanel_ble", "connPanel_wifi", "connPanel_serial", "connPanel_demo",
+    "inpSaveConnName", "inpIp", "inpPort", "inpCanSharedBaud", "chkCanListenOnly",
+    "inpBleDialect", "inpWifiDialect", "inpSerialDialect",
+    "inpBleCanBaud", "inpWifiCanBaud", "inpSerialCanBaud",
+    "inpBleDeviceFilter", "inpBleServiceUuid", "inpBleNotifyUuid", "inpBleWriteUuid",
+    "inpBaud", "savedConnectionsList", "savedConnTabCount",
+  ]) getEl(id);
+
+  // Start on wifi panel visible so saveCurrentConnectionProfile targets wifi
+  getEl("connPanel_saved").classList.add("hidden");
+  getEl("connPanel_ble").classList.add("hidden");
+  getEl("connPanel_serial").classList.add("hidden");
+  getEl("connPanel_demo").classList.add("hidden");
+  getEl("inpIp").value = "192.168.80.1";
+  getEl("inpPort").value = "3333";
+  getEl("inpCanSharedBaud").value = "500";
+  getEl("chkCanListenOnly").checked = true;
+  getEl("inpSaveConnName").value = "WiCAN Pasivo";
+
+  const connCode = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "connections.js"), "utf8");
+  const appCode = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "app.js"), "utf8");
+  const storageMap = new Map();
+  const sandbox = {
+    window: { location: { hash: "", origin: "https://example.test" }, addEventListener() {} },
+    document: {
+      getElementById: (id) => els.get(id) || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      body: makeEl("body"),
+      activeElement: null,
+    },
+    history: { replaceState() {} },
+    navigator: { serial: {} },
+    localStorage: {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => storageMap.set(k, String(v)),
+      removeItem: (k) => storageMap.delete(k),
+    },
+    OBDCore: {
+      ...OBDCore,
+      ProfileStore: {
+        backendAvailable: false,
+        getActiveVehicleSlug: () => "ssangyong_musso_2022_d22dtr",
+        getVehicle: () => null,
+      },
+    },
+    OBDTransports: { isCapacitorNative: () => false },
+    AppSettings: { get: () => false, set() {} },
+    activeTransport: null,
+    transportType: "disconnected",
+    connectionMode: "disconnected",
+    preferredConnectMode: "obd2",
+    activeTab: "monitor",
+    activeSubTabs: { diagnostics: "modules", sessions: "recordings", explore: "signals" },
+    savedConnections: [],
+    vehicleInfo: { vin: "KPA12345678901234" },
+    lastDtcResult: { dtcs: ["P0101"] },
+    prevDpfState: "active",
+    lastConnectContext: null,
+    isReconnecting: false,
+    connectionEpoch: 0,
+    isPolling: false,
+    pollTimer: null,
+    LOCAL_CONNECTIONS_KEY: "obd2_saved_connections",
+    escapeHtml: (s) => String(s ?? ""),
+    showConnAlert() {},
+    _connLog() {},
+    _connSpan: () => ({ end() {}, fail() {} }),
+    _hasOtherOpenModal: () => false,
+    syncScreenWakeLock() {},
+    syncNativeKeepAliveSession: async () => {},
+    refreshStoredRecordingsList() {},
+    refreshSqliteSessions: async () => {},
+    redrawActiveRecordingChart() {},
+    drawThermalChart() {},
+    renderModulesAndFunctions() {},
+    renderAllSensors() {},
+    renderActiveCustomView() {},
+    initTerminalSuggestions() {},
+    updateClientAppLogCount() {},
+    renderRawBusInspector() {},
+    currentRawBusRows: [],
+    console, setTimeout, clearTimeout, setInterval, clearInterval, Date, Math, JSON, Array, Object, String, Number, Boolean, Map, Set, RegExp, Error, Promise,
+  };
+  sandbox.window.OBDTransports = sandbox.OBDTransports;
+  sandbox.window.OBDCore = sandbox.OBDCore;
+  vm.runInNewContext(appCode, sandbox, { filename: "app.js" });
+  vm.runInNewContext(connCode, sandbox, { filename: "connections.js" });
+
+  // Switch modal to CAN Directo -> hides BLE (Web Bluetooth) and Demo
+  sandbox.setPreferredConnectMode("can");
+  assert.equal(getEl("tabBtn_ble").classList.contains("hidden"), true);
+  assert.equal(getEl("tabBtn_demo").classList.contains("hidden"), true);
+  assert.equal(getEl("canModeOptionsBar").classList.contains("hidden"), false);
+  assert.equal(getEl("inpWifiDialect").value, "slcan");
+
+  // Save SLCAN profile -> preserves dialect, can_baud, listen_only, connection_mode
+  await sandbox.saveCurrentConnectionProfile();
+  assert.equal(sandbox.savedConnections.length, 1);
+  const saved = sandbox.savedConnections[0];
+  assert.equal(saved.config.dialect, "slcan");
+  assert.equal(saved.config.can_baud, 500);
+  assert.equal(saved.config.listen_only, true);
+  assert.equal(saved.config.connection_mode, "can_listen_only");
+  assert.match(sandbox._formatConnectionMeta(saved), /500 kbps/);
+  assert.match(sandbox._formatConnectionMeta(saved), /Pasivo L/);
+
+  // Apply CAN listen-only mode -> hides OBD2 tabs, auto-switches to sessions/rawbus, hides battery/poll badges
+  sandbox.transportType = "wifi";
+  sandbox.connectionMode = "can_listen_only";
+  sandbox.activeTransport = { dialect: "slcan", listenOnly: true, canBaud: 500, adapterVersion: "WiCAN", disconnect: async () => {} };
+  sandbox.applyConnectionModeUI();
+  assert.equal(getEl("nav_monitor").classList.contains("hidden"), true);
+  assert.equal(getEl("nav_diagnostics").classList.contains("hidden"), true);
+  assert.equal(getEl("nav_explore").classList.contains("hidden"), true);
+  assert.equal(getEl("nav_sessions").classList.contains("hidden"), false);
+  assert.equal(getEl("nav_terminal").classList.contains("hidden"), false);
+  assert.equal(sandbox.activeTab, "sessions");
+  assert.equal(sandbox.activeSubTabs.sessions, "rawbus");
+  assert.equal(getEl("batBadge").classList.contains("hidden"), true);
+  assert.equal(getEl("canModeBanner").classList.contains("hidden"), false);
+  assert.equal(getEl("mobileBottomNavGrid").className.includes("grid-cols-3"), true);
+
+  // _shouldKeepAliveSession includes slcan
+  assert.equal(sandbox._shouldKeepAliveSession("slcan"), true);
+
+  // Disconnect resets stale state and restores full OBD2 tab bar
+  getEl("batBadge").innerText = "13.8 V";
+  getEl("pollBadge").innerText = "120 ms";
+  getEl("monitorFrameCount").innerText = "42 tramas";
+  await sandbox.disconnectOBD(true);
+  assert.equal(sandbox.connectionMode, "disconnected");
+  assert.equal(sandbox.lastDtcResult, null);
+  assert.equal(getEl("batBadge").innerText, "-- V");
+  assert.equal(getEl("pollBadge").innerText, "-- ms");
+  assert.equal(getEl("monitorFrameCount").innerText, "0 tramas");
+  assert.equal(getEl("nav_monitor").classList.contains("hidden"), false);
+  assert.equal(getEl("mobileBottomNavGrid").className.includes("grid-cols-6"), true);
+});
+
 
 
 

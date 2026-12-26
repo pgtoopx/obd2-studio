@@ -58,6 +58,15 @@ function switchMainTab(tab, opts = {}) {
   }
   if (!MAIN_TABS.includes(targetMain)) targetMain = "monitor";
 
+  const policy = OBDCore.getUiSurfacePolicy?.(connectionMode);
+  if (policy && !policy.visibleTabs.includes(targetMain)) {
+    targetMain = policy.defaultTab || "sessions";
+    targetSub = policy.defaultSubTab?.[targetMain] || targetSub;
+    if (!opts.silentRedirect && typeof showConnAlert === "function") {
+      showConnAlert("Esa pestaña solo está disponible en modo OBD2 Completo. Usa «Cambiar a OBD2» para acceder.", "info");
+    }
+  }
+
   activeTab = targetMain;
   MAIN_TABS.forEach((t) => {
     document.getElementById(`tab_${t}`)?.classList.toggle("hidden", t !== targetMain);
@@ -86,7 +95,94 @@ function switchMainTab(tab, opts = {}) {
   if (targetMain === "monitor") {
     drawThermalChart();
   } else if (targetMain === "terminal") {
+    if (typeof updateTerminalModeUI === "function") updateTerminalModeUI();
     initTerminalSuggestions();
+  }
+}
+
+function applyConnectionModeUI() {
+  const policy = OBDCore.getUiSurfacePolicy
+    ? OBDCore.getUiSurfacePolicy(connectionMode)
+    : {
+        isCanMode: false,
+        isListenOnly: false,
+        visibleTabs: MAIN_TABS,
+        defaultTab: "monitor",
+        defaultSubTab: {},
+        showBatteryBadge: true,
+        showPollBadge: true,
+        showVehicleInfoBar: connectionMode === "obd2_full",
+        showCanBanner: false,
+        badgeLabel: "OBD2",
+      };
+
+  const visibleSet = new Set(policy.visibleTabs || MAIN_TABS);
+  MAIN_TABS.forEach((t) => {
+    const show = visibleSet.has(t);
+    document.getElementById(`nav_${t}`)?.classList.toggle("hidden", !show);
+    document.getElementById(`mnav_${t}`)?.classList.toggle("hidden", !show);
+  });
+
+  const mobileGrid = document.getElementById("mobileBottomNavGrid");
+  if (mobileGrid) {
+    const colCount = visibleSet.size + 1; // + Config
+    mobileGrid.className = colCount === 3
+      ? "grid grid-cols-3 gap-0.5 px-1 py-1"
+      : "grid grid-cols-6 gap-0.5 px-1 py-1";
+  }
+
+  document.getElementById("batBadge")?.classList.toggle("hidden", !policy.showBatteryBadge);
+  document.getElementById("pollBadge")?.classList.toggle("hidden", !policy.showPollBadge);
+  document.getElementById("btnMatchVin")?.classList.toggle("hidden", policy.isCanMode);
+
+  const modeBadge = document.getElementById("connModeBadge");
+  if (modeBadge) {
+    if (connectionMode === "disconnected") {
+      modeBadge.classList.add("hidden");
+    } else {
+      modeBadge.classList.remove("hidden");
+      modeBadge.innerText = policy.badgeLabel;
+      modeBadge.className = policy.isCanMode
+        ? (policy.isListenOnly
+            ? "inline-flex items-center px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold bg-amber-500/20 text-amber-200 border border-amber-500/40 shrink-0"
+            : "inline-flex items-center px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold bg-indigo-500/20 text-indigo-200 border border-indigo-500/40 shrink-0")
+        : "inline-flex items-center px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold bg-sky-500/15 text-sky-300 border border-sky-500/35 shrink-0";
+    }
+  }
+
+  const canBanner = document.getElementById("canModeBanner");
+  if (canBanner) {
+    canBanner.classList.toggle("hidden", !policy.showCanBanner);
+    if (policy.showCanBanner) {
+      const bBadge = document.getElementById("canModeBannerBadge");
+      const bMeta = document.getElementById("canModeBannerMeta");
+      const canBaud = activeTransport?.canBaud || 500;
+      if (bBadge) {
+        bBadge.innerText = policy.isListenOnly ? "CAN Pasivo (L)" : "CAN Directo (O)";
+        bBadge.className = policy.isListenOnly
+          ? "px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/40 shrink-0"
+          : "px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/25 text-indigo-200 border border-indigo-400/40 shrink-0";
+      }
+      if (bMeta) {
+        bMeta.innerText = `${canBaud} kbps · ${activeTransport?.adapterVersion || "SLCAN"} · Sniffer / Diff A/B / DBC (sin polling OBD2)`;
+      }
+    }
+  }
+
+  if (policy.isCanMode) {
+    document.getElementById("vehicleInfoBar")?.classList.add("hidden");
+  } else if (connectionMode === "obd2_full" && vehicleInfo) {
+    document.getElementById("vehicleInfoBar")?.classList.remove("hidden");
+  }
+
+  if (typeof updateTerminalModeUI === "function") updateTerminalModeUI();
+  if (typeof syncMonitorStartButtonState === "function") syncMonitorStartButtonState();
+
+  if (!visibleSet.has(activeTab)) {
+    const fallbackTab = policy.defaultTab || "sessions";
+    const fallbackSub = policy.defaultSubTab?.[fallbackTab] || null;
+    switchMainTab(fallbackTab, { silentRedirect: true });
+    if (fallbackSub) switchSubTab(fallbackTab, fallbackSub);
   }
 }
 
@@ -734,6 +830,7 @@ async function initApp() {
   registerChartCanvas(document.getElementById("thermalChart"), drawThermalChart);
   registerChartCanvas(document.getElementById("rvChart"), redrawActiveRecordingChart);
   updateConnectionHeader();
+  applyConnectionModeUI();
   drawThermalChart();
   renderCategoryPills();
   renderSignalFilterOptions();
