@@ -4102,6 +4102,36 @@ test("connection mode UI hides OBD2 tabs in CAN mode, persists SLCAN profiles, a
   assert.equal(capCalls.length, 0, "Capacitor TCP must not transmit in listenOnly mode");
 });
 
+test("registerPWA unregisters stale SW inside Capacitor APK instead of registering sw.js", async () => {
+  const connCode = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "connections.js"), "utf8");
+  let registerCalls = 0;
+  let unregistered = 0;
+  const deletedCaches = [];
+  const sandbox = {
+    window: { addEventListener() {} },
+    document: { getElementById: () => null },
+    navigator: {
+      serviceWorker: {
+        register: async () => { registerCalls += 1; },
+        getRegistrations: async () => [{ unregister: async () => { unregistered += 1; } }],
+      },
+    },
+    caches: {
+      keys: async () => ["obd2-studio-v44", "obd2-studio-v45", "other-cache"],
+      delete: async (k) => { deletedCaches.push(k); },
+    },
+    OBDTransports: { isCapacitorNative: () => true },
+    console, setTimeout, clearTimeout, setInterval, clearInterval, Date, Math, JSON, Array, Object, String, Number, Boolean, Map, Set, RegExp, Error, Promise,
+  };
+  sandbox.window.OBDTransports = sandbox.OBDTransports;
+  vm.runInNewContext(connCode, sandbox, { filename: "connections.js" });
+  sandbox.registerPWA();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(registerCalls, 0, "must never register sw.js inside Capacitor native APK");
+  assert.equal(unregistered, 1, "must unregister stale WebView service worker");
+  assert.deepEqual(deletedCaches, ["obd2-studio-v44", "obd2-studio-v45"]);
+});
+
 
 
 

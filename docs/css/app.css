@@ -97,7 +97,12 @@ html.theme-light #connTabList [aria-selected="true"] span[id="savedConnTabCount"
 .glass-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-surface);
-  backdrop-filter: blur(8px);
+}
+
+@media (min-width: 768px) {
+  .glass-card {
+    backdrop-filter: blur(8px);
+  }
 }
 
 :focus-visible {

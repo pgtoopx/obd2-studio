@@ -91,9 +91,15 @@ function _isSlcanTerminalMode() {
   return connectionMode === "can_direct" || connectionMode === "can_listen_only" || activeTransport?.dialect === "slcan";
 }
 
+let _lastTermModeKey = null;
+let _lastSuggestionsMode = null;
+
 function updateTerminalModeUI() {
   const isCan = _isSlcanTerminalMode();
   const isListen = connectionMode === "can_listen_only" || Boolean(activeTransport?.listenOnly);
+  const modeKey = isCan ? (isListen ? "slcan_listen" : "slcan") : "obd2";
+  if (_lastTermModeKey === modeKey) return;
+  _lastTermModeKey = modeKey;
   const titleEl = document.getElementById("termTitle");
   const subEl = document.getElementById("termSubtitle");
   const noticeEl = document.getElementById("termModeNotice");
@@ -146,9 +152,12 @@ function getKnownCommandsList() {
   return list;
 }
 
-function initTerminalSuggestions() {
+function initTerminalSuggestions(force = false) {
   const dl = document.getElementById("termSuggestions");
   if (!dl) return;
+  const modeKey = _isSlcanTerminalMode() ? "slcan" : "obd2";
+  if (!force && _lastSuggestionsMode === modeKey && dl.children && dl.children.length > 0) return;
+  _lastSuggestionsMode = modeKey;
   dl.innerHTML = getKnownCommandsList().map((c) => `<option value="${escapeHtml(c.cmd)}">${escapeHtml(c.desc)}</option>`).join("");
 }
 

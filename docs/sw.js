@@ -1,4 +1,4 @@
-const CACHE_NAME = "obd2-studio-v45";
+const CACHE_NAME = "obd2-studio-v46";
 const LOCAL_ASSETS = [
   "./",
   "./index.html",
@@ -40,7 +40,7 @@ function cleanResponse(resp) {
 }
 
 async function cacheAsset(cache, url) {
-  const resp = await fetch(url, { redirect: "follow" });
+  const resp = await fetch(url, { redirect: "follow", cache: "reload" });
   if (!resp || !resp.ok) {
     throw new Error(`Failed to cache ${url}: ${resp ? resp.status : "no response"}`);
   }

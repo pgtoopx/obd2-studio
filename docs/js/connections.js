@@ -431,6 +431,9 @@ async function checkWicanStatusModal() {
   }
 }
 
+let _bridgeCheckInFlight = false;
+let _lastBridgeCheckAt = 0;
+
 function openConnectModal(defaultTab = null, modeOverride = null) {
   const modal = document.getElementById("connectionModal");
   if (!modal) return;
@@ -441,24 +444,31 @@ function openConnectModal(defaultTab = null, modeOverride = null) {
   const desiredMode = modeOverride === "can" || modeOverride === "obd2"
     ? modeOverride
     : (transportType !== "disconnected" ? (activeIsCan ? "can" : "obd2") : preferredConnectMode);
-  setPreferredConnectMode(desiredMode, { skipTabFallback: true });
 
   const isCapacitor = Boolean(window.OBDTransports?.isCapacitorNative?.());
+  const allowBle = desiredMode !== "can" || _hasNativeBluetoothPlugin();
+  const allowDemo = desiredMode !== "can";
   const defaultFallback = desiredMode === "can"
     ? "wifi"
     : (isCapacitor && window.Capacitor?.Plugins?.ElmTcp ? "wifi" : "ble");
   const mappedCurrentTab = transportType === "slcan" ? "serial" : transportType;
-  const tabToOpen = defaultTab || (
+  let tabToOpen = defaultTab || (
     transportType !== "disconnected" && transportType !== "replay"
       ? mappedCurrentTab
       : (savedConnections.length > 0 ? "saved" : defaultFallback)
   );
+  if ((tabToOpen === "ble" && !allowBle) || (tabToOpen === "demo" && !allowDemo)) {
+    tabToOpen = "wifi";
+  }
+
   toggleSaveConnForm(false);
+  setPreferredConnectMode(desiredMode, { skipTabFallback: true });
   switchConnTab(tabToOpen);
-  setPreferredConnectMode(desiredMode);
   modal.classList.remove("hidden");
   detectCapabilities();
-  checkLocalBridgeAvailability();
+  if (Date.now() - _lastBridgeCheckAt > 15000) {
+    checkLocalBridgeAvailability();
+  }
   loadSavedConnections();
   document.body.classList.add("overflow-hidden");
 }
@@ -482,13 +492,16 @@ function switchConnTab(tab) {
     const btn = document.getElementById(`tabBtn_${t}`);
     const panel = document.getElementById(`connPanel_${t}`);
     if (btn) {
-      const wasHidden = btn.classList.contains("hidden");
-      btn.setAttribute("aria-selected", String(isActive));
-      btn.setAttribute("tabindex", isActive ? "0" : "-1");
-      btn.className = (isActive
-        ? "min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-bold transition bg-sky-500 text-slate-950 shadow flex items-center justify-center gap-1 min-w-0"
-        : "min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 flex items-center justify-center gap-1 min-w-0")
-        + (wasHidden ? " hidden" : "");
+      const wasActive = btn.getAttribute("aria-selected") === "true";
+      if (wasActive !== isActive) {
+        const wasHidden = btn.classList.contains("hidden");
+        btn.setAttribute("aria-selected", String(isActive));
+        btn.setAttribute("tabindex", isActive ? "0" : "-1");
+        btn.className = (isActive
+          ? "min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-bold transition bg-sky-500 text-slate-950 shadow flex items-center justify-center gap-1 min-w-0"
+          : "min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-semibold transition text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 flex items-center justify-center gap-1 min-w-0")
+          + (wasHidden ? " hidden" : "");
+      }
     }
     if (panel) panel.classList.toggle("hidden", !isActive);
   });
@@ -552,6 +565,18 @@ function toggleHeaderDrawer(forceState = null) {
 
 function registerPWA() {
   if ("serviceWorker" in navigator) {
+    if (window.OBDTransports?.isCapacitorNative?.()) {
+      // Capacitor APK already bundles local assets; never let a stale WebView SW override them.
+      navigator.serviceWorker.getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .catch(() => {});
+      if (typeof caches !== "undefined" && typeof caches.keys === "function") {
+        caches.keys()
+          .then((keys) => Promise.all(keys.filter((k) => k.startsWith("obd2-studio-")).map((k) => caches.delete(k))))
+          .catch(() => {});
+      }
+      return;
+    }
     navigator.serviceWorker.register("./sw.js").then((reg) => {
       reg.addEventListener("updatefound", () => {
         const nextWorker = reg.installing;
@@ -945,6 +970,10 @@ function detectCapabilities() {
 }
 
 async function checkLocalBridgeAvailability() {
+  if (_bridgeCheckInFlight) return;
+  _bridgeCheckInFlight = true;
+  _lastBridgeCheckAt = Date.now();
+  try {
   const dot = document.getElementById("bridgeStatusDot");
   const txt = document.getElementById("bridgeStatusText");
   const apiPrefix = getApiPrefix();
@@ -955,16 +984,19 @@ async function checkLocalBridgeAvailability() {
     (apiPrefix === "" && bridgeUrl === window.location.origin) ||
     (apiPrefix !== "" && apiPrefix === bridgeUrl)
   );
+  const _timedFetch = (url, opts) => (
+    typeof fetchWithTimeout === "function" ? fetchWithTimeout(url, opts, 2000) : fetch(url, opts)
+  );
 
   let sqliteOk = false;
   let sqliteData = null;
   if (syncEnabled) {
     try {
-      const apiRes = await fetch(`${apiPrefix}/api/status`, { method: "GET" });
+      const apiRes = await _timedFetch(`${apiPrefix}/api/status`, { method: "GET" });
       if (apiRes.ok) {
         sqliteData = await apiRes.json();
         if (sqliteData && sqliteData.sqlite !== false) {
-          const vehRes = await fetch(`${apiPrefix}/api/vehicles`, { method: "GET" });
+          const vehRes = await _timedFetch(`${apiPrefix}/api/vehicles`, { method: "GET" });
           if (vehRes.ok) {
             const vehData = await vehRes.json();
             if (vehData && Array.isArray(vehData.vehicles)) {
@@ -999,7 +1031,7 @@ async function checkLocalBridgeAvailability() {
     bridgeData = sqliteData;
   } else {
     try {
-      const brRes = await fetch(`${bridgeUrl}/api/status`, { method: "GET" });
+      const brRes = await _timedFetch(`${bridgeUrl}/api/status`, { method: "GET" });
       if (brRes.ok) {
         bridgeData = await brRes.json();
         bridgeOk = true;
@@ -1041,6 +1073,9 @@ async function checkLocalBridgeAvailability() {
         ? "text-amber-300 text-[11px] font-medium truncate"
         : "text-slate-400 text-[11px] font-medium truncate";
     }
+  }
+  } finally {
+    _bridgeCheckInFlight = false;
   }
 }
 
@@ -1194,7 +1229,7 @@ async function connectMode(mode, savedConn = null) {
   };
 
   try {
-    await disconnectOBD(true);
+    await disconnectOBD(true, { skipRefreshSessions: true });
     const connectStartIso = new Date().toISOString();
     showConnAlert(`Iniciando conexión (${mode.toUpperCase()})...`, "info");
     let reconnectSpec = null;
@@ -1411,7 +1446,7 @@ async function connectMode(mode, savedConn = null) {
   }
 }
 
-async function disconnectOBD(silent = false) {
+async function disconnectOBD(silent = false, opts = {}) {
   const prevMode = transportType;
   if (prevMode !== "disconnected") {
     _connLog("info", "disconnect", `Disconnecting (${prevMode})`, { silent, prevMode });
@@ -1490,7 +1525,7 @@ async function disconnectOBD(silent = false) {
   if (typeof applyConnectionModeUI === "function") applyConnectionModeUI();
   closeConnectModal();
   syncScreenWakeLock();
-  if (typeof refreshSqliteSessions === "function") await refreshSqliteSessions();
+  if (!opts.skipRefreshSessions && typeof refreshSqliteSessions === "function") await refreshSqliteSessions();
   if (!silent) showConnAlert("Sesión OBD-II cerrada.", "info");
 }
 
