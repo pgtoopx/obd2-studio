@@ -1,4 +1,4 @@
-const CACHE_NAME = "obd2-studio-v47";
+const CACHE_NAME = "obd2-studio-v48";
 const LOCAL_ASSETS = [
   "./",
   "./index.html",
@@ -14,6 +14,7 @@ const LOCAL_ASSETS = [
   "./js/storage.js",
   "./js/transports.js",
   "./js/state.js",
+  "./js/auth.js",
   "./js/dialogs.js",
   "./js/charts.js",
   "./js/connections.js",
@@ -37,6 +38,33 @@ function cleanResponse(resp) {
     statusText: resp.statusText,
     headers: resp.headers,
   });
+}
+
+function shouldBypassCache(url, request) {
+  if (request && request.method !== "GET") return true;
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/auth/") ||
+    url.pathname.startsWith("/oauth/") ||
+    url.pathname.startsWith("/.well-known/") ||
+    url.pathname === "/mobile-callback" ||
+    url.pathname === "/mcp" ||
+    url.pathname.startsWith("/mcp/") ||
+    url.pathname.includes("/downloads/") ||
+    url.pathname.endsWith("/app-meta.json") ||
+    url.hostname === "api.github.com"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isCacheableResponse(resp) {
+  if (!resp || resp.status !== 200 || resp.type === "opaque") return false;
+  if (resp.headers.has("Set-Cookie")) return false;
+  const cc = (resp.headers.get("Cache-Control") || "").toLowerCase();
+  if (cc.includes("no-store") || cc.includes("private")) return false;
+  return true;
 }
 
 async function cacheAsset(cache, url) {
@@ -76,28 +104,25 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  // Nunca cachear llamadas al API, descargas binarias ni metadatos de versión
-  if (
-    url.pathname.startsWith("/api/") ||
-    url.pathname.includes("/downloads/") ||
-    url.pathname.endsWith("/app-meta.json") ||
-    url.hostname === "api.github.com"
-  ) {
+  // Never cache API, OAuth, MCP, private, or auth-bearing responses
+  if (shouldBypassCache(url, event.request)) {
     return;
   }
 
   event.respondWith(
     caches.match(event.request).then((cached) => {
       if (cached) return cleanResponse(cached);
-      return fetch(event.request).then((resp) => {
-        if (resp && resp.status === 200 && event.request.method === "GET") {
-          const clean = cleanResponse(resp);
-          const clone = clean.clone();
-          caches.open(CACHE_NAME).then((c) => c.put(event.request, clone)).catch(() => {});
-          return clean;
-        }
-        return resp;
-      }).catch(() => cleanResponse(cached));
+      return fetch(event.request)
+        .then((resp) => {
+          if (isCacheableResponse(resp)) {
+            const clean = cleanResponse(resp);
+            const clone = clean.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(event.request, clone)).catch(() => {});
+            return clean;
+          }
+          return resp;
+        })
+        .catch(() => cleanResponse(cached));
     })
   );
 });

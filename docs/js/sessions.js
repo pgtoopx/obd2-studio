@@ -321,7 +321,14 @@ async function handleSqliteExport(ev, sessionId, format = "jsonl") {
   const filename = isCsv ? `session_${sessionId}.csv` : `obd2_session_${sessionId}.jsonl`;
   const mime = isCsv ? "text/csv" : "application/x-ndjson";
   try {
-    const resp = await fetch(`${getApiPrefix()}/api/sessions/${sessionId}/export?format=${encodeURIComponent(format)}`);
+    const exportUrl = `${getApiPrefix()}/api/sessions/${sessionId}/export?format=${encodeURIComponent(format)}`;
+    const exportOpts = {};
+    if (typeof isPinnedAuthOrigin === "function" && isPinnedAuthOrigin(exportUrl)) {
+      exportOpts.credentials = "include";
+      const bearer = window.OBDAuth?.getAccessToken?.();
+      if (bearer) exportOpts.headers = { Authorization: `Bearer ${bearer}` };
+    }
+    const resp = await fetch(exportUrl, exportOpts);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const body = await resp.text();
     const res = await OBDTransports.saveOrShareNativeFile(filename, body, mime);

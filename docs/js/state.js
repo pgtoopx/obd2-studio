@@ -442,6 +442,22 @@ function getApiPrefix() {
   return "";
 }
 
+const AUTH_API_ORIGIN = (() => {
+  if (typeof window === "undefined" || !window.location) return "https://obd2.cognifycl.online";
+  const host = String(window.location.hostname || "").toLowerCase();
+  if (host === "127.0.0.1" || host === "localhost") return window.location.origin;
+  return "https://obd2.cognifycl.online";
+})();
+
+function isPinnedAuthOrigin(targetUrl) {
+  try {
+    const base = typeof window !== "undefined" && window.location ? window.location.origin : AUTH_API_ORIGIN;
+    return new URL(String(targetUrl || ""), base).origin === AUTH_API_ORIGIN;
+  } catch (_) {
+    return false;
+  }
+}
+
 async function apiFetchJson(path, opts = {}) {
   if (!isBackendSyncEnabled() && String(path || "").startsWith("/api/")) {
     return {
@@ -452,10 +468,20 @@ async function apiFetchJson(path, opts = {}) {
     };
   }
   const url = `${getApiPrefix()}${path}`;
-  const resp = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
+  const isAuthTarget = isPinnedAuthOrigin(url);
+  const fetchOpts = {
     ...opts,
-  });
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+  };
+  // Never attach session cookies or Bearer tokens to user-editable cloudUrl or local bridgeUrl.
+  if (isAuthTarget) {
+    fetchOpts.credentials = "include";
+    const bearer = typeof window !== "undefined" && window.OBDAuth?.getAccessToken?.();
+    if (bearer && !fetchOpts.headers.Authorization) {
+      fetchOpts.headers.Authorization = `Bearer ${bearer}`;
+    }
+  }
+  const resp = await fetch(url, fetchOpts);
   return { ok: resp.ok, status: resp.status, data: await resp.json() };
 }
 

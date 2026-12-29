@@ -1,20 +1,71 @@
 /**
  * OBD2 Studio — Persistent Browser Storage (IndexedDB with localStorage fallback).
- * Stores telemetry recording sessions safely offline in the browser.
+ * Namespaces recordings and raw chunks by authenticated account scope (`guest` by default,
+ * or `u_<vault_id>` when signed in) so switching accounts never leaks local data.
  */
 
 (function (global) {
-  const DB_NAME = "obd2_studio_db";
+  const BASE_DB_NAME = "obd2_studio_db";
   const DB_VERSION = 2;
   const STORE_NAME = "recordings";
   const CHUNK_STORE_NAME = "raw_chunks";
-  const LS_KEY = "obd2_recordings_fallback";
-  const LS_CHUNK_PREFIX = "obd2_raw_chunks_";
+  const LEGACY_LS_KEY = "obd2_recordings_fallback";
+  const LEGACY_LS_CHUNK_PREFIX = "obd2_raw_chunks_";
+
+  let activeScope = "guest";
+  let openDbPromise = null;
+  let openDbHandle = null;
+
+  function sanitizeScope(scope) {
+    const s = String(scope || "").trim().toLowerCase();
+    if (!s || s === "guest") return "guest";
+    return s.replace(/[^a-z0-9_-]/g, "").slice(0, 48) || "guest";
+  }
+
+  function currentDbName() {
+    // Keep legacy DB name for guest/unauthenticated offline mode so existing recordings stay intact.
+    return activeScope === "guest" ? BASE_DB_NAME : `obd2_studio_${activeScope}`;
+  }
+
+  function currentLsKey() {
+    return activeScope === "guest" ? LEGACY_LS_KEY : `obd2:u:${activeScope}:recordings_fallback`;
+  }
+
+  function currentChunkPrefix() {
+    return activeScope === "guest" ? LEGACY_LS_CHUNK_PREFIX : `obd2:u:${activeScope}:raw_chunks_`;
+  }
+
+  function scopedKey(baseKey) {
+    const clean = String(baseKey || "").trim();
+    return activeScope === "guest" ? clean : `obd2:u:${activeScope}:${clean}`;
+  }
+
+  function setScope(nextScope) {
+    const normalized = sanitizeScope(nextScope);
+    if (normalized === activeScope) return activeScope;
+    if (openDbHandle && typeof openDbHandle.close === "function") {
+      try {
+        openDbHandle.close();
+      } catch (_) {}
+    }
+    openDbHandle = null;
+    openDbPromise = null;
+    activeScope = normalized;
+    return activeScope;
+  }
+
+  function getScope() {
+    return activeScope;
+  }
 
   function openDB() {
-    return new Promise((resolve, reject) => {
-      if (!window.indexedDB) return reject(new Error("IndexedDB unavailable"));
-      const req = indexedDB.open(DB_NAME, DB_VERSION);
+    if (openDbPromise) return openDbPromise;
+    openDbPromise = new Promise((resolve, reject) => {
+      if (!global.indexedDB) {
+        openDbPromise = null;
+        return reject(new Error("IndexedDB unavailable"));
+      }
+      const req = global.indexedDB.open(currentDbName(), DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
@@ -25,14 +76,21 @@
           cs.createIndex("recId", "recId", { unique: false });
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        openDbHandle = req.result;
+        resolve(req.result);
+      };
+      req.onerror = () => {
+        openDbPromise = null;
+        reject(req.error);
+      };
     });
+    return openDbPromise;
   }
 
   function lsReadAll() {
     try {
-      return JSON.parse(localStorage.getItem(LS_KEY) || "[]");
+      return JSON.parse(global.localStorage.getItem(currentLsKey()) || "[]");
     } catch (_) {
       return [];
     }
@@ -40,9 +98,9 @@
 
   function lsWriteAll(list) {
     try {
-      localStorage.setItem(LS_KEY, JSON.stringify(list));
+      global.localStorage.setItem(currentLsKey(), JSON.stringify(list));
       return true;
-    } catch (err) {
+    } catch (_) {
       if (typeof global.showConnAlert === "function") {
         global.showConnAlert(
           "Almacenamiento local lleno: exporta o elimina grabaciones antiguas para evitar pérdida de datos.",
@@ -112,12 +170,12 @@
       });
     } catch (_) {
       try {
-        const key = LS_CHUNK_PREFIX + cleanId;
-        const prev = JSON.parse(localStorage.getItem(key) || "[]");
+        const key = currentChunkPrefix() + cleanId;
+        const prev = JSON.parse(global.localStorage.getItem(key) || "[]");
         const next = Array.isArray(prev) ? prev.concat(list) : list.slice();
-        localStorage.setItem(key, JSON.stringify(next));
+        global.localStorage.setItem(key, JSON.stringify(next));
         return list.length;
-      } catch (err) {
+      } catch (_) {
         return 0;
       }
     }
@@ -143,7 +201,7 @@
       return out;
     } catch (_) {
       try {
-        const prev = JSON.parse(localStorage.getItem(LS_CHUNK_PREFIX + cleanId) || "[]");
+        const prev = JSON.parse(global.localStorage.getItem(currentChunkPrefix() + cleanId) || "[]");
         return Array.isArray(prev) ? prev : [];
       } catch (__) {
         return [];
@@ -170,7 +228,9 @@
       });
       return true;
     } catch (_) {
-      try { localStorage.removeItem(LS_CHUNK_PREFIX + cleanId); } catch (__) {}
+      try {
+        global.localStorage.removeItem(currentChunkPrefix() + cleanId);
+      } catch (__) {}
       return true;
     }
   }
@@ -206,11 +266,12 @@
         tx.onerror = () => reject(tx.error);
       });
     } catch (_) {
-      localStorage.removeItem(LS_KEY);
+      global.localStorage.removeItem(currentLsKey());
       try {
-        for (let i = localStorage.length - 1; i >= 0; i--) {
-          const k = localStorage.key(i);
-          if (k && k.startsWith(LS_CHUNK_PREFIX)) localStorage.removeItem(k);
+        const prefix = currentChunkPrefix();
+        for (let i = global.localStorage.length - 1; i >= 0; i -= 1) {
+          const k = global.localStorage.key(i);
+          if (k && k.startsWith(prefix)) global.localStorage.removeItem(k);
         }
       } catch (__) {}
       return true;
@@ -218,6 +279,10 @@
   }
 
   global.OBDStorage = {
+    setScope,
+    getScope,
+    scopedKey,
+    currentDbName,
     saveRecording,
     listRecordings,
     getRecording,
