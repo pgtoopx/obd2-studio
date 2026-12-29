@@ -4,16 +4,12 @@
   "main": "./src/index.js",
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
-  "assets": {
-    "directory": "../docs",
-    "binding": "ASSETS",
-    "run_worker_first": [
-      "/api/*",
-      "/auth/*",
-      "/mobile-callback",
-      "/.well-known/assetlinks.json"
-    ]
-  },
+  "routes": [
+    { "pattern": "obd2.cognifycl.online/api/*", "zone_name": "cognifycl.online" },
+    { "pattern": "obd2.cognifycl.online/auth/*", "zone_name": "cognifycl.online" },
+    { "pattern": "obd2.cognifycl.online/mobile-callback", "zone_name": "cognifycl.online" },
+    { "pattern": "obd2.cognifycl.online/.well-known/assetlinks.json", "zone_name": "cognifycl.online" }
+  ],
   "d1_databases": [
     {
       "binding": "CONTROL_DB",
