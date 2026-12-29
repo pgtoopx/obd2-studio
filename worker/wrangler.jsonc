@@ -1,0 +1,88 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "obd2-studio-api",
+  "main": "./src/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "assets": {
+    "directory": "../docs",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/api/*",
+      "/auth/*",
+      "/mobile-callback",
+      "/.well-known/assetlinks.json"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "CONTROL_DB",
+      "database_name": "obd2-control-db",
+      "database_id": "73ea4c4e-734a-4783-8ba9-65a9d1ce6d73",
+      "migrations_dir": "./migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "USER_VAULT",
+        "class_name": "UserVault"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["UserVault"]
+    }
+  ],
+  "vars": {
+    "APP_ORIGIN": "https://obd2.cognifycl.online",
+    "ANDROID_PACKAGE_NAME": "com.obd2studio.app",
+    "ARCHIVE_BACKEND": "do_blob",
+    "DEFAULT_USER_QUOTA_BYTES": "52428800",
+    "DAILY_USER_READ_LIMIT": "1000",
+    "DAILY_USER_WRITE_LIMIT": "200",
+    "DAILY_USER_UPLOAD_LIMIT": "30",
+    "SESSION_TTL_SECONDS": "1800",
+    "REFRESH_TTL_SECONDS": "2592000",
+    "ALLOWED_CORS_ORIGINS": "https://localhost"
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.05
+  },
+  "env": {
+    "staging": {
+      "workers_dev": false,
+      "d1_databases": [
+        {
+          "binding": "CONTROL_DB",
+          "database_name": "obd2-control-db-staging",
+          "database_id": "REPLACE_WITH_STAGING_D1_ID",
+          "migrations_dir": "./migrations"
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "USER_VAULT",
+            "class_name": "UserVault"
+          }
+        ]
+      },
+      "vars": {
+        "APP_ORIGIN": "https://obd2-staging.cognifycl.online",
+        "ANDROID_PACKAGE_NAME": "com.obd2studio.app.staging",
+        "ARCHIVE_BACKEND": "do_blob",
+        "DEFAULT_USER_QUOTA_BYTES": "52428800",
+        "DAILY_USER_READ_LIMIT": "1000",
+        "DAILY_USER_WRITE_LIMIT": "200",
+        "DAILY_USER_UPLOAD_LIMIT": "30",
+        "SESSION_TTL_SECONDS": "1800",
+        "REFRESH_TTL_SECONDS": "2592000",
+        "ALLOWED_CORS_ORIGINS": "https://localhost"
+      }
+    }
+  }
+}
