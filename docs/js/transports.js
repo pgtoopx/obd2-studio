@@ -3492,6 +3492,30 @@
       return super.readDTCs();
     }
 
+    async sendRaw(cmd) {
+      const clean = String(cmd || "").trim();
+      if (this._monitoring) {
+        return { ok: false, cmd: clean, raw: "MONITOR_ACTIVE: Detén el monitor pasivo antes de enviar comandos." };
+      }
+      if (this.listenOnly && !/^(?:[VvNFCL]|S[0-8])$/.test(clean)) {
+        return { ok: false, cmd: clean, raw: "BLOCKED: Canal en solo escucha (L). Transmisión bloqueada." };
+      }
+      const res = await super.sendRaw(clean);
+      if (this.dialect === "slcan" && (clean === "L" || clean === "O")) {
+        const rawUpper = String(res?.raw || "").trim().toUpperCase();
+        if (res?.ok && rawUpper === "OK") {
+          this.listenOnly = clean === "L";
+          const baud = this.canBaud || 500;
+          this.protocol = this.listenOnly
+            ? `SLCAN Pasivo ${baud} kbps (L)`
+            : `SLCAN Raw CAN (${baud} kbps)`;
+        } else {
+          return { ...res, ok: false };
+        }
+      }
+      return res;
+    }
+
     async pollIds(targetIds, profileSignals = null) {
       if (this._monitoring || this.dialect === "slcan" || this.listenOnly) {
         return;

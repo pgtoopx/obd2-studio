@@ -1295,19 +1295,20 @@ async function checkWicanStatusUI() {
   const badge = document.getElementById("wicanStatusBadge");
   try {
     const res = await apiFetchJson(`/api/adapters/wican-status?url=${encodeURIComponent(url)}`);
+    const payload = (res && typeof res === "object" && res.data && typeof res.data === "object") ? res.data : (res || {});
     if (badge) {
-      if (!res.reachable) {
+      if (!payload.reachable) {
         badge.textContent = "WiCAN: Offline";
         badge.className = "px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-800 text-slate-400 border border-slate-700";
-      } else if (res.ready_for_active_tx) {
-        badge.textContent = `WiCAN: ${res.can_mode || "normal"}`;
+      } else if (payload.ready_for_active_tx) {
+        badge.textContent = `WiCAN: ${payload.can_mode || "normal"}`;
         badge.className = "px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40";
       } else {
-        badge.textContent = `WiCAN: ${res.can_mode || "warn"}`;
+        badge.textContent = `WiCAN: ${payload.can_mode || "warn"}`;
         badge.className = "px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40";
       }
     }
-    _setUdsResultBox(res);
+    _setUdsResultBox(payload);
   } catch (err) {
     if (badge) badge.textContent = "WiCAN: Error";
     _setUdsResultBox(`Error consultando WiCAN: ${err?.message || err}`);

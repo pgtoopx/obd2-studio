@@ -4132,6 +4132,79 @@ test("registerPWA unregisters stale SW inside Capacitor APK instead of registeri
   assert.deepEqual(deletedCaches, ["obd2-studio-v44", "obd2-studio-v45"]);
 });
 
+test("checkWicanStatusUI unwraps res.data and WiFiBridgeTransport mirrors L/O listenOnly state", async () => {
+  // 1. checkWicanStatusUI in ecu-scanner.js unwraps apiFetchJson { ok, status, data }
+  const badge = { textContent: "", className: "" };
+  let boxVal = null;
+  const ecuCode = fs.readFileSync(path.join(ROOT_DIR, "docs", "js", "ecu-scanner.js"), "utf8");
+  const ecuSandbox = {
+    window: {},
+    document: {
+      getElementById: (id) => {
+        if (id === "inpWicanUrl") return { value: "http://192.168.80.1" };
+        if (id === "wicanStatusBadge") return badge;
+        if (id === "udsCtrlResult") return { set textContent(v) { boxVal = v; } };
+        return null;
+      },
+    },
+    OBDCore: { ProfileStore: { backendAvailable: true } },
+    apiFetchJson: async () => ({
+      ok: true,
+      status: 200,
+      data: { reachable: true, protocol: "elm327", can_mode: "normal", ready_for_active_tx: true },
+    }),
+    console, setTimeout, clearTimeout, Date, Math, JSON, Array, Object, String, Number, Boolean, Map, Set, RegExp, Error, Promise,
+  };
+  vm.runInNewContext(ecuCode, ecuSandbox, { filename: "ecu-scanner.js" });
+  await ecuSandbox.checkWicanStatusUI();
+  assert.equal(badge.textContent, "WiCAN: normal");
+  assert.match(String(boxVal), /"can_mode":\s*"normal"/);
+
+  // 2. WiFiBridgeTransport.sendRaw mirrors L/O only when adapter replies OK
+  const bridgeSandbox = loadTransportsSandbox({
+    fetch: async (url, opts) => {
+      const body = opts?.body ? JSON.parse(opts.body) : {};
+      if (url.endsWith("/api/connect")) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              ok: true,
+              obd: {
+                dialect: "slcan",
+                listen_only: false,
+                protocol: "SLCAN Raw CAN (500 kbps)",
+                adapter_capabilities: { supports_slcan: true, can_baud: 500 },
+              },
+            };
+          },
+        };
+      }
+      if (url.endsWith("/api/raw")) {
+        const raw = body.cmd === "O" ? "NACK" : "OK";
+        return { ok: true, status: 200, async json() { return { ok: true, raw }; } };
+      }
+      return { ok: true, status: 200, async json() { return { ok: true }; } };
+    },
+  });
+  const wt = new bridgeSandbox.OBDTransports.WiFiBridgeTransport("http://127.0.0.1:8080");
+  await wt.connect("192.168.80.1", 3333, { mode: "slcan", canBaud: 500, listenOnly: false });
+  assert.equal(wt.listenOnly, false);
+
+  const lRes = await wt.sendRaw("L");
+  assert.equal(lRes.ok, true);
+  assert.equal(wt.listenOnly, true, "L -> OK must set local listenOnly=true");
+
+  const blockedTx = await wt.sendRaw("t7DF802010C0000000000");
+  assert.equal(blockedTx.ok, false);
+  assert.match(blockedTx.raw, /BLOCKED/i);
+
+  const oRes = await wt.sendRaw("O");
+  assert.equal(oRes.ok, false, "NACK on O must report ok=false");
+  assert.equal(wt.listenOnly, true, "failed O must keep listenOnly=true");
+});
+
 
 
 
