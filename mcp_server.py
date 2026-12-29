@@ -412,7 +412,7 @@ class OBDMcpServer:
 
     def _t_connect_wifi(self, args):
         ssid = str(args.get("ssid", "V-LINK") or "").strip()
-        if not ssid or len(ssid) > 64 or any(c in ssid for c in ("\r", "\n", "\0")):
+        if not ssid or len(ssid) > 64 or ssid.startswith("-") or any(c in ssid for c in ("\r", "\n", "\0")):
             raise ValueError("Invalid SSID")
         ok, msg = connect_wifi_ssid(ssid)
         return {"ok": ok, "message": msg, "wifi": get_wifi_status()}
@@ -422,7 +422,7 @@ class OBDMcpServer:
         if not cmd:
             raise ValueError("'cmd' is required")
         delay = _clamp_float(args.get("delay"), 0.08, 0.0, 5.0, "delay")
-        return self._bridge.send_raw(cmd, delay=delay)
+        return self._bridge.send_raw(cmd, delay=delay, confirm=(args.get("confirm") is True))
 
     def _t_send_raw_batch(self, args):
         cmds = args.get("cmds")
@@ -434,6 +434,7 @@ class OBDMcpServer:
             delay=delay,
             watch_ids=args.get("watch_ids"),
             module_code=args.get("module_code"),
+            confirm=(args.get("confirm") is True),
         )
 
     def _t_list_pids(self, _args):
@@ -1190,13 +1191,14 @@ _TOOL_SPECS = [
     },
     {
         "name": "send_raw_command",
-        "description": "Send a single raw AT, OBD-II, or UDS hex command to the connected adapter and return raw + parsed ISO-TP frames.",
+        "description": "Send a single raw AT, OBD-II, or UDS hex command to the connected adapter and return raw + parsed ISO-TP frames. Mutating commands (04, 14, 11, 27, 28, 2E, 2F, 31, 1002, raw TX frames, or O from listen-only) require confirm=true.",
         "annotations": _ro_ann(read_only=False, idempotent=False),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "cmd": {"type": "string"},
                 "delay": {"type": "number", "default": 0.08, "minimum": 0.0, "maximum": 5.0},
+                "confirm": {"type": "boolean", "default": False},
             },
             "required": ["cmd"],
         },
@@ -1204,7 +1206,7 @@ _TOOL_SPECS = [
     },
     {
         "name": "send_raw_batch",
-        "description": "Execute a sequence of raw commands, optionally targeting a module_code and updating watch_ids.",
+        "description": "Execute a sequence of raw commands, optionally targeting a module_code and updating watch_ids. Mutating commands require confirm=true.",
         "annotations": _ro_ann(read_only=False, idempotent=False),
         "inputSchema": {
             "type": "object",
@@ -1213,6 +1215,7 @@ _TOOL_SPECS = [
                 "delay": {"type": "number", "default": 0.06, "minimum": 0.0, "maximum": 5.0},
                 "watch_ids": {"type": "array", "items": {"type": "string"}},
                 "module_code": {"type": "string"},
+                "confirm": {"type": "boolean", "default": False},
             },
             "required": ["cmds"],
         },

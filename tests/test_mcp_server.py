@@ -306,6 +306,32 @@ class TestMcpServer(unittest.TestCase):
         self.assertTrue(listed["ok"])
         self.assertEqual(listed["signal"]["command"], "CAN:180")
 
+    def test_mcp_raw_commands_require_confirm_and_wifi_rejects_flag_ssid(self):
+        self._call_tool("connect_obd", {"mode": "demo"})
+        try:
+            for cmd in ("04", "14 FF FF FF", "2E F1 90 01", "2F 01 00 03", "31 01 02 03", "1002", "t7DF802010C0000000000"):
+                meta, res = self._call_tool("send_raw_command", {"cmd": cmd})
+                self.assertTrue(meta["isError"], f"{cmd} must be blocked without confirm=true")
+                self.assertFalse(res["ok"])
+                self.assertTrue(res.get("blocked"))
+            _, batch_blk = self._call_tool("send_raw_batch", {"cmds": ["010C", "04"]})
+            self.assertFalse(batch_blk["ok"])
+            self.assertTrue(batch_blk.get("blocked"))
+
+            # Read-only commands continue to work without confirm
+            _, ro = self._call_tool("send_raw_command", {"cmd": "010C"})
+            self.assertTrue(ro["ok"])
+
+            # Mutating command succeeds with explicit confirm=true
+            _, ok_mut = self._call_tool("send_raw_command", {"cmd": "04", "confirm": True})
+            self.assertTrue(ok_mut["ok"])
+        finally:
+            self._call_tool("disconnect_obd")
+
+        # SSID starting with '-' must be rejected to prevent CLI option injection
+        meta_wifi, _ = self._call_tool("connect_wifi", {"ssid": "--help"})
+        self.assertTrue(meta_wifi["isError"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -202,11 +202,19 @@ def get_wifi_status():
 
 def connect_wifi_ssid(ssid="V-LINK"):
     """Conecta la interfaz Wi-Fi al SSID especificado en Windows o Linux."""
+    ssid_str = str(ssid or "").strip()
+    if (
+        not ssid_str
+        or len(ssid_str) > 64
+        or ssid_str.startswith("-")
+        or any(c in ssid_str for c in ("\r", "\n", "\0"))
+    ):
+        return False, "SSID inválido"
     sys_name = platform.system().lower()
     try:
         if sys_name == "windows":
             out = subprocess.check_output(
-                ["netsh", "wlan", "connect", f"name={ssid}"],
+                ["netsh", "wlan", "connect", f"name={ssid_str}"],
                 stderr=subprocess.STDOUT,
                 text=True,
                 encoding="utf-8",
@@ -219,7 +227,7 @@ def connect_wifi_ssid(ssid="V-LINK"):
             if not shutil.which("nmcli"):
                 return False, "nmcli no está instalado. Conéctate manualmente a la red Wi-Fi V-LINK."
             out = subprocess.check_output(
-                ["nmcli", "dev", "wifi", "connect", ssid],
+                ["nmcli", "dev", "wifi", "connect", ssid_str],
                 stderr=subprocess.STDOUT,
                 text=True,
                 encoding="utf-8",
@@ -234,8 +242,32 @@ def connect_wifi_ssid(ssid="V-LINK"):
         return False, str(e)
 
 
+def is_mutating_command(cmd):
+    """Returns True for OBD-II/UDS commands or raw Lawicel TX frames that can alter ECU or bus state."""
+    raw = str(cmd or "").strip()
+    if not raw:
+        return False
+    if raw[0] in ("t", "T", "r", "R") and len(raw) >= 4:
+        return True
+    compact = "".join(raw.split()).upper()
+    if not compact or compact.startswith("AT"):
+        return False
+    if compact == "04" or compact.startswith("14"):
+        return True
+    if compact[:2] in ("11", "27", "28", "2E", "2F", "31"):
+        return True
+    if compact == "1002":
+        return True
+    return False
+
+
+def _is_allowed_connect_ip(addr):
+    ip = addr.ipv4_mapped if getattr(addr, "ipv4_mapped", None) is not None else addr
+    return not ip.is_link_local and (ip.is_private or ip.is_loopback)
+
+
 def validate_connect_target(host, port):
-    """Validates adapter TCP host/port and blocks public IPs unless OBD_ALLOW_PUBLIC_TARGET=1."""
+    """Validates adapter TCP host/port and blocks public/link-local IPs unless OBD_ALLOW_PUBLIC_TARGET=1."""
     host_str = str(host or "").strip()
     if not host_str or len(host_str) > 253:
         raise ValueError("Host/IP de adaptador inválido")
@@ -249,17 +281,33 @@ def validate_connect_target(host, port):
         raise ValueError("port inválido: rango permitido 1..65535")
     if os.environ.get("OBD_ALLOW_PUBLIC_TARGET") == "1":
         return host_str, port_int
-    low = host_str.lower()
-    if low == "localhost" or low.endswith(".local"):
-        return host_str, port_int
+    low = host_str.lower().strip("[]")
     try:
-        addr = ipaddress.ip_address(host_str)
-    except ValueError as exc:
-        raise ValueError(
-            f"Destino '{host_str}' no permitido: use IP privada/loopback o hostname .local"
-        ) from exc
-    if not (addr.is_private or addr.is_loopback or addr.is_link_local):
-        raise ValueError(f"IP pública '{host_str}' no permitida para conexión directa")
+        addr = ipaddress.ip_address(low)
+    except ValueError:
+        if low != "localhost" and not low.endswith(".local"):
+            raise ValueError(
+                f"Destino '{host_str}' no permitido: use IP privada/loopback o hostname .local"
+            )
+        try:
+            infos = socket.getaddrinfo(low, port_int, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise ValueError(f"No se pudo resolver el host '{host_str}'") from exc
+        if not infos:
+            raise ValueError(f"No se pudo resolver el host '{host_str}'")
+        for info in infos:
+            raw_ip = info[4][0].split("%", 1)[0]
+            try:
+                resolved_ip = ipaddress.ip_address(raw_ip)
+            except ValueError as exc:
+                raise ValueError(f"IP resuelta inválida para '{host_str}'") from exc
+            if not _is_allowed_connect_ip(resolved_ip):
+                raise ValueError(
+                    f"Host '{host_str}' resuelve a una IP no permitida ('{raw_ip}')"
+                )
+        return host_str, port_int
+    if not _is_allowed_connect_ip(addr):
+        raise ValueError(f"IP pública o link-local '{host_str}' no permitida para conexión directa")
     return host_str, port_int
 
 
@@ -2948,17 +2996,33 @@ class OBDBridge:
                 "history": {k: list(v) for k, v in self.history.items() if k in self.watch_ids},
             }
 
-    def send_raw(self, cmd, delay=0.08):
+    def send_raw(self, cmd, delay=0.08, confirm=False):
         with self._bus_lock:
             if self._monitor_active:
                 return {"ok": False, "error": "Monitor pasivo activo; detenlo antes de enviar comandos al bus.", "raw": ""}
             if not self._is_connected():
                 return {"ok": False, "error": "Adaptador no conectado", "raw": ""}
+            cmd_clean = str(cmd or "").strip()
+            if self._slcan_listen_only and (cmd_clean == "O" or (cmd_clean and cmd_clean[0] in ("t", "T", "r", "R"))):
+                if confirm is not True:
+                    return {
+                        "ok": False,
+                        "blocked": True,
+                        "error": "Canal en solo escucha (L): se requiere confirm=true para habilitar TX o transmitir.",
+                        "raw": "LISTEN_ONLY",
+                    }
+            if is_mutating_command(cmd_clean) and confirm is not True:
+                return {
+                    "ok": False,
+                    "blocked": True,
+                    "error": f"Comando potencialmente destructivo/escritura '{cmd_clean}' requiere confirm=true.",
+                    "raw": "",
+                }
             try:
-                res, parsed = self._transact_logged(cmd.strip(), delay=delay)
+                res, parsed = self._transact_logged(cmd_clean, delay=delay)
                 return {
                     "ok": True,
-                    "cmd": cmd.strip(),
+                    "cmd": cmd_clean,
                     "raw": res,
                     "parsed": {
                         "frames": [
@@ -2986,7 +3050,7 @@ class OBDBridge:
                 return {"ok": True, "raw": raw}
             return self.send_raw("ATRV", delay=0.05)
 
-    def send_batch(self, cmds, delay=0.06, watch_ids=None, module_code=None):
+    def send_batch(self, cmds, delay=0.06, watch_ids=None, module_code=None, confirm=False):
         t0 = time.monotonic()
         with self._bus_lock:
             if self._monitor_active:
@@ -2994,6 +3058,23 @@ class OBDBridge:
             if not self._is_connected():
                 self.app_logger.warn("batch", "send_batch_error", "send_batch rechazado: adaptador no conectado")
                 return {"ok": False, "error": "Adaptador no conectado", "results": {}}
+            for c in cmds:
+                c_chk = str(c or "").strip()
+                if self._slcan_listen_only and (c_chk == "O" or (c_chk and c_chk[0] in ("t", "T", "r", "R"))):
+                    if confirm is not True:
+                        return {
+                            "ok": False,
+                            "blocked": True,
+                            "error": "Canal en solo escucha (L): se requiere confirm=true para habilitar TX o transmitir.",
+                            "results": {},
+                        }
+                if is_mutating_command(c_chk) and confirm is not True:
+                    return {
+                        "ok": False,
+                        "blocked": True,
+                        "error": f"Comando potencialmente destructivo/escritura '{c_chk}' requiere confirm=true.",
+                        "results": {},
+                    }
             results = {}
             samples_batch = []
             cur_mod = str(module_code or self.active_module_code or "ECM").strip().upper()

@@ -220,11 +220,26 @@ class TestUdsSessionManagerAndProbe(unittest.TestCase):
         # SSRF guard: public hosts and cloud link-local metadata must be rejected without network I/O
         with patch("urllib.request.OpenerDirector.open", side_effect=AssertionError("must not open disallowed host")):
             meta = check_wican_status("http://169.254.169.254")
+            mapped_meta = check_wican_status("http://[::ffff:169.254.169.254]")
             pub = check_wican_status("http://93.184.216.34")
+            with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]):
+                rebound_pub = check_wican_status("http://wican.local")
+            with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("169.254.169.254", 0))]):
+                rebound_meta = check_wican_status("http://wican.local")
+            with patch.dict("os.environ", {"OBD_DISABLE_WICAN_STATUS": "1"}):
+                disabled = check_wican_status("http://192.168.80.1")
         self.assertFalse(meta["reachable"])
         self.assertIn("not allowed", meta["error"])
+        self.assertFalse(mapped_meta["reachable"])
+        self.assertIn("not allowed", mapped_meta["error"])
         self.assertFalse(pub["reachable"])
         self.assertIn("not allowed", pub["error"])
+        self.assertFalse(rebound_pub["reachable"])
+        self.assertIn("not allowed", rebound_pub["error"])
+        self.assertFalse(rebound_meta["reachable"])
+        self.assertIn("not allowed", rebound_meta["error"])
+        self.assertFalse(disabled["reachable"])
+        self.assertIn("disabled", disabled["error"])
 
     def test_probe_rejects_string_ids_and_oversized_list(self):
         from uds_bidirectional import probe_uds_capabilities

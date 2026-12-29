@@ -4101,6 +4101,84 @@ VAL_ 207 GearState 0 "Park" 3 "Drive" 4 "Reverse" ;
                 srv.shutdown()
                 srv.server_close()
 
+    def test_security_hardening_views_raw_confirm_and_connect_target(self):
+        from unittest.mock import patch
+        from obd_bridge import validate_connect_target, connect_wifi_ssid
+
+        # Link-local / IPv4-mapped metadata and .local resolving to public IP must be rejected
+        for bad_host in ("169.254.169.254", "::ffff:169.254.169.254", "93.184.216.34"):
+            with self.assertRaises(ValueError):
+                validate_connect_target(bad_host, 35000)
+        with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]):
+            with self.assertRaises(ValueError):
+                validate_connect_target("obd.local", 35000)
+
+        # Leading '-' SSID rejected defensively
+        ok_wifi, _ = connect_wifi_ssid("-a")
+        self.assertFalse(ok_wifi)
+
+        with tempfile.TemporaryDirectory() as td:
+            db = StudioDB(os.path.join(td, "studio.db"))
+            db.create_vehicle({"slug": "generic_obd2", "name": "Generic OBD2"})
+            cat_path = os.path.join(td, "catalog.json")
+            bridge = OBDBridge(db=db)
+            ok, _ = bridge.connect(mode="demo", vehicle_slug="generic_obd2")
+            self.assertTrue(ok)
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+            srv.studio_db = db
+            srv.studio_bridge = bridge
+            srv.catalog_path = cat_path
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            try:
+                # Reject HTML-unsafe icon in /api/views
+                st_bad_view, _ = _http_json(
+                    f"{base}/api/views",
+                    method="POST",
+                    payload={"views": [{"id": "v1", "name": "Bad", "icon": "<img src=x>", "widgets": []}]},
+                )
+                self.assertEqual(st_bad_view, 400)
+
+                st_good_view, out_view = _http_json(
+                    f"{base}/api/views",
+                    method="POST",
+                    payload={"views": [{"id": "v1", "name": "Good", "icon": "🚗", "widgets": []}]},
+                )
+                self.assertEqual(st_good_view, 200)
+                self.assertTrue(out_view["ok"])
+
+                # /api/raw & /api/batch block mutating commands without confirm=true (HTTP 409)
+                st_raw_blk, res_raw_blk = _http_json(f"{base}/api/raw", method="POST", payload={"cmd": "2E F1 90 01"})
+                self.assertEqual(st_raw_blk, 409)
+                self.assertTrue(res_raw_blk.get("blocked"))
+
+                st_batch_blk, res_batch_blk = _http_json(f"{base}/api/batch", method="POST", payload={"cmds": ["010C", "14FFFFFF"]})
+                self.assertEqual(st_batch_blk, 409)
+                self.assertTrue(res_batch_blk.get("blocked"))
+
+                # SLCAN listen-only blocks 'O' without confirm=true
+                bridge._slcan_listen_only = True
+                try:
+                    st_open_blk, res_open_blk = _http_json(f"{base}/api/raw", method="POST", payload={"cmd": "O"})
+                    self.assertEqual(st_open_blk, 409)
+                    self.assertTrue(res_open_blk.get("blocked"))
+                finally:
+                    bridge._slcan_listen_only = False
+
+                # /api/wifi/connect rejects leading '-'
+                st_ssid, _ = _http_json(f"{base}/api/wifi/connect", method="POST", payload={"ssid": "--bad"})
+                self.assertEqual(st_ssid, 400)
+
+                # Explicit confirm=true permits mutating raw command
+                st_raw_ok, res_raw_ok = _http_json(f"{base}/api/raw", method="POST", payload={"cmd": "04", "confirm": True})
+                self.assertEqual(st_raw_ok, 200)
+                self.assertTrue(res_raw_ok["ok"])
+            finally:
+                bridge.disconnect()
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,9 @@
 """Safe ISO 14229 UDS bidirectional control engine and WiCAN status checker."""
 
 import json
+import os
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -549,19 +551,40 @@ def probe_uds_capabilities(transact_fn, kind="routine", ids=None, timeout_ms=450
     }
 
 
+def _is_allowed_ip(ip_obj):
+    ip = ip_obj.ipv4_mapped if getattr(ip_obj, "ipv4_mapped", None) is not None else ip_obj
+    return not ip.is_link_local and (ip.is_private or ip.is_loopback)
+
+
 def _is_allowed_wican_host(hostname):
     import ipaddress
 
     host = str(hostname or "").strip().lower().strip("[]")
     if not host:
         return False
-    if host in ("localhost",):
-        return True
     try:
-        ip = ipaddress.ip_address(host)
-        return not ip.is_link_local and (ip.is_private or ip.is_loopback)
+        return _is_allowed_ip(ipaddress.ip_address(host))
     except ValueError:
-        return host.endswith(".local") or host.endswith(".lan") or host == "wican"
+        pass
+    if not (host == "localhost" or host == "wican" or host.endswith(".local") or host.endswith(".lan")):
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    seen = False
+    for info in infos:
+        raw_ip = info[4][0]
+        try:
+            ip = ipaddress.ip_address(raw_ip.split("%", 1)[0])
+        except ValueError:
+            return False
+        if not _is_allowed_ip(ip):
+            return False
+        seen = True
+    return seen
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -572,6 +595,14 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 def check_wican_status(base_url="http://192.168.80.1", timeout_s=1.5):
     """Read-only check against MeatPi wican-fw `GET /check_status` (private/loopback/local hosts only)."""
     raw_url = str(base_url or "http://192.168.80.1").strip().rstrip("/")
+    if os.environ.get("OBD_DISABLE_WICAN_STATUS") == "1":
+        return {
+            "reachable": False,
+            "ready_for_active_tx": False,
+            "url": raw_url,
+            "error": "WiCAN status check disabled on this server",
+            "warnings": [],
+        }
     parsed = urllib.parse.urlparse(raw_url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return {

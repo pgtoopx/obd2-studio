@@ -329,7 +329,8 @@ async function sendTermCommand() {
     return;
   }
 
-  if (_isPotentiallyMutatingCommand(cmd) && typeof showAppConfirm === "function") {
+  let confirmedMutating = false;
+  if ((_isPotentiallyMutatingCommand(cmd) || (isCan && isListenOnly && cmd === "O")) && typeof showAppConfirm === "function") {
     const rpm = activeTransport.latest?.["010C"]?.value;
     const rpmNote = typeof rpm === "number" && rpm > 0
       ? `\n\n⚠️ El motor registra ${rpm} RPM: muchas ECUs requieren contacto ON con motor APAGADO (0 RPM, KOEO).`
@@ -346,6 +347,7 @@ async function sendTermCommand() {
       appendTerminalLine(`[!] Comando ${cmd} cancelado por el usuario.`, "text-amber-300");
       return;
     }
+    confirmedMutating = true;
   }
 
   if (!termHistory.length || termHistory[termHistory.length - 1] !== cmd) {
@@ -360,7 +362,7 @@ async function sendTermCommand() {
   if (hintEl) hintEl.innerText = "";
 
   appendTerminalLine(`>> ${cmd}`, "text-sky-400 font-bold");
-  const res = await activeTransport.sendRaw(cmd);
+  const res = await activeTransport.sendRaw(cmd, confirmedMutating ? { confirm: true } : undefined);
   if (isCan && res?.ok && (cmd === "L" || cmd === "O") && OBDCore.resolveConnectionMode) {
     connectionMode = OBDCore.resolveConnectionMode({
       transportType,

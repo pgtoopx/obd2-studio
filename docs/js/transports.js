@@ -3492,7 +3492,7 @@
       return super.readDTCs();
     }
 
-    async sendRaw(cmd) {
+    async sendRaw(cmd, opts = null) {
       const clean = String(cmd || "").trim();
       if (this._monitoring) {
         return { ok: false, cmd: clean, raw: "MONITOR_ACTIVE: Detén el monitor pasivo antes de enviar comandos." };
@@ -3500,7 +3500,23 @@
       if (this.listenOnly && !/^(?:[VvNFCL]|S[0-8])$/.test(clean)) {
         return { ok: false, cmd: clean, raw: "BLOCKED: Canal en solo escucha (L). Transmisión bloqueada." };
       }
-      const res = await super.sendRaw(clean);
+      const res = opts && opts.confirm === true
+        ? await this._enqueue(async () => {
+            const t0 = performance.now();
+            const delay = Math.min(0.4, Math.max(0.05, 800 / 3500));
+            const apiRes = await this._api("/api/raw", {
+              method: "POST",
+              body: JSON.stringify({ cmd: clean, delay, confirm: true }),
+            });
+            if (!apiRes.ok && apiRes.error && /no conectado|not connected/i.test(apiRes.error)) {
+              this.mode = "disconnected";
+              _tlog("warn", "transports", "wifi_bridge_disconnected", apiRes.error, { cmd: clean });
+            }
+            const raw = apiRes.raw || apiRes.error || "";
+            this._logBus(clean, raw, performance.now() - t0, {});
+            return { ok: Boolean(apiRes.ok), cmd: clean, raw: raw || "(sin respuesta)", blocked: Boolean(apiRes.blocked) };
+          })
+        : await super.sendRaw(clean);
       if (this.dialect === "slcan" && (clean === "L" || clean === "O")) {
         const rawUpper = String(res?.raw || "").trim().toUpperCase();
         if (res?.ok && rawUpper === "OK") {

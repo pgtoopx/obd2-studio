@@ -762,7 +762,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/wifi/connect":
             ssid = str(body.get("ssid", "V-LINK") or "").strip()
-            if not ssid or len(ssid) > 64 or any(c in ssid for c in ("\r", "\n", "\0")):
+            if not ssid or len(ssid) > 64 or ssid.startswith("-") or any(c in ssid for c in ("\r", "\n", "\0")):
                 return self._send_json({"ok": False, "error": "SSID inválido"}, 400)
             ok, msg = connect_wifi_ssid(ssid)
             return self._send_json({"ok": ok, "message": msg, "wifi": get_wifi_status()})
@@ -815,6 +815,13 @@ class StudioHandler(SimpleHTTPRequestHandler):
             views = body.get("views")
             if not isinstance(views, list):
                 return self._send_json({"ok": False, "error": "views debe ser una lista"}, 400)
+            for item in views:
+                if not isinstance(item, dict):
+                    return self._send_json({"ok": False, "error": "Cada vista debe ser un objeto"}, 400)
+                icon = item.get("icon")
+                if icon is not None:
+                    if not isinstance(icon, str) or len(icon) > 16 or any(ch in icon for ch in ("<", ">", '"', "'", "&")):
+                        return self._send_json({"ok": False, "error": "icon inválido en vista personalizada"}, 400)
             save_views(views, self._db, self._bridge.vehicle_slug, self._catalog_path)
             return self._send_json({"ok": True, "views": views})
 
@@ -848,7 +855,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 delay = _parse_float_param(body.get("delay", 0.08), 0.08, min_val=0.0, max_val=5.0, name="delay")
             except _BadRequestError as exc:
                 return self._send_json({"ok": False, "error": str(exc)}, 400)
-            return self._send_json(self._bridge.send_raw(cmd, delay=delay))
+            res = self._bridge.send_raw(cmd, delay=delay, confirm=(body.get("confirm") is True))
+            return self._send_json(res, status=409 if res.get("blocked") else 200)
 
         if path == "/api/batch":
             cmds = body.get("cmds", [])
@@ -860,9 +868,14 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": str(exc)}, 400)
             watch_ids = body.get("watch_ids")
             module_code = body.get("module_code")
-            return self._send_json(
-                self._bridge.send_batch(cmds, delay=delay, watch_ids=watch_ids, module_code=module_code)
+            res = self._bridge.send_batch(
+                cmds,
+                delay=delay,
+                watch_ids=watch_ids,
+                module_code=module_code,
+                confirm=(body.get("confirm") is True),
             )
+            return self._send_json(res, status=409 if res.get("blocked") else 200)
 
         # --- Scanner UDS / Multi-Módulo ---
         if path == "/api/scanner/discover-ecus":
@@ -1081,7 +1094,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": str(e)}, 400)
             except Exception as e:
                 self._app_logger.error("http", "import_jsonl_exception", str(e))
-                return self._send_json({"ok": False, "error": str(e)}, 500)
+                return self._send_json({"ok": False, "error": "Error interno del servidor importando sesión JSONL"}, 500)
 
         if path == "/api/app-logs":
             entries, err_msg = self._parse_app_log_entries(body)

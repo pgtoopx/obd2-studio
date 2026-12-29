@@ -603,7 +603,7 @@ function importCustomViews(ev) {
 function renderCustomViewTabs() {
   document.getElementById("customViewTabs").innerHTML = customViews.map((v) => `
     <button onclick="selectCustomView('${escapeHtml(v.id)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition flex items-center gap-1 whitespace-nowrap ${v.id === activeCustomViewId ? "bg-emerald-500 text-slate-950 shadow" : "bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800"}">
-      <span>${v.icon || "🎛️"}</span>
+      <span>${escapeHtml(v.icon || "🎛️")}</span>
       <span>${escapeHtml(v.name)}</span>
       <span class="opacity-70 font-mono text-[10px]">(${v.widgets.length})</span>
     </button>`).join("");
@@ -818,7 +818,7 @@ function openQuickAdd(sensorId) {
   document.getElementById("quickAddSensorName").innerText = `${s.name} (${s.pid})`;
   const sel = document.getElementById("quickAddViewSelect");
   sel.innerHTML = customViews.length
-    ? customViews.map((v) => `<option value="${escapeHtml(v.id)}">${v.icon || ""} ${escapeHtml(v.name)}</option>`).join("")
+    ? customViews.map((v) => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.icon || "")} ${escapeHtml(v.name)}</option>`).join("")
     : `<option value="__new__">+ Crear visor nuevo</option>`;
   document.getElementById("quickAddModal").classList.remove("hidden");
   document.body.classList.add("overflow-hidden");
