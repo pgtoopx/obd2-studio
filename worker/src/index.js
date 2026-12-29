@@ -449,6 +449,16 @@ export function createWorkerHandler({ fetchImpl = fetch, jwksOverride = null } =
         if (clientState.length > 128) {
           return errorResponse(request, env, 400, "invalid_client_state");
         }
+        const turnstile = await verifyTurnstile({
+          token: url.searchParams.get("cf-turnstile-response") || request.headers.get("X-Turnstile-Token"),
+          expectedHostname: new URL(appOrigin).hostname,
+          env,
+          remoteIp: request.headers.get("CF-Connecting-IP"),
+          fetchImpl,
+        });
+        if (!turnstile.ok) {
+          return errorResponse(request, env, 403, turnstile.error);
+        }
 
         const state = randomToken(32);
         const stateHash = await sha256Base64Url(state);

@@ -632,11 +632,16 @@ test("free-tier daily budget + two-phase deletion alarm purge vault completely",
 });
 
 test("security regressions: Turnstile at login start, gzip cap, pre-store validation, download-ticket check", async () => {
-  // 1. Turnstile enforced on /auth/login/google (not broken callback).
+  // 1. Turnstile enforced on BOTH /auth/login/google AND /auth/mobile/start (not broken callback).
   const tsEnv = makeFixture({ TURNSTILE_SECRET_KEY: "ts-secret" });
   const tsHandler = createWorkerHandler();
   const blocked = await tsHandler.fetch(new Request(`${APP_ORIGIN}/auth/login/google`), tsEnv);
   assert.equal(blocked.status, 403);
+  const blockedMob = await tsHandler.fetch(
+    new Request(`${APP_ORIGIN}/auth/mobile/start?provider=google&challenge=${await pkceChallengeS256(randomToken(48))}`),
+    tsEnv
+  );
+  assert.equal(blockedMob.status, 403);
   const txCount = tsEnv.CONTROL_DB.raw.prepare("SELECT COUNT(*) AS c FROM auth_transactions").get().c;
   assert.equal(txCount, 0);
 

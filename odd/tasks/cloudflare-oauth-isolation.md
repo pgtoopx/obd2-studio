@@ -23,7 +23,7 @@ Test runner: `node --test worker/test/*.test.js` (Node v24.22.1, zero npm deps),
 - [x] **T4** (`S4,S6`) — Harden `docs/sw.js`, pin `AUTH_API_ORIGIN` in `docs/js/state.js`, namespace `docs/js/storage.js`, add `docs/js/auth.js`, update `docs/js/sessions.js` export handling & wire minimal account controls in `docs/app.html`. Route: inline. Risk: item 2 & 3 (shared client helpers/auth). Commit: `79caf87` (+ Capacitor origin fix & IDB race guard).
 - [x] **T5** (`S7`) — Add Android `network_security_config.xml`, `data_extraction_rules.xml`, and wire `AndroidManifest.xml` cleanly. Route: inline. Risk: item 2 (transport security). Commit: `79caf87` (+ `app_webview` exclusion).
 - [x] **T6** (`S1-S7`) — Add deterministic `node --test` suites covering crypto, OAuth/OIDC/CSRF/replay/refresh-reuse, cross-tenant `UserVault` isolation, daily budgets, two-phase delete, `ArchiveStore`, CSV escaping, `sw.js`, `OBDStorage` namespacing, and all 5 verifier blocker regressions; `13/13` Node pass, `93/93` Python pass. Route: inline.
-- [~] **T7** (`S1-S7`) — Independent security verification blocker recheck in progress + `worker/README.md` added. Route: delegated verifier + inline docs.
+- [x] **T7** (`S1-S7`) — Independent security verification completed (all 5 blockers fixed: Turnstile on `/auth/login/*` + `/auth/mobile/start`, `runPurgeNow()` finalizes D1, bounded `gunzipBytes()`, Capacitor `AUTH_API_ORIGIN`, pre-store validation/cleanup) + `worker/README.md` added. Route: delegated verifier + inline docs.
 
 ## Log
 
