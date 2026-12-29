@@ -444,6 +444,12 @@ function getApiPrefix() {
 
 const AUTH_API_ORIGIN = (() => {
   if (typeof window === "undefined" || !window.location) return "https://obd2.cognifycl.online";
+  const isNative = Boolean(
+    window.OBDTransports?.isCapacitorNative?.() ||
+      window.location?.protocol === "capacitor:" ||
+      window.location?.protocol === "ionic:"
+  );
+  if (isNative) return "https://obd2.cognifycl.online";
   const host = String(window.location.hostname || "").toLowerCase();
   if (host === "127.0.0.1" || host === "localhost") return window.location.origin;
   return "https://obd2.cognifycl.online";

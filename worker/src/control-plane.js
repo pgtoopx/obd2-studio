@@ -430,11 +430,18 @@ export class ControlPlaneDB {
       .bind(nowMs, tokenHash, nowMs)
       .first();
     if (!claimed) {
-      // Concurrent rotation race — revoke family defensively.
-      await this.db
-        .prepare(`UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL`)
-        .bind(nowMs, row.family_id)
-        .run();
+      // Concurrent rotation race — revoke entire family + session defensively.
+      await this.db.batch([
+        this.db
+          .prepare(`UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL`)
+          .bind(nowMs, row.family_id),
+        this.db
+          .prepare(`UPDATE sessions SET revoked_at = ? WHERE id_hash = ? AND revoked_at IS NULL`)
+          .bind(nowMs, row.session_id_hash),
+        this.db
+          .prepare(`UPDATE users SET session_version = session_version + 1, updated_at = ? WHERE id = ?`)
+          .bind(utcNowIso(nowMs), row.user_id),
+      ]);
       return { ok: false, error: "refresh_token_reused", reuseDetected: true };
     }
 

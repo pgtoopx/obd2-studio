@@ -350,12 +350,39 @@ export async function gzipBytes(input) {
   return new Uint8Array(ab);
 }
 
-export async function gunzipBytes(input) {
+export async function gunzipBytes(input, maxBytes = 25 * 1024 * 1024) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   const ds = new DecompressionStream("gzip");
   const writer = ds.writable.getWriter();
-  writer.write(bytes);
-  writer.close();
-  const ab = await new Response(ds.readable).arrayBuffer();
-  return new Uint8Array(ab);
+  const writePromise = writer.write(bytes).then(() => writer.close());
+  // Prevent unhandled rejection when aborting early on oversized input.
+  writePromise.catch(() => {});
+  const reader = ds.readable.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        const overflowErr = new Error("decompressed_archive_too_large");
+        reader.cancel(overflowErr).catch(() => {});
+        writer.abort(overflowErr).catch(() => {});
+        throw overflowErr;
+      }
+      chunks.push(value);
+    }
+    await writePromise;
+  } catch (err) {
+    writer.abort(err).catch(() => {});
+    throw err;
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const ch of chunks) {
+    merged.set(ch, offset);
+    offset += ch.byteLength;
+  }
+  return merged;
 }

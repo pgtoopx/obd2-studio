@@ -236,11 +236,12 @@ function checkCookieCsrf(request, env, authSource) {
 async function callVault(env, vaultId, action, caller, payload = {}) {
   const id = env.USER_VAULT.idFromName(vaultId);
   const stub = env.USER_VAULT.get(id);
-  const resp = await stub.fetch("https://user-vault.internal/dispatch", {
+  const req = new Request("https://user-vault.internal/dispatch", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action, caller, payload }),
   });
+  const resp = await stub.fetch(req);
   const data = await resp.json();
   if (!resp.ok || !data.ok) {
     return {
@@ -369,7 +370,8 @@ export function createWorkerHandler({ fetchImpl = fetch, jwksOverride = null } =
         if (isLink) {
           const auth = await authenticateRequest(request, env, controlDb, secrets);
           if (!auth.ok) return errorResponse(request, env, 401, auth.error);
-          if (auth.authSource === "cookie" && request.headers.get("Sec-Fetch-Site") === "cross-site") {
+          const sfs = request.headers.get("Sec-Fetch-Site");
+          if (auth.authSource === "cookie" && sfs && sfs !== "same-origin" && sfs !== "none") {
             return errorResponse(request, env, 403, "csrf_blocked");
           }
           const sessHash = auth.claims.sid;
@@ -378,6 +380,18 @@ export function createWorkerHandler({ fetchImpl = fetch, jwksOverride = null } =
           }
           initiatingSessionHash = sessHash;
           initiatingUserId = auth.user.id;
+        } else {
+          // Verify Turnstile BEFORE creating auth_transactions (Google/GitHub redirects never carry Turnstile tokens).
+          const turnstile = await verifyTurnstile({
+            token: url.searchParams.get("cf-turnstile-response") || request.headers.get("X-Turnstile-Token"),
+            expectedHostname: new URL(appOrigin).hostname,
+            env,
+            remoteIp: request.headers.get("CF-Connecting-IP"),
+            fetchImpl,
+          });
+          if (!turnstile.ok) {
+            return errorResponse(request, env, 403, turnstile.error);
+          }
         }
 
         const state = randomToken(32);
@@ -600,19 +614,6 @@ export function createWorkerHandler({ fetchImpl = fetch, jwksOverride = null } =
                 clearOAuthCookie,
               ]);
             }
-          }
-
-          const turnstile = await verifyTurnstile({
-            token: url.searchParams.get("cf-turnstile-response") || request.headers.get("X-Turnstile-Token"),
-            expectedHostname: new URL(appOrigin).hostname,
-            env,
-            remoteIp: request.headers.get("CF-Connecting-IP"),
-            fetchImpl,
-          });
-          if (!turnstile.ok) {
-            return errorResponse(request, env, 403, turnstile.error, undefined, {
-              "Set-Cookie": clearOAuthCookie[1],
-            });
           }
 
           const quotaBytes = Number(env.DEFAULT_USER_QUOTA_BYTES || 52428800);
@@ -1041,7 +1042,9 @@ export function createWorkerHandler({ fetchImpl = fetch, jwksOverride = null } =
 
       if (rawPath === "/api/sessions/import-archive" && method === "POST") {
         const ctype = (request.headers.get("Content-Type") || "").toLowerCase();
-        const isGzip = ctype.startsWith("application/gzip") || request.headers.get("Content-Encoding") === "gzip";
+        // Only treat raw body as pre-gzipped when Content-Type explicitly says application/gzip
+        // (Content-Encoding: gzip may already be auto-decompressed by the edge runtime).
+        const isGzip = ctype.startsWith("application/gzip");
         const declared = Number(request.headers.get("Content-Length") || 0);
         if (declared > MAX_UPLOAD_BODY_BYTES) {
           return errorResponse(request, env, 413, "archive_too_large");
@@ -1096,6 +1099,11 @@ export function createWorkerHandler({ fetchImpl = fetch, jwksOverride = null } =
         }
         const format = body.format === "csv" ? "csv" : body.format === "jsonl" ? "jsonl" : null;
         if (!format) return errorResponse(request, env, 400, "invalid_format");
+        const exists = await callVault(env, auth.user.vault_id, "hasSession", auth.caller, {
+          sessionId: ticketMatch[1],
+        });
+        if (!exists.ok) return errorResponse(request, env, exists.status, exists.error, exists.message);
+        if (!exists.data) return errorResponse(request, env, 404, "session_not_found");
         const t = await controlDb.createDownloadTicket({
           userId: auth.user.id,
           vaultId: auth.user.vault_id,

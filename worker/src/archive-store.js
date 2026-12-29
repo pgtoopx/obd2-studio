@@ -96,9 +96,9 @@ export class DoBlobArchiveStore {
       const u8 =
         row.data instanceof Uint8Array
           ? row.data
-          : row.data instanceof ArrayBuffer
-            ? new Uint8Array(row.data)
-            : new Uint8Array(row.data.buffer || row.data);
+          : ArrayBuffer.isView(row.data)
+            ? new Uint8Array(row.data.buffer, row.data.byteOffset, row.data.byteLength)
+            : new Uint8Array(row.data);
       total += u8.byteLength;
       return u8;
     });

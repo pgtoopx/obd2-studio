@@ -15,6 +15,7 @@
  */
 
 import { createArchiveStore } from "./archive-store.js";
+import { ControlPlaneDB } from "./control-plane.js";
 import { csvCell, isUuid, randomUuid, utcDayKey, utcNowIso } from "./crypto.js";
 
 export class VaultError extends Error {
@@ -501,7 +502,8 @@ export class UserVault {
   listSessions(caller, { limit = 50 } = {}) {
     this._assertOwner(caller);
     this._chargeDaily("read");
-    const cap = Math.min(200, Math.max(1, Number(limit || 50)));
+    const parsed = Number(limit);
+    const cap = Number.isFinite(parsed) ? Math.min(200, Math.max(1, Math.floor(parsed))) : 50;
     const rows = this.sql
       .exec(
         `SELECT id, vehicle_slug, connection_id, mode, adapter_version, protocol, vin, status,
@@ -528,16 +530,24 @@ export class UserVault {
       throw new VaultError(413, "archive_too_large", "Compressed/raw session archive exceeds 10 MiB limit");
     }
 
+    // Validate all metadata fields BEFORE storing archive blobs to avoid orphaned blobs/quota leaks.
+    const vehicleSlug = meta?.vehicle_slug ? sanitizeSlug(meta.vehicle_slug) : null;
+    const connectionId = meta?.connection_id ? String(meta.connection_id).slice(0, 64) : null;
+    const mode = String(meta?.mode || "live").slice(0, 40);
+    const adapterVersion = meta?.adapter_version ? String(meta.adapter_version).slice(0, 80) : null;
+    const protocol = meta?.protocol ? String(meta.protocol).slice(0, 40) : null;
+    const vin = meta?.vin ? String(meta.vin).slice(0, 32) : null;
+    const status = String(meta?.status || "closed").slice(0, 24);
+    const summaryJson = safeJsonStringify(meta?.summary || {}, 32768);
+
     const sessionId = randomUuid();
     const nowIso = utcNowIso();
+    const startedAt = String(meta?.started_at || nowIso);
+    const endedAt = meta?.ended_at ? String(meta.ended_at) : nowIso;
     let stored = { backend: null, refKey: null, sha256: null, rawBytes: 0, storedBytes: 0 };
+    const store = this._archive(vaultMeta.vault_id);
 
     if (raw.byteLength > 0) {
-      const store = this._archive(vaultMeta.vault_id);
-      const previewSize = raw.byteLength;
-      if (Number(vaultMeta.byte_usage || 0) + (alreadyGzipped ? previewSize : Math.ceil(previewSize * 0.1)) > Number(vaultMeta.quota_bytes || 0)) {
-        // Precise quota check runs right after compression below before committing metadata.
-      }
       stored = await store.put({ sessionId, dataBytes: raw, contentType, alreadyGzipped, nowIso });
       try {
         this._adjustBytes(stored.storedBytes);
@@ -547,30 +557,37 @@ export class UserVault {
       }
     }
 
-    const summaryJson = safeJsonStringify(meta?.summary || {}, 32768);
-    this.sql.exec(
-      `INSERT INTO diagnostic_sessions (
-        id, vehicle_slug, connection_id, mode, adapter_version, protocol, vin, status,
-        archive_backend, archive_ref_key, archive_sha256, archive_raw_bytes, archive_stored_bytes,
-        started_at, ended_at, summary_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      sessionId,
-      meta?.vehicle_slug ? sanitizeSlug(meta.vehicle_slug) : null,
-      meta?.connection_id ? String(meta.connection_id).slice(0, 64) : null,
-      String(meta?.mode || "live").slice(0, 40),
-      meta?.adapter_version ? String(meta.adapter_version).slice(0, 80) : null,
-      meta?.protocol ? String(meta.protocol).slice(0, 40) : null,
-      meta?.vin ? String(meta.vin).slice(0, 32) : null,
-      String(meta?.status || "closed").slice(0, 24),
-      stored.backend,
-      stored.refKey,
-      stored.sha256,
-      stored.rawBytes,
-      stored.storedBytes,
-      String(meta?.started_at || nowIso),
-      meta?.ended_at ? String(meta.ended_at) : nowIso,
-      summaryJson
-    );
+    try {
+      this.sql.exec(
+        `INSERT INTO diagnostic_sessions (
+          id, vehicle_slug, connection_id, mode, adapter_version, protocol, vin, status,
+          archive_backend, archive_ref_key, archive_sha256, archive_raw_bytes, archive_stored_bytes,
+          started_at, ended_at, summary_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        sessionId,
+        vehicleSlug,
+        connectionId,
+        mode,
+        adapterVersion,
+        protocol,
+        vin,
+        status,
+        stored.backend,
+        stored.refKey,
+        stored.sha256,
+        stored.rawBytes,
+        stored.storedBytes,
+        startedAt,
+        endedAt,
+        summaryJson
+      );
+    } catch (err) {
+      if (stored.refKey) {
+        await store.delete(stored.refKey).catch(() => {});
+        this._adjustBytes(-Number(stored.storedBytes || 0));
+      }
+      throw err;
+    }
 
     return {
       id: sessionId,
@@ -578,9 +595,18 @@ export class UserVault {
       archive_sha256: stored.sha256,
       archive_raw_bytes: stored.rawBytes,
       archive_stored_bytes: stored.storedBytes,
-      started_at: String(meta?.started_at || nowIso),
-      ended_at: meta?.ended_at ? String(meta.ended_at) : nowIso,
+      started_at: startedAt,
+      ended_at: endedAt,
     };
+  }
+
+  hasSession(caller, sessionId) {
+    this._assertOwner(caller);
+    this._chargeDaily("read");
+    const row = this.sql
+      .exec(`SELECT id FROM diagnostic_sessions WHERE id = ?`, String(sessionId))
+      .toArray()[0];
+    return Boolean(row);
   }
 
   async exportSession(caller, sessionId, format = "jsonl") {
@@ -703,6 +729,7 @@ export class UserVault {
     if (meta.state !== "deleting") {
       throw new VaultError(409, "vault_not_marked_deleting", "Vault must enter deleting state before purge");
     }
+    const ownerUserId = meta.owner_user_id;
     await this._archive(meta.vault_id).purgeAll();
     if (typeof this.ctx.storage.deleteAll === "function") {
       await this.ctx.storage.deleteAll();
@@ -724,6 +751,9 @@ export class UserVault {
       }
     }
     this._schemaReady = false;
+    if (this.env?.CONTROL_DB && ownerUserId) {
+      await new ControlPlaneDB(this.env.CONTROL_DB).finalizeAccountDeletion(ownerUserId);
+    }
     return { purged: true, alreadyEmpty: false };
   }
 
@@ -776,6 +806,9 @@ export class UserVault {
           break;
         case "listSessions":
           result = this.listSessions(caller, payload);
+          break;
+        case "hasSession":
+          result = this.hasSession(caller, payload?.sessionId);
           break;
         case "createSessionWithArchive": {
           const bin = payload?.archiveBase64

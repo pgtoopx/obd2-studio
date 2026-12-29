@@ -60,9 +60,10 @@
 
   function openDB() {
     if (openDbPromise) return openDbPromise;
-    openDbPromise = new Promise((resolve, reject) => {
+    const scopeAtOpen = activeScope;
+    const pendingPromise = new Promise((resolve, reject) => {
       if (!global.indexedDB) {
-        openDbPromise = null;
+        if (openDbPromise === pendingPromise) openDbPromise = null;
         return reject(new Error("IndexedDB unavailable"));
       }
       const req = global.indexedDB.open(currentDbName(), DB_VERSION);
@@ -77,14 +78,21 @@
         }
       };
       req.onsuccess = () => {
+        if (activeScope !== scopeAtOpen) {
+          try {
+            req.result.close();
+          } catch (_) {}
+          return reject(new Error("storage_scope_changed"));
+        }
         openDbHandle = req.result;
         resolve(req.result);
       };
       req.onerror = () => {
-        openDbPromise = null;
+        if (openDbPromise === pendingPromise) openDbPromise = null;
         reject(req.error);
       };
     });
+    openDbPromise = pendingPromise;
     return openDbPromise;
   }
 
